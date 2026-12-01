@@ -1,0 +1,47 @@
+name: Agent watchdog
+
+on:
+  schedule:
+    - cron: "*/20 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gossoon-watchdog
+  cancel-in-progress: false
+
+jobs:
+  reconcile:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: gossoon-persist
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+        id: app-token
+        with:
+          app-id: ${{ vars.GOSSOON_APP_ID }}
+          private-key: ${{ secrets.GOSSOON_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+      - name: Run digest-pinned watchdog
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          CONTROLLER_IMAGE: ${{ vars.GOSSOON_CONTROLLER_IMAGE }}
+        run: |
+          echo "$CONTROLLER_IMAGE" | grep -Eq '^ghcr\.io/.+@sha256:[0-9a-f]{64}$'
+          docker pull "$CONTROLLER_IMAGE"
+          docker run --rm \
+            --env GH_TOKEN \
+            --env GITHUB_REPOSITORY \
+            "$CONTROLLER_IMAGE" watchdog --apply \
+              --stale-after 20m --max-dispatches 3

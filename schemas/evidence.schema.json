@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/groovy-sky/gossoon/schemas/evidence.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "task_id", "step", "candidate_revision", "contract_sha256", "checks", "passed"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "task_id": {"type": "string"},
+    "step": {"type": "integer", "minimum": 0},
+    "candidate_revision": {"type": "string"},
+    "contract_sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "command", "exit_code", "timed_out", "truncated"],
+        "properties": {
+          "id": {"type": "string"},
+          "command": {"type": "string"},
+          "exit_code": {"type": "integer"},
+          "timed_out": {"type": "boolean"},
+          "truncated": {"type": "boolean"},
+          "duration_ms": {"type": "integer", "minimum": 0},
+          "output_sha256": {"type": "string"},
+          "output_artifact": {"type": "string"}
+        }
+      }
+    },
+    "passed": {"type": "boolean"}
+  }
+}

@@ -1,0 +1,8 @@
+.DS_Store
+*.log
+*.out
+bin/
+dist/
+data/
+workspace/.candidate/
+artifacts/

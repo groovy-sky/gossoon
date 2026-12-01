@@ -1,0 +1,83 @@
+name: Build model image
+
+on:
+  workflow_call:
+    inputs:
+      model:
+        required: true
+        type: string
+      lock:
+        required: true
+        type: string
+      runtime_image:
+        required: true
+        type: string
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    environment: ghcr-publish
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Validate immutable inputs
+        env:
+          LOCK: ${{ inputs.lock }}
+          RUNTIME: ${{ inputs.runtime_image }}
+          MODEL: ${{ inputs.model }}
+        run: |
+          case "$MODEL" in nemotron|qwen) ;; *) exit 1 ;; esac
+          test "$LOCK" = "models/$MODEL.lock.json"
+          echo "$RUNTIME" | grep -Eq '^ghcr\.io/.+@sha256:[0-9a-f]{64}$'
+          jq -e '.schema_version == 1 and (.sha256 | test("^[0-9a-f]{64}$")) and (.gguf_revision | length == 40)' "$LOCK"
+      - name: Disk hygiene
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android
+          docker system prune --all --force
+      - uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Read model lock
+        id: lock
+        env:
+          LOCK: ${{ inputs.lock }}
+        run: |
+          {
+            echo "repository=$(jq -r .gguf_repository "$LOCK")"
+            echo "revision=$(jq -r .gguf_revision "$LOCK")"
+            echo "filename=$(jq -r .filename "$LOCK")"
+            echo "sha256=$(jq -r .sha256 "$LOCK")"
+            echo "tag=$(jq -r '.quantization | ascii_downcase | gsub(\"_\"; \"-\")')"
+          } >> "$GITHUB_OUTPUT"
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        id: build
+        with:
+          context: .
+          file: containers/model.Dockerfile
+          push: true
+          tags: ghcr.io/${{ github.repository_owner }}/gossoon-${{ inputs.model }}:${{ steps.lock.outputs.tag }}-${{ github.sha }}
+          build-args: |
+            RUNTIME_IMAGE=${{ inputs.runtime_image }}
+            MODEL_REPOSITORY=${{ steps.lock.outputs.repository }}
+            MODEL_REVISION=${{ steps.lock.outputs.revision }}
+            MODEL_FILENAME=${{ steps.lock.outputs.filename }}
+            MODEL_SHA256=${{ steps.lock.outputs.sha256 }}
+            MODEL_NAME=${{ inputs.model }}
+            MODEL_LOCK=${{ inputs.lock }}
+          provenance: mode=max
+          sbom: true
+      - name: Model compatibility acceptance
+        env:
+          IMAGE: ghcr.io/${{ github.repository_owner }}/gossoon-${{ inputs.model }}@${{ steps.build.outputs.digest }}
+          MODEL: ${{ inputs.model }}
+        run: bash scripts/model-acceptance.sh "$IMAGE" "$MODEL"
+      - name: Record model digest
+        run: echo "${{ steps.build.outputs.digest }}"

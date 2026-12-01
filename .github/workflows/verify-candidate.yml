@@ -1,0 +1,117 @@
+name: Verify candidate
+
+on:
+  workflow_call:
+    inputs:
+      candidate_sha:
+        required: true
+        type: string
+      state_sha:
+        required: true
+        type: string
+      check_ids:
+        required: true
+        type: string
+      task_id:
+        required: true
+        type: string
+      step:
+        required: true
+        type: string
+      evidence_name:
+        required: true
+        type: string
+      apply_proposal:
+        required: true
+        type: boolean
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions: {}
+    steps:
+      - name: Validate digest-pinned verifier
+        env:
+          VERIFIER_IMAGE: ${{ vars.GOSSOON_VERIFIER_IMAGE }}
+        run: echo "$VERIFIER_IMAGE" | grep -Eq '^ghcr\.io/.+@sha256:[0-9a-f]{64}$'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.candidate_sha }}
+          persist-credentials: false
+          path: candidate
+          token: ""
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: main
+          persist-credentials: false
+          path: control
+          token: ""
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          name: proposal
+          path: artifacts
+      - name: Prepare disposable candidate
+        run: |
+          mkdir -p "$RUNNER_TEMP/verify-src" "$RUNNER_TEMP/evidence"
+          cp -a candidate/. "$RUNNER_TEMP/verify-src/"
+      - name: Apply and verify without network or credentials
+        env:
+          VERIFIER_IMAGE: ${{ vars.GOSSOON_VERIFIER_IMAGE }}
+          CHECK_IDS: ${{ inputs.check_ids }}
+          TASK_ID: ${{ inputs.task_id }}
+          STEP: ${{ inputs.step }}
+          EXPECTED_REVISION: ${{ inputs.candidate_sha }}
+          APPLY_PROPOSAL: ${{ inputs.apply_proposal }}
+        run: |
+          docker pull "$VERIFIER_IMAGE"
+          docker run --rm \
+            --network=none \
+            --read-only \
+            --cap-drop=ALL \
+            --security-opt=no-new-privileges \
+            --tmpfs /tmp:rw,nosuid,nodev \
+            --env GOCACHE=/tmp/go-cache \
+            --env GOMODCACHE=/tmp/go-mod \
+            --env CHECK_IDS \
+            --env TASK_ID \
+            --env STEP \
+            --env EXPECTED_REVISION \
+            --volume "$RUNNER_TEMP/verify-src:/src:rw" \
+            --volume "$GITHUB_WORKSPACE/control:/control:ro" \
+            --volume "$GITHUB_WORKSPACE/artifacts:/artifacts:ro" \
+            --volume "$RUNNER_TEMP/evidence:/out:rw" \
+            --entrypoint /bin/sh \
+            "$VERIFIER_IMAGE" \
+            -eu -c '
+              if [ "$APPLY_PROPOSAL" = "true" ]; then
+                gossoon apply-proposal \
+                  --root /src --control-root /control \
+                  --proposal /artifacts/proposal.json \
+                  --task /artifacts/task.json \
+                  --contract /artifacts/contract.json \
+                  --step "$STEP" \
+                  --expected-revision "$EXPECTED_REVISION" \
+                  --actual-revision "$EXPECTED_REVISION"
+                gossoon materialize-acceptance \
+                  --contract /artifacts/contract.json --root /src \
+                  --through-step "$STEP"
+                candidate_tree=$(gossoon hash-tree --root /src)
+              else
+                gossoon materialize-acceptance \
+                  --contract /artifacts/contract.json --root /src \
+                  --through-step "$STEP"
+                candidate_tree="$EXPECTED_REVISION"
+              fi
+              gossoon verify --root /src --checks "$CHECK_IDS" \
+              --candidate-sha "$candidate_tree" \
+              --contract /artifacts/contract.json \
+              --task-id "$TASK_ID" --step "$STEP" \
+              --out /out/evidence.json --log-dir /out/logs
+            '
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: ${{ inputs.evidence_name }}
+          path: ${{ runner.temp }}/evidence/
+          if-no-files-found: error

@@ -1,0 +1,610 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/groovy-sky/gossoon/internal/config"
+	"github.com/groovy-sky/gossoon/internal/contracts"
+	"github.com/groovy-sky/gossoon/internal/controller"
+	"github.com/groovy-sky/gossoon/internal/evidence"
+	gh "github.com/groovy-sky/gossoon/internal/github"
+	"github.com/groovy-sky/gossoon/internal/inference"
+	"github.com/groovy-sky/gossoon/internal/state"
+	"github.com/groovy-sky/gossoon/internal/tools"
+	"github.com/groovy-sky/gossoon/internal/verification"
+)
+
+func main() {
+	if err := run(os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, "gossoon:", err)
+		os.Exit(1)
+	}
+}
+
+func run(args []string) error {
+	if len(args) == 0 {
+		return errors.New("usage: gossoon <validate|start|transition|validate-contract|infer|apply-proposal|materialize-acceptance|hash-tree|verify|validate-evidence|persist-initial|persist-approval|persist-step|persist-evaluation|dispatch|watchdog|list-checks>")
+	}
+	switch args[0] {
+	case "validate":
+		return runValidate(args[1:])
+	case "start":
+		return runStart(args[1:])
+	case "transition":
+		return runTransition(args[1:])
+	case "validate-contract":
+		return runValidateContract(args[1:])
+	case "infer":
+		return runInfer(args[1:])
+	case "apply-proposal":
+		return runApplyProposal(args[1:])
+	case "materialize-acceptance":
+		return runMaterializeAcceptance(args[1:])
+	case "hash-tree":
+		return runHashTree(args[1:])
+	case "verify":
+		return runVerify(args[1:])
+	case "validate-evidence":
+		return runValidateEvidence(args[1:])
+	case "persist-initial":
+		return runPersistInitial(args[1:])
+	case "persist-approval":
+		return runPersistApproval(args[1:])
+	case "persist-step":
+		return runPersistStep(args[1:])
+	case "persist-evaluation":
+		return runPersistEvaluation(args[1:])
+	case "dispatch":
+		return runDispatch(args[1:])
+	case "watchdog":
+		return runWatchdog(args[1:])
+	case "list-checks":
+		for _, id := range verification.IDs() {
+			fmt.Println(id)
+		}
+		return nil
+	default:
+		return fmt.Errorf("unknown command %q", args[0])
+	}
+}
+
+func runValidate(args []string) error {
+	flags := flag.NewFlagSet("validate", flag.ContinueOnError)
+	root := flags.String("root", ".", "repository root")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	assets, err := controller.Load(*root)
+	if err != nil {
+		return err
+	}
+	if err := controller.RequireControllerPaths(*root); err != nil {
+		return err
+	}
+	jsonPaths := []string{
+		"schemas/task.schema.json", "schemas/contract.schema.json",
+		"schemas/doer-result.schema.json", "schemas/review.schema.json",
+		"schemas/evidence.schema.json", "schemas/state.schema.json",
+		"models/runtime.lock.json", "models/nemotron.lock.json", "models/qwen.lock.json",
+	}
+	for _, path := range jsonPaths {
+		var raw json.RawMessage
+		data, err := os.ReadFile(filepath.Join(*root, path))
+		if err != nil {
+			return err
+		}
+		if err := config.Decode(data, &raw); err != nil {
+			return fmt.Errorf("%s: %w", path, err)
+		}
+		if !json.Valid(raw) {
+			return fmt.Errorf("%s is not valid JSON", path)
+		}
+	}
+	fmt.Printf("validated control plane: %d profiles, %d trusted checks\n", len(assets.Profiles), len(verification.Registry()))
+	return nil
+}
+
+func runStart(args []string) error {
+	flags := flag.NewFlagSet("start", flag.ContinueOnError)
+	taskPath := flags.String("task", "", "task JSON")
+	output := flags.String("state", "state.json", "output state path")
+	jobGUID := flags.String("job-guid", "", "pre-generated UUID")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	var task contracts.Task
+	if err := config.DecodeFile(*taskPath, &task); err != nil {
+		return err
+	}
+	if err := task.Validate(); err != nil {
+		return err
+	}
+	guid := *jobGUID
+	if guid == "" {
+		var err error
+		guid, err = newUUID()
+		if err != nil {
+			return err
+		}
+	}
+	checkpoint, err := state.New(task.TaskID, guid, task.SourceRevision)
+	if err != nil {
+		return err
+	}
+	return state.WriteAtomic(*output, checkpoint)
+}
+
+func runTransition(args []string) error {
+	flags := flag.NewFlagSet("transition", flag.ContinueOnError)
+	root := flags.String("root", ".", "repository root")
+	statePath := flags.String("state", "", "state JSON")
+	event := flags.String("event", "", "transition event")
+	evidenceRef := flags.String("evidence", "", "optional evidence reference")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	assets, err := controller.Load(*root)
+	if err != nil {
+		return err
+	}
+	checkpoint, err := state.Read(*statePath)
+	if err != nil {
+		return err
+	}
+	limits := state.Limits{
+		MaxCycles:            assets.Limits.MaxCycles,
+		MaxAttemptsPerStep:   assets.Limits.MaxAttemptsPerStep,
+		MaxContractRevisions: assets.Limits.MaxContractRevisions,
+	}
+	if err := checkpoint.Advance(*event, *evidenceRef, limits, time.Now()); err != nil {
+		return err
+	}
+	return state.WriteAtomic(*statePath, checkpoint)
+}
+
+func runValidateContract(args []string) error {
+	flags := flag.NewFlagSet("validate-contract", flag.ContinueOnError)
+	taskPath := flags.String("task", "", "task JSON")
+	contractPath := flags.String("contract", "", "contract JSON")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	_, _, err := controller.ValidateContract(*taskPath, *contractPath)
+	return err
+}
+
+func runInfer(args []string) error {
+	flags := flag.NewFlagSet("infer", flag.ContinueOnError)
+	root := flags.String("root", ".", "repository root")
+	endpoint := flags.String("endpoint", "http://127.0.0.1:8080", "llama-server endpoint")
+	role := flags.String("role", "", "profile role")
+	promptPath := flags.String("prompt", "", "system prompt")
+	inputPath := flags.String("input", "", "untrusted input JSON")
+	schemaPath := flags.String("schema", "", "response schema JSON")
+	output := flags.String("out", "", "structured output")
+	kind := flags.String("kind", "", "contract, doer-result, or review")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	assets, err := controller.Load(*root)
+	if err != nil {
+		return err
+	}
+	profile, ok := assets.Profiles[*role]
+	if !ok {
+		return fmt.Errorf("unknown role %q", *role)
+	}
+	prompt, err := os.ReadFile(*promptPath)
+	if err != nil {
+		return err
+	}
+	input, err := os.ReadFile(*inputPath)
+	if err != nil {
+		return err
+	}
+	schema, err := os.ReadFile(*schemaPath)
+	if err != nil {
+		return err
+	}
+	client := inference.Client{
+		Endpoint:     *endpoint,
+		MaxInput:     assets.Limits.MaxInferenceInputBytes,
+		MaxOutput:    assets.Limits.MaxInferenceOutputBytes,
+		SafetyTokens: 512,
+	}
+	var destination any
+	switch *kind {
+	case "contract":
+		destination = &contracts.Contract{}
+	case "doer-result":
+		destination = &contracts.DoerResult{}
+	case "review":
+		destination = &contracts.Review{}
+	default:
+		return fmt.Errorf("unknown result kind %q", *kind)
+	}
+	result, err := client.CompleteStructured(context.Background(), profile, string(prompt), input, schema, destination)
+	if err != nil {
+		return err
+	}
+	switch value := destination.(type) {
+	case *contracts.DoerResult:
+		if err := value.Validate(); err != nil {
+			return err
+		}
+	case *contracts.Review:
+		if err := value.Validate(); err != nil {
+			return err
+		}
+	}
+	return os.WriteFile(*output, append(result.Raw, '\n'), 0o600)
+}
+
+func runApplyProposal(args []string) error {
+	flags := flag.NewFlagSet("apply-proposal", flag.ContinueOnError)
+	root := flags.String("root", ".", "repository root")
+	controlRoot := flags.String("control-root", "", "trusted control plane root")
+	proposalPath := flags.String("proposal", "", "doer result JSON")
+	expectedRevision := flags.String("expected-revision", "", "proposal base revision")
+	actualRevision := flags.String("actual-revision", "", "actual candidate revision")
+	taskPath := flags.String("task", "", "task JSON")
+	contractPath := flags.String("contract", "", "approved contract JSON")
+	step := flags.Int("step", 0, "assigned step")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	policyRoot := *controlRoot
+	if policyRoot == "" {
+		policyRoot = *root
+	}
+	assets, err := controller.Load(policyRoot)
+	if err != nil {
+		return err
+	}
+
+	task, contract, err := controller.ValidateContract(*taskPath, *contractPath)
+	if err != nil {
+		return err
+	}
+	var proposal contracts.DoerResult
+	if err := config.DecodeFile(*proposalPath, &proposal); err != nil {
+		return err
+	}
+	if err := proposal.Validate(); err != nil {
+		return err
+	}
+	if proposal.Status != "ready_for_verification" {
+		return fmt.Errorf("proposal status %q is not editable", proposal.Status)
+	}
+	if *step < 1 || *step > len(contract.Steps) {
+		return fmt.Errorf("invalid step %d", *step)
+	}
+	assigned := contract.Steps[*step-1]
+	allowed := make(map[string]bool)
+	for _, path := range assigned.EditablePaths {
+		allowed[path] = true
+	}
+	for _, checkID := range proposal.CheckIDs {
+		found := false
+		for _, allowedCheck := range assigned.CheckIDs {
+			if checkID == allowedCheck {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return fmt.Errorf("proposal requests check %q outside assigned step", checkID)
+		}
+	}
+	toolbox := tools.Toolbox{Root: *root, Policy: assets.Tools, Protected: assets.Protected}
+	_ = task
+	frozenTests := make(map[string]bool, len(contract.TestFiles))
+	for _, test := range contract.TestFiles {
+		frozenTests[test.Path] = true
+	}
+	for _, edit := range proposal.Edits {
+		if frozenTests[edit.FilePath] {
+			return fmt.Errorf("proposal attempts to edit frozen acceptance test %q", edit.FilePath)
+		}
+		pathAllowed := false
+		for path := range allowed {
+			if edit.FilePath == path || strings.HasPrefix(edit.FilePath, strings.TrimSuffix(path, "/")+"/") {
+				pathAllowed = true
+				break
+			}
+		}
+		if !pathAllowed {
+			return fmt.Errorf("proposal edit %q is outside assigned step paths", edit.FilePath)
+		}
+		if err := toolbox.ApplyEdit(edit, *expectedRevision, *actualRevision); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func runHashTree(args []string) error {
+	flags := flag.NewFlagSet("hash-tree", flag.ContinueOnError)
+	root := flags.String("root", ".", "candidate root")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+
+	hash, err := evidence.HashTree(*root)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(os.Stdout, hash)
+	return err
+}
+
+func runMaterializeAcceptance(args []string) error {
+	flags := flag.NewFlagSet("materialize-acceptance", flag.ContinueOnError)
+	contractPath := flags.String("contract", "", "frozen contract JSON")
+	root := flags.String("root", ".", "disposable candidate root")
+	throughStep := flags.Int("through-step", 0, "activate tests through this step; zero means all baseline tests")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	return controller.MaterializeAcceptance(*contractPath, *root, *throughStep)
+}
+
+func runVerify(args []string) error {
+	flags := flag.NewFlagSet("verify", flag.ContinueOnError)
+	root := flags.String("root", ".", "repository root")
+	checks := flags.String("checks", "", "comma-separated trusted checks")
+	candidateSHA := flags.String("candidate-sha", "", "candidate revision")
+	contractPath := flags.String("contract", "", "contract JSON")
+	taskID := flags.String("task-id", "", "task ID")
+	step := flags.Int("step", 0, "step")
+	output := flags.String("out", "evidence.json", "evidence output")
+	timeout := flags.Duration("timeout", 10*time.Minute, "per-check timeout")
+	maxOutput := flags.Int("max-output", 1<<20, "output byte limit")
+	logDir := flags.String("log-dir", "", "bounded check log output directory")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	contractHash, err := evidence.HashFile(*contractPath)
+	if err != nil {
+		return err
+	}
+	checkIDs := splitList(*checks)
+	if *logDir == "" {
+		*logDir = filepath.Join(filepath.Dir(*output), "logs")
+	}
+	report, err := verification.Run(context.Background(), *root, *taskID, *step, *candidateSHA, contractHash, checkIDs, *maxOutput, *timeout, *logDir)
+	if err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(report, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(*output, append(data, '\n'), 0o600)
+}
+
+func runValidateEvidence(args []string) error {
+	flags := flag.NewFlagSet("validate-evidence", flag.ContinueOnError)
+	evidencePath := flags.String("evidence", "", "evidence JSON")
+	contractPath := flags.String("contract", "", "contract JSON")
+	candidateSHA := flags.String("candidate-sha", "", "candidate revision")
+	checks := flags.String("checks", "", "comma-separated checks")
+	reviewApproved := flags.Bool("review-approved", false, "review approval")
+	protectedUnchanged := flags.Bool("protected-unchanged", false, "protected paths unchanged")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	var report evidence.Report
+	if err := config.DecodeFile(*evidencePath, &report); err != nil {
+		return err
+	}
+	contractHash, err := evidence.HashFile(*contractPath)
+	if err != nil {
+		return err
+	}
+	return controller.AcceptEvidence(report, *candidateSHA, contractHash, splitList(*checks), *reviewApproved, *protectedUnchanged)
+}
+
+func runDispatch(args []string) error {
+	flags := flag.NewFlagSet("dispatch", flag.ContinueOnError)
+	workflow := flags.String("workflow", "", "paired workflow name")
+	taskID := flags.String("task-id", "", "task ID")
+	jobGUID := flags.String("job-guid", "", "job UUID")
+	expectedSHA := flags.String("expected-state-sha", "", "state ref SHA")
+	idempotencyKey := flags.String("idempotency-key", "", "idempotency key")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	owner, repository, err := githubRepository()
+	if err != nil {
+		return err
+	}
+	client := gh.Client{Owner: owner, Repository: repository, Token: os.Getenv("GH_TOKEN")}
+	return client.Dispatch(context.Background(), *workflow, *taskID, *jobGUID, *expectedSHA, *idempotencyKey)
+}
+
+func runPersistInitial(args []string) error {
+	flags := flag.NewFlagSet("persist-initial", flag.ContinueOnError)
+	root := flags.String("root", ".", "trusted control root")
+	taskPath := flags.String("task", "", "task JSON")
+	contractPath := flags.String("contract", "", "contract JSON")
+	reviewPath := flags.String("review", "", "contract review JSON")
+	evidencePath := flags.String("evidence", "", "baseline evidence JSON")
+	sourceSHA := flags.String("source-sha", "", "main source SHA")
+	jobGUID := flags.String("job-guid", "", "job GUID")
+	runtimeDigest := flags.String("runtime-digest", "", "runtime image digest")
+	modelDigest := flags.String("model-digest", "", "model image digest")
+	doerModelDigest := flags.String("doer-model-digest", "", "executor model image digest")
+	controllerDigest := flags.String("controller-digest", "", "controller image digest")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	owner, repository, err := githubRepository()
+	if err != nil {
+		return err
+	}
+	sha, err := controller.PersistInitial(context.Background(), gh.Client{
+		Owner: owner, Repository: repository, Token: os.Getenv("GH_TOKEN"),
+	}, controller.PersistInitialOptions{
+		Root: *root, TaskPath: *taskPath, ContractPath: *contractPath,
+		ReviewPath: *reviewPath, EvidencePath: *evidencePath,
+		SourceSHA: *sourceSHA, JobGUID: *jobGUID,
+		RuntimeDigest: *runtimeDigest, ModelDigest: *modelDigest,
+		DoerModelDigest: *doerModelDigest, ControllerDigest: *controllerDigest,
+	})
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(os.Stdout, sha)
+	return nil
+}
+
+func runPersistApproval(args []string) error {
+	flags := flag.NewFlagSet("persist-approval", flag.ContinueOnError)
+	root := flags.String("root", ".", "trusted control root")
+	jobGUID := flags.String("job-guid", "", "job GUID")
+	expectedSHA := flags.String("expected-state-sha", "", "state ref SHA")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	owner, repository, err := githubRepository()
+	if err != nil {
+		return err
+	}
+	sha, err := controller.PersistApproval(context.Background(), gh.Client{
+		Owner: owner, Repository: repository, Token: os.Getenv("GH_TOKEN"),
+	}, controller.PersistApprovalOptions{
+		JobGUID: *jobGUID, ExpectedStateSHA: *expectedSHA, ControlRoot: *root,
+		Actor: os.Getenv("GITHUB_ACTOR"),
+	})
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(os.Stdout, sha)
+	return nil
+}
+
+func runPersistStep(args []string) error {
+	flags := flag.NewFlagSet("persist-step", flag.ContinueOnError)
+	controlRoot := flags.String("control-root", ".", "trusted control root")
+	candidateRoot := flags.String("candidate-root", "", "applied candidate checkout")
+	jobGUID := flags.String("job-guid", "", "job GUID")
+	expectedSHA := flags.String("expected-state-sha", "", "state ref SHA")
+	proposalPath := flags.String("proposal", "", "doer result JSON")
+	evidencePath := flags.String("evidence", "", "verification evidence JSON")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	owner, repository, err := githubRepository()
+	if err != nil {
+		return err
+	}
+	sha, err := controller.PersistStep(context.Background(), gh.Client{
+		Owner: owner, Repository: repository, Token: os.Getenv("GH_TOKEN"),
+	}, controller.PersistStepOptions{
+		ControlRoot: *controlRoot, CandidateRoot: *candidateRoot,
+		JobGUID: *jobGUID, ExpectedStateSHA: *expectedSHA,
+		ProposalPath: *proposalPath, EvidencePath: *evidencePath,
+	})
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(os.Stdout, sha)
+	return nil
+}
+
+func runPersistEvaluation(args []string) error {
+	flags := flag.NewFlagSet("persist-evaluation", flag.ContinueOnError)
+	controlRoot := flags.String("control-root", ".", "trusted control root")
+	candidateRoot := flags.String("candidate-root", "", "candidate checkout")
+	jobGUID := flags.String("job-guid", "", "job GUID")
+	expectedSHA := flags.String("expected-state-sha", "", "state ref SHA")
+	reviewPath := flags.String("review", "", "implementation review JSON")
+	evidencePath := flags.String("evidence", "", "verification evidence JSON")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	owner, repository, err := githubRepository()
+	if err != nil {
+		return err
+	}
+	sha, err := controller.PersistEvaluation(context.Background(), gh.Client{
+		Owner: owner, Repository: repository, Token: os.Getenv("GH_TOKEN"),
+	}, controller.PersistEvaluationOptions{
+		ControlRoot: *controlRoot, CandidateRoot: *candidateRoot,
+		JobGUID: *jobGUID, ExpectedStateSHA: *expectedSHA,
+		ReviewPath: *reviewPath, EvidencePath: *evidencePath,
+	})
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(os.Stdout, sha)
+	return nil
+}
+
+func runWatchdog(args []string) error {
+	flags := flag.NewFlagSet("watchdog", flag.ContinueOnError)
+	staleAfter := flags.Duration("stale-after", 20*time.Minute, "handoff staleness duration")
+	maxDispatches := flags.Int("max-dispatches", 3, "maximum handoff dispatch attempts")
+	apply := flags.Bool("apply", false, "persist retries and dispatch; default is dry-run")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	owner, repository, err := githubRepository()
+	if err != nil {
+		return err
+	}
+	client := gh.Client{Owner: owner, Repository: repository, Token: os.Getenv("GH_TOKEN")}
+	results, err := client.ReconcileWatchdog(context.Background(), gh.WatchdogOptions{
+		StaleAfter: *staleAfter, MaxDispatches: *maxDispatches, Apply: *apply,
+	}, time.Now())
+	if err != nil {
+		return err
+	}
+	encoder := json.NewEncoder(os.Stdout)
+	encoder.SetIndent("", "  ")
+	return encoder.Encode(results)
+}
+
+func githubRepository() (string, string, error) {
+	parts := strings.Split(os.Getenv("GITHUB_REPOSITORY"), "/")
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		return "", "", fmt.Errorf("GITHUB_REPOSITORY must be owner/repository")
+	}
+	return parts[0], parts[1], nil
+}
+
+func splitList(value string) []string {
+	if strings.TrimSpace(value) == "" {
+		return nil
+	}
+	parts := strings.Split(value, ",")
+	result := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if item := strings.TrimSpace(part); item != "" {
+			result = append(result, item)
+		}
+	}
+	return result
+}
+
+func newUUID() (string, error) {
+	var value [16]byte
+	if _, err := rand.Read(value[:]); err != nil {
+		return "", fmt.Errorf("generate UUID: %w", err)
+	}
+	value[6] = (value[6] & 0x0f) | 0x40
+	value[8] = (value[8] & 0x3f) | 0x80
+	encoded := hex.EncodeToString(value[:])
+	return encoded[0:8] + "-" + encoded[8:12] + "-" + encoded[12:16] + "-" + encoded[16:20] + "-" + encoded[20:32], nil
+}

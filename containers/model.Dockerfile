@@ -1,0 +1,35 @@
+ARG RUNTIME_IMAGE
+FROM ${RUNTIME_IMAGE}
+
+ARG RUNTIME_IMAGE
+ARG MODEL_REPOSITORY
+ARG MODEL_REVISION
+ARG MODEL_FILENAME
+ARG MODEL_SHA256
+ARG MODEL_NAME
+ARG MODEL_LOCK
+
+RUN test -n "${RUNTIME_IMAGE}" \
+    && test -n "${MODEL_REPOSITORY}" \
+    && test -n "${MODEL_REVISION}" \
+    && test -n "${MODEL_FILENAME}" \
+    && test -n "${MODEL_SHA256}" \
+    && apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /models \
+    && curl --fail --location --retry 3 \
+       "https://huggingface.co/${MODEL_REPOSITORY}/resolve/${MODEL_REVISION}/${MODEL_FILENAME}?download=true" \
+       --output /models/model.gguf \
+    && echo "${MODEL_SHA256}  /models/model.gguf" | sha256sum --check - \
+    && curl --fail --location --retry 3 \
+       "https://huggingface.co/${MODEL_REPOSITORY}/resolve/${MODEL_REVISION}/README.md?download=true" \
+       --output /models/MODEL_CARD.md \
+    && chmod 0444 /models/model.gguf \
+    && apt-get purge -y --auto-remove curl
+
+COPY ${MODEL_LOCK} /models/model.lock.json
+ENV MODEL_PATH=/models/model.gguf
+LABEL org.opencontainers.image.source="https://github.com/groovy-sky/gossoon"
+LABEL org.opencontainers.image.description="Checksum-pinned ${MODEL_NAME} GGUF model"
+ENTRYPOINT ["/usr/local/bin/llama-server", "--model", "/models/model.gguf", "--host", "0.0.0.0", "--port", "8080", "--jinja", "--threads", "4", "--parallel", "1"]

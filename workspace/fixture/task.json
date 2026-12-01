@@ -1,0 +1,10 @@
+{
+  "task_id": "fixture-greeter",
+  "requirements": [
+    "Implement a deterministic greeting function in the editable fixture tree.",
+    "Reject empty names without panicking.",
+    "Preserve all unrelated repository behavior."
+  ],
+  "source_revision": "REPLACE_AT_DISPATCH_WITH_MAIN_SHA",
+  "attachments": []
+}

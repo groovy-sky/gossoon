@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "allowed_roots": ["workspace"],
+  "protected_prefixes": [
+    ".github",
+    "cmd",
+    "containers",
+    "docs",
+    "internal",
+    "models",
+    "policy",
+    "profiles",
+    "prompts",
+    "schemas",
+    "scripts",
+    "tests"
+  ],
+  "protected_files": [
+    ".gitignore",
+    "PLAN.md",
+    "README.md",
+    "go.mod",
+    "go.sum"
+  ]
+}

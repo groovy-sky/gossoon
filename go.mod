@@ -1,3 +1,3 @@
-module github.com/groovy-sky/gossoon/m
+module github.com/groovy-sky/gossoon
 
-go 1.18
+go 1.24.0

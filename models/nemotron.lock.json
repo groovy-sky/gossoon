@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "model_id": "NVIDIA-Nemotron-3-Nano-4B",
+  "gguf_repository": "nvidia/NVIDIA-Nemotron-3-Nano-4B-GGUF",
+  "gguf_revision": "ba223d14e45525f7fae81db77ea8cabeb2fc6c25",
+  "filename": "NVIDIA-Nemotron3-Nano-4B-Q4_K_M.gguf",
+  "sha256": "be5d9a656a51922f24f1f09a759cebb694e1f5d9728bf0ef9f8c972c5a0b5ef2",
+  "size_bytes": 2837072864,
+  "quantization": "Q4_K_M",
+  "runtime_source_revision": "caea914e9d05153aa32b96a846dca543e7cb16be",
+  "runtime_digest": "deployment-generated",
+  "chat_template_revision": "ba223d14e45525f7fae81db77ea8cabeb2fc6c25",
+  "chat_template_sha256": "ab7813c3abdd9cb655905a410728b26c7884eca45ddfab8d9f931553485a7862",
+  "license": "NVIDIA Nemotron Open Model License",
+  "license_url": "https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-nemotron-open-model-license/",
+  "provenance_url": "https://huggingface.co/nvidia/NVIDIA-Nemotron-3-Nano-4B-GGUF/tree/ba223d14e45525f7fae81db77ea8cabeb2fc6c25",
+  "reasoning_grammar_compatibility": "verify-during-M1"
+}

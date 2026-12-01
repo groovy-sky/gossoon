@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+image=${1:?digest-pinned image required}
+model=${2:?model role required}
+
+case "$image" in
+  *@sha256:*) ;;
+  *) echo "image must be digest pinned" >&2; exit 1 ;;
+esac
+case "$model" in
+  nemotron|qwen) ;;
+  *) echo "unknown model $model" >&2; exit 1 ;;
+esac
+
+container=$(docker run -d --rm -p 127.0.0.1:8080:8080 "$image")
+cleanup() {
+  docker logs "$container" || true
+  docker stop "$container" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+
+for _ in $(seq 1 90); do
+  if curl --fail --silent http://127.0.0.1:8080/health >/dev/null; then
+    break
+  fi
+  sleep 2
+done
+curl --fail --silent http://127.0.0.1:8080/health >/dev/null
+
+rendered=$(curl --fail --silent --show-error \
+  -H 'Content-Type: application/json' \
+  -d '{"messages":[{"role":"system","content":"Return structured JSON."},{"role":"user","content":"Reply with an integer."}],"add_generation_prompt":true}' \
+  http://127.0.0.1:8080/apply-template)
+prompt=$(jq -er .prompt <<<"$rendered")
+curl --fail --silent --show-error \
+  -H 'Content-Type: application/json' \
+  --data-binary "$(jq -n --arg content "$prompt" '{content:$content}')" \
+  http://127.0.0.1:8080/tokenize |
+  jq -e '.tokens | length > 0' >/dev/null
+
+thinking=true
+if [ "$model" = qwen ]; then
+  thinking=false
+fi
+completion=$(jq -n \
+  --argjson thinking "$thinking" \
+  '{
+    messages: [
+      {role:"system", content:"Return only schema-conforming JSON."},
+      {role:"user", content:"Return {\"value\":7}."}
+    ],
+    temperature: 0.1,
+    top_p: 0.95,
+    max_tokens: 256,
+    stream: false,
+    chat_template_kwargs: {enable_thinking: $thinking},
+    response_format: {
+      type:"json_schema",
+      json_schema: {
+        name:"acceptance",
+        strict:true,
+        schema:{
+          type:"object",
+          additionalProperties:false,
+          required:["value"],
+          properties:{value:{type:"integer"}}
+        }
+      }
+    }
+  }' |
+  curl --fail --silent --show-error \
+    -H 'Content-Type: application/json' \
+    --data-binary @- \
+    --max-time 300 \
+    http://127.0.0.1:8080/v1/chat/completions)
+
+finish_reason=$(jq -er '.choices[0].finish_reason' <<<"$completion")
+test "$finish_reason" = stop
+jq -e -r '.choices[0].message.content | fromjson | .value == 7' <<<"$completion" >/dev/null
+
+tool_completion=$(jq -n '{
+  messages: [
+    {role:"system", content:"Use the required tool. Do not answer in prose."},
+    {role:"user", content:"Record the value 7."}
+  ],
+  tools: [{
+    type:"function",
+    function:{
+      name:"record_value",
+      description:"Record an integer value.",
+      parameters:{
+        type:"object",
+        additionalProperties:false,
+        required:["value"],
+        properties:{value:{type:"integer"}}
+      }
+    }
+  }],
+  tool_choice:{type:"function",function:{name:"record_value"}},
+  temperature:0.1,
+  top_p:0.95,
+  max_tokens:256,
+  stream:false,
+  chat_template_kwargs:{enable_thinking:false}
+}' |
+  curl --fail --silent --show-error \
+    -H 'Content-Type: application/json' \
+    --data-binary @- \
+    --max-time 300 \
+    http://127.0.0.1:8080/v1/chat/completions)
+
+jq -e '
+  .choices[0].finish_reason == "tool_calls" and
+  .choices[0].message.tool_calls[0].function.name == "record_value" and
+  (.choices[0].message.tool_calls[0].function.arguments | fromjson | .value == 7)
+' <<<"$tool_completion" >/dev/null

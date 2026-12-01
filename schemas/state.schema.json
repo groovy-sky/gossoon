@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/groovy-sky/gossoon/schemas/state.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "task_id", "job_guid", "state_branch", "candidate_branch", "phase", "step", "cycle_count", "attempt_count", "history"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "task_id": {"type": "string"},
+    "job_guid": {"type": "string", "pattern": "^[0-9a-fA-F-]{36}$"},
+    "state_branch": {"type": "string", "pattern": "^gossoon/state/"},
+    "candidate_branch": {"type": "string", "pattern": "^agent/"},
+    "phase": {"type": "string"},
+    "step": {"type": "integer", "minimum": 0},
+    "total_steps": {"type": "integer", "minimum": 0},
+    "cycle_count": {"type": "integer", "minimum": 0},
+    "attempt_count": {"type": "integer", "minimum": 0},
+    "contract_revision": {"type": "integer", "minimum": 0},
+    "contract_sha256": {"type": "string"},
+    "acceptance_sha256": {"type": "string"},
+    "source_revision": {"type": "string"},
+    "candidate_revision": {"type": "string"},
+    "prompt_revision": {"type": "string"},
+    "profile_revision": {"type": "string"},
+    "policy_revision": {"type": "string"},
+    "runtime_digest": {"type": "string"},
+    "model_digest": {"type": "string"},
+    "provenance": {
+      "type": "object",
+      "additionalProperties": {"type": "string"}
+    },
+    "pending_dispatch": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["target", "timestamp", "idempotency_key", "expected_state_sha"],
+      "properties": {
+        "target": {"enum": ["agent-planner.yml", "agent-doer.yml"]},
+        "timestamp": {"type": "string", "format": "date-time"},
+        "idempotency_key": {"type": "string"},
+        "expected_state_sha": {"type": "string"},
+        "dispatch_attempts": {"type": "integer", "minimum": 0}
+      }
+    },
+    "next_action": {"type": "string"},
+    "history": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["timestamp", "from", "to", "event", "revision"],
+        "properties": {
+          "timestamp": {"type": "string", "format": "date-time"},
+          "from": {"type": "string"},
+          "to": {"type": "string"},
+          "event": {"type": "string"},
+          "revision": {"type": "integer", "minimum": 0},
+          "evidence_ref": {"type": "string"},
+          "actor": {"type": "string"}
+        }
+      }
+    }
+  }
+}

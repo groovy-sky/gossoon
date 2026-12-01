@@ -1,0 +1,13 @@
+{
+  "role": "contract-reviewer",
+  "model": "nemotron",
+  "temperature": 1.0,
+  "top_p": 0.95,
+  "top_k": -1,
+  "min_p": 0.0,
+  "repeat_penalty": 1.0,
+  "max_output_tokens": 4096,
+  "context_tokens": 16384,
+  "enable_thinking": true,
+  "timeout_seconds": 300
+}

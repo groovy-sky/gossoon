@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/groovy-sky/gossoon/schemas/doer-result.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["status", "summary", "edits", "check_ids"],
+  "properties": {
+    "status": {"enum": ["ready_for_verification", "blocked", "contract_issue"]},
+    "summary": {"type": "string", "minLength": 1},
+    "edits": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["base_revision", "file_path", "replacements"],
+        "properties": {
+          "base_revision": {"type": "string", "minLength": 1},
+          "file_path": {"type": "string", "minLength": 1},
+          "replacements": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["old", "new"],
+              "properties": {
+                "old": {"type": "string"},
+                "new": {"type": "string"}
+              }
+            }
+          }
+        }
+      }
+    },
+    "check_ids": {"type": "array", "items": {"type": "string"}}
+  }
+}

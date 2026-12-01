@@ -1,0 +1,38 @@
+FROM ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b AS build
+
+ARG LLAMA_COMMIT=caea914e9d05153aa32b96a846dca543e7cb16be
+
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+       ca-certificates cmake g++ git make \
+    && rm -rf /var/lib/apt/lists/* \
+    && git init /src \
+    && git -C /src fetch --depth=1 https://github.com/ggml-org/llama.cpp.git "${LLAMA_COMMIT}" \
+    && git -C /src checkout --detach "${LLAMA_COMMIT}" \
+    && test "$(git -C /src rev-parse HEAD)" = "${LLAMA_COMMIT}" \
+    && cmake -S /src -B /src/build \
+       -DCMAKE_BUILD_TYPE=Release \
+       -DGGML_NATIVE=OFF \
+       -DGGML_CPU=ON \
+       -DGGML_CUDA=OFF \
+       -DGGML_METAL=OFF \
+       -DGGML_RPC=OFF \
+       -DLLAMA_BUILD_SERVER=ON \
+       -DLLAMA_BUILD_TESTS=OFF \
+       -DLLAMA_BUILD_EXAMPLES=OFF \
+       -DBUILD_SHARED_LIBS=OFF \
+    && cmake --build /src/build --target llama-server --parallel 4 \
+    && /src/build/bin/llama-server --help >/dev/null
+
+FROM ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b
+
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+       ca-certificates libgomp1 \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=build /src/build/bin/llama-server /usr/local/bin/llama-server
+
+LABEL org.opencontainers.image.source="https://github.com/groovy-sky/gossoon"
+LABEL org.opencontainers.image.description="Pinned CPU-only llama.cpp server runtime"
+ENTRYPOINT ["/usr/local/bin/llama-server"]

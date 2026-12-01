@@ -1,9 +1,9 @@
-# PLAN.md — GitHub-native, test-first Go agent
+# PLAN.md — GitHub-native, test-first Go agent (`gossoon`)
 
 ## 1. Objective
 
 Build a public GitHub repository containing a minimal-footprint, resumable
-software-development agent implemented in Go.
+software-development agent implemented in Go (`gossoon`).
 
 All orchestration, inference, builds, verification, state storage, and review
 runs execute through GitHub Actions using standard public GitHub-hosted Linux
@@ -11,11 +11,17 @@ runners. No Python runtime, local inference host, self-hosted runner, external
 agent framework, or external database is required.
 
 The agent uses:
-- NVIDIA Nemotron 3 Nano 4B Q4_K_M for planning and reasoning-based review.
+- NVIDIA Nemotron 3 Nano 4B Q4_K_M for planning and progress/implementation evaluation.
 - Qwen3-4B-Instruct-2507 Q4_K_M for bounded implementation and tool use.
 - llama.cpp as the CPU inference server.
-- A trusted Go controller for policy enforcement and state transitions.
-- GitHub repository commits for durable state and approved contracts.
+- A trusted Go controller (`gossoon`) that drives the LLM, enforces policy,
+  evaluates results, and owns all state transitions and workflow dispatches.
+- Isolated per-job Git refs keyed by `job_guid`: a trusted state ref
+  (`gossoon/state/<job-guid>`) for contracts, frozen tests, and `state.json`,
+  and a separate candidate branch (`agent/<task-id>/<job-guid>`) for code edits.
+- Separate Planner and Doer GitHub Actions workflows (always dispatched on
+  protected `main`) that hand off control in a bounded Planner -> Doer ->
+  Planner evaluation loop, backed by a scheduled watchdog for crash recovery.
 - GHCR for reproducible runtime/model images.
 - GitHub Actions artifacts for detailed logs and evidence.
 
@@ -32,9 +38,10 @@ not unlimited output generation or unbounded autonomous execution.
 - Test-first planner.
 - Contract validation and reasoning-based contract review.
 - Tool-using Go doer with enforced file permissions.
-- Isolated deterministic verification.
+- Isolated deterministic verification for both planner and doer phases.
 - Reasoning-based implementation review.
-- GitHub-backed checkpoints and resumable workflow dispatch.
+- Per-job Git state refs (`job_guid`), separate Planner <-> Doer workflow handoff,
+  and watchdog-driven crash recovery.
 - Explicit approval and escalation policies.
 - Tests for the controller and workflows themselves.
 
@@ -68,6 +75,8 @@ repository may be added later if operational isolation requires it.
 
 ## 4. Repository layout
 
+Protected `main` branch (trusted control plane + defined editable target):
+
 ```text
 .github/workflows/
   build-runtime.yml
@@ -75,7 +84,9 @@ repository may be added later if operational isolation requires it.
   build-qwen.yml
   build-controller.yml
   validate-agent.yml
-  agent-cycle.yml
+  agent-planner.yml
+  agent-doer.yml
+  agent-watchdog.yml
   verify-candidate.yml
 
 containers/
@@ -114,7 +125,7 @@ policy/
   approvals.json
   limits.json
 
-cmd/agent/
+cmd/gossoon/
 internal/
   controller/
   inference/
@@ -129,15 +140,7 @@ tests/
   fixtures/
   integration/
 
-tasks/
-  T001/
-    requirements.json
-    contract.json
-    PLAN.md
-    state.json
-    acceptance/
-    reviews/
-    evidence/
+workspace/               # Explicit editable target tree for initial single-repo tasks
 
 docs/
   architecture.md
@@ -145,9 +148,35 @@ docs/
   security.md
 ```
 
-The top-level PLAN.md is the implementation roadmap.
-Each task's PLAN.md is a readable rendering of its approved contract and state.
-Structured JSON, not Markdown checkboxes, is the authoritative task state.
+Per-job Git refs (strictly separating trusted state from candidate code):
+
+1. **Trusted state ref** (`gossoon/state/<job-guid>`, orphan state-only branch,
+   writable only by the trusted persistence job via repository ruleset):
+
+```text
+requirements.json
+contract.json
+PLAN.md
+state.json
+acceptance/
+reviews/
+evidence/
+```
+
+2. **Candidate code branch** (`agent/<task-id>/<job-guid>`, branched from a
+   reviewed `main` commit):
+   - Contains only doer edits under the policy-approved target tree (initially
+     `workspace/`; external-repository targeting may be added later).
+   - Never stores `state.json`, frozen contracts, or control-plane edits, so
+     candidate PRs against `main` stay free of state/control-plane drift.
+
+The top-level `PLAN.md` on `main` is the implementation roadmap.
+Each job's `PLAN.md` on `gossoon/state/<job-guid>` is a readable rendering of
+its approved contract and state. Structured JSON (`state.json`), not Markdown
+checkboxes, is the authoritative per-job state.
+
+Workflows, controller binaries/images, policy, prompts, and schemas are always
+loaded from protected `main`—never from a candidate or state branch.
 
 ## 5. Image build architecture
 
@@ -188,8 +217,17 @@ Each model lock includes:
 - License/provenance reference.
 - Expected server compatibility checks.
 
-Unresolved: select and independently validate the exact GGUF source for both
-models. Do not invent filenames, digests, or revisions.
+Selected and revision-locked:
+- Nemotron: `nvidia/NVIDIA-Nemotron-3-Nano-4B-GGUF` at
+  `ba223d14e45525f7fae81db77ea8cabeb2fc6c25`, official NVIDIA source.
+- Qwen: `Xylolabs/Qwen3-4B-Instruct-2507-GGUF` at
+  `e255f408554c7935bb22aee3f21d1ed4f5e1d232`, Apache-2.0 provenance from the
+  listed upstream Qwen model.
+
+Exact filenames, byte sizes, GGUF SHA-256 values, and chat-template SHA-256
+values are recorded in `models/`. Runtime and model image digests remain
+deployment-generated until their trusted GHCR workflows publish them; those
+values must not be invented.
 
 ## 6. Required workflow responsibilities
 
@@ -198,22 +236,89 @@ models. Do not invent filenames, digests, or revisions.
 | build-runtime.yml | Build/test/publish the pinned CPU runtime |
 | build-nemotron.yml | Build/test/publish Nemotron with verified GGUF |
 | build-qwen.yml | Build/test/publish Qwen with verified GGUF |
-| build-controller.yml | Build/test/publish the trusted Go executable/image |
+| build-controller.yml | Build/test/publish the trusted `gossoon` Go executable/image |
 | validate-agent.yml | Validate Go, schemas, policy, prompts, and workflow changes |
-| agent-cycle.yml | Execute one bounded planning, implementation, or review phase |
-| verify-candidate.yml | Run approved checks in a restricted environment |
+| agent-planner.yml | Run Nemotron via `gossoon` (`infer` -> isolated `verify` -> trusted `persist-and-dispatch`): plan/freeze contract, validate baseline/final checks, evaluate doer progress, and dispatch `agent-doer.yml` (or stop) |
+| agent-doer.yml | Run Qwen via `gossoon` (`infer` -> isolated `verify` -> trusted `persist-and-dispatch`): execute one bounded step, run isolated checks, fast-path retry on failed checks or hand off to `agent-planner.yml` |
+| agent-watchdog.yml | Scheduled/manual recovery workflow scanning `gossoon/state/*` refs for stale, crashed, or cancelled pending dispatches |
+| verify-candidate.yml | Reusable/isolated workflow running approved checks with `permissions: {}` and `--network=none` |
 
 Share model-image build logic through a reusable workflow or shared build
 scripts. Expose named Nemotron and Qwen entry points.
 
-Contributor PR validation is read-only and cannot publish images, mutate state,
-dispatch privileged agent tasks, or replace trusted controller artifacts.
+### Planner <-> Doer workflow handoff
 
-Publishing occurs only from authorized trusted revisions. Pin third-party
-Actions to reviewed full commit SHAs.
+Both `agent-planner.yml` and `agent-doer.yml` use the same 3-job privilege split:
+1. `infer` (read-only): runs `gossoon` + model container; outputs structured
+   proposal/edits as a bounded artifact. Never holds write credentials.
+2. `verify` (isolated, `verify-candidate.yml`, `permissions: {}`, `--network=none`):
+   runs baseline validation or final verification in `agent-planner.yml`, and
+   step verification in `agent-doer.yml`. Never holds secrets or write tokens.
+3. `persist-and-dispatch` (trusted, Environment-scoped to `main`): validates
+   artifacts and frozen hashes, commits to `gossoon/state/<job-guid>` and/or
+   `agent/<task-id>/<job-guid>`, and performs `workflow_dispatch` as its final step.
 
-Do not rely on a bot commit triggering the next workflow. Use explicit dispatch
-or another deliberately configured orchestration mechanism.
+```text
+manual/authorized start (with caller-provided or pre-generated job_guid)
+        |
+        v
+  agent-planner.yml (dispatched on ref: main)
+    [infer (Nemotron)] -> [verify (isolated, baseline/final)] -> [persist-and-dispatch]
+    - creates/loads gossoon/state/<job-guid> and agent/<task-id>/<job-guid>
+    - verifies frozen contract/test hashes on every load
+    - plans & freezes contract (initial) OR evaluates passing doer diff + evidence
+    - commits updated state.json to gossoon/state/<job-guid>
+    - if next step / retry authorized -> final step dispatches agent-doer.yml on ref: main
+    - if COMPLETE / BLOCKED / AWAITING_APPROVAL -> stops (no dispatch)
+        |
+        | workflow_dispatch (ref: main; inputs: task_id, job_guid, expected_state_sha, idempotency_key)
+        v
+  agent-doer.yml (dispatched on ref: main)
+    [infer (Qwen)] -> [verify (isolated)] -> [persist-and-dispatch]
+    - loads gossoon/state/<job-guid> at expected_state_sha (rejects mismatch)
+    - runs Qwen for one bounded step; applies validated edits to target tree
+    - runs isolated verification job (permissions: {}, --network=none)
+    - trusted persist job commits candidate diff (agent/...) + evidence & state (gossoon/state/...)
+    - if checks failed & attempts remain -> fast-path re-dispatches agent-doer.yml (skips Nemotron)
+    - if checks passed, attempts exhausted, or contract_issue -> dispatches agent-planner.yml on ref: main
+        |
+        +------> back to agent-planner.yml (or retry agent-doer.yml)
+```
+
+Orchestration and security rules:
+- **Always dispatch on `ref: main`:** Every `workflow_dispatch` call targets
+  `ref: main` so workflow definitions, controller images, policy, and prompts
+  are never loaded from candidate or state branches. `task_id`, `job_guid`,
+  `expected_state_sha`, and `idempotency_key` are passed strictly as inputs.
+- **Per-job concurrency and `job_guid`:** `job_guid` is a required input on
+  both `agent-planner.yml` and `agent-doer.yml` (generated by the starter
+  command/UI before dispatch) so initial runs never collide on an empty key.
+  Both workflows set:
+  `concurrency: { group: "gossoon-${{ inputs.job_guid }}", cancel-in-progress: false }`
+  and embed `idempotency_key` in `run-name` so in-flight or prior dispatches
+  can be discovered by the watchdog.
+- **No commits after dispatch:** `workflow_dispatch` is strictly the last step
+  of `persist-and-dispatch`. `expected_state_sha` is the commit SHA of
+  `gossoon/state/<job-guid>` passed in the dispatch; the receiver claims the
+  handoff by advancing that ref. Because GitHub keeps at most one pending run
+  per concurrency group, any run cancelled by a duplicate dispatch is recovered
+  by `agent-watchdog.yml`.
+- **Scoped GitHub App token:** Because `GITHUB_TOKEN` cannot trigger downstream
+  `workflow_dispatch` runs, `persist-and-dispatch` mints a short-lived GitHub
+  App installation token from credentials stored in a GitHub Actions
+  **Environment restricted to `main`** (never as a plain repository secret).
+  - App permissions: `actions: write`, `contents: write`, `pull_requests: write`.
+  - Explicitly **no `workflows` permission**, so GitHub rejects any push
+    touching `.github/workflows/`.
+  - The App must **not** be allowed to bypass branch protection on `main`.
+  - Repository rulesets restrict pushes to `gossoon/state/**` and `agent/**`
+    to the App, and `on: push` workflows explicitly exclude `agent/**` and
+    `gossoon/state/**` so App pushes do not trigger unintended CI runs.
+- Never rely on a bot commit triggering the next workflow.
+- Contributor PR validation is read-only and cannot publish images, mutate state,
+  dispatch privileged agent tasks, or replace trusted controller artifacts.
+- Publishing occurs only from authorized trusted revisions. Pin third-party
+  Actions to reviewed full commit SHAs.
 
 ## 7. Inference configuration
 
@@ -253,10 +358,18 @@ Nemotron additional-filter choices require benchmarking; do not attribute them
 to NVIDIA unless the pinned documentation supports them.
 
 Context capacity is not output length.
-The controller counts input after chat-template rendering, includes tool
-schemas/results, and reserves output plus a safety margin.
+Because `/tokenize` alone does not apply the model's chat template, the
+controller must count tokens on the exact chat-template-rendered prompt (via
+the pinned server's template/tokenization support verified in M1), including
+tool schemas/results, and reserve output plus a safety margin.
+Use `llama-server` grammar/JSON-schema constrained decoding (`response_format`)
+for structured final outputs so 4B models reliably produce schema-valid JSON,
+while validating strictly in Go (`DisallowUnknownFields` plus semantic checks).
+M1 must explicitly test whether constrained JSON output works cleanly alongside
+Nemotron's reasoning mode in the pinned `llama.cpp` build; if not, separate the
+reasoning pass from the constrained JSON extraction pass.
 Reject over-budget input or compact it explicitly without losing requirements.
-Reject truncated plans, patches, tool arguments, and review verdicts.
+Reject truncated plans, edits, tool arguments, and review verdicts.
 
 Do not configure 32K–262K output as a default. The exact selected 4B model's
 documented context is not evidence of a 1M output capability.
@@ -270,56 +383,80 @@ Modules:
 - controller: deterministic phase/state transitions.
 - inference: bounded HTTP requests and optional streaming to llama-server.
 - contracts: schema and semantic validation, requirement/test mapping.
-- tools: allowlisted file inspection and patch proposals.
+- tools: allowlisted file inspection and structured edit proposals (`propose_edit`).
 - verification: fixed checks and isolated execution coordination.
 - evidence: immutable provenance and source/contract binding.
 - state: versioned checkpoints and event history.
 - github: contents, commits, PRs, artifacts, dispatch, and concurrency handling.
 
 Suggested command boundaries:
+- start
 - plan
 - review-contract
 - implement
 - verify
-- review-implementation
-- approve-contract
-- accept
+- evaluate
+- approve
+- dispatch
+- watchdog
 - resume
 
 Approval and acceptance are controller decisions. Neither model can directly
 invoke authoritative state mutation.
 
-## 9. Task state machine
+## 9. Task state machine (per-job state ref, keyed by `job_guid`)
 
 ```text
-SPECIFYING
-  -> CONTRACT_REVIEW
-  -> BASELINE_VALIDATION
-  -> CONTRACT_READY
-  -> IMPLEMENTING
-  -> VERIFYING
-  -> IMPLEMENTATION_REVIEW
-       -> STEP_ACCEPTED -> next step
-       -> NEEDS_CHANGES -> IMPLEMENTING
-       -> CONTRACT_AMENDMENT -> CONTRACT_REVIEW
-       -> BLOCKED
-  -> FINAL_VERIFICATION
-  -> COMPLETE
+[agent-planner.yml] (infer -> verify -> persist-and-dispatch)
+  SPECIFYING
+    -> CONTRACT_REVIEW
+    -> BASELINE_VALIDATION (isolated verify)
+    -> AWAITING_APPROVAL (when policy requires human approval; stop until approved)
+    -> CONTRACT_READY
+    -> DISPATCH_DOER  ------------------> [agent-doer.yml] (infer -> verify -> persist-and-dispatch)
+                                            IMPLEMENTING
+                                              -> VERIFYING (isolated verify)
+                                              -> checks failed & attempts left?
+                                                   yes -> NEEDS_CHANGES -> DISPATCH_DOER (fast-path, skips Nemotron)
+                                                   no  -> DOER_DONE -> DISPATCH_PLANNER
+                                                                             |
+[agent-planner.yml] <--------------------------------------------------------+
+  EVALUATING (IMPLEMENTATION_REVIEW)
+    -> STEP_ACCEPTED -> (more steps? DISPATCH_DOER : FINAL_VERIFICATION (isolated verify) -> COMPLETE)
+    -> NEEDS_CHANGES -> (attempts left? DISPATCH_DOER : BLOCKED)
+    -> CONTRACT_AMENDMENT -> CONTRACT_REVIEW
+    -> AWAITING_APPROVAL (stop until human approval resumes loop)
+    -> BLOCKED (stop, no dispatch)
 ```
 
-State records:
-- Schema version and task identifier.
-- Requirements, contract, prompt, profile, and policy revisions.
+Human approval mechanism:
+- Transitions into `AWAITING_APPROVAL` commit state and stop without dispatching.
+- An authorized maintainer approves via a manual `workflow_dispatch` on
+  `agent-planner.yml` (`ref: main`, `action: approve`, `job_guid`,
+  `expected_state_sha`)—optionally gated by a GitHub Actions Environment with
+  required reviewers—which records the human approval decision in `state.json`
+  and resumes the loop.
+
+State records (stored in `state.json` on trusted ref `gossoon/state/<job-guid>`):
+- Schema version, `task_id`, `job_guid`, `state_branch`, and `candidate_branch`.
+- Requirements, contract, prompt, profile, and policy revisions (from `main`),
+  plus frozen contract and acceptance-test SHA-256 hashes verified on every load.
 - Runtime/model digests.
-- Current phase and step.
-- Candidate source commit.
+- Current phase, step, and total cycle count (hard ceiling against runaway loops).
+- Candidate commit SHA on `agent/<task-id>/<job-guid>`.
 - Attempt/revision counts.
-- Pending action and idempotency key.
+- Pending dispatch target, timestamp, and deterministic `idempotency_key`.
 - Evidence references and next action.
-- Last committed checkpoint revision.
+
+Note: `state.json` cannot contain its own commit SHA. `expected_state_sha` is
+the `gossoon/state/<job-guid>` branch head SHA passed in the `workflow_dispatch`
+payload. The sender must not commit again after dispatching; the receiver
+verifies `expected_state_sha` matches the current ref head and claims the
+handoff by committing the next state transition.
 
 Every transition has explicit preconditions and a durable event.
-A fresh invocation resumes from committed state, not an assumed runner workspace.
+A fresh workflow invocation loads state from `gossoon/state/<job-guid>` at
+`expected_state_sha` and never assumes a persisted runner workspace.
 
 ## 10. Planner responsibilities and prompt contract
 
@@ -412,7 +549,7 @@ Doer must:
 - Preserve unrelated behavior.
 - Use permitted dependencies and existing conventions.
 - Inspect missing files through allowed tools.
-- Submit patches tied to the current source revision.
+- Submit structured edits (`propose_edit`) tied to the current source revision.
 - Report blocked or contract_issue when appropriate.
 - Report readiness for verification, never authoritative completion.
 - Use actual evidence, never claim tests ran when they did not.
@@ -426,14 +563,22 @@ Doer must not:
 
 Initial tools:
 - read_files(paths)
-- propose_patch(base_revision, patch)
+- propose_edit(base_revision, file_path, edits) — structured exact search/replace
+  blocks or bounded whole-file replacement (more reliable for 4B models than raw
+  unified diffs with line numbers)
 - request_checks(check_ids)
 
 request_checks queues trusted verification; it does not execute privileged
 commands inside the inference job.
 
 Enforce permissions in Go. Normalize paths, reject traversal and symlinks,
-limit file sizes, validate revisions, and validate every proposed change.
+limit file sizes, validate revisions, and validate every proposed edit.
+After isolated verification completes, the trusted `persist-and-dispatch` job
+in `agent-doer.yml` commits the candidate changes to `agent/<task-id>/<job-guid>`
+and the evidence/state to `gossoon/state/<job-guid>`. If checks failed and
+attempt budget remains, `gossoon` fast-paths directly to `NEEDS_CHANGES` and
+re-dispatches `agent-doer.yml` with the failure excerpt (skipping Nemotron);
+otherwise it dispatches `agent-planner.yml` on `ref: main` for evaluation.
 
 ## 13. Verification and implementation review
 
@@ -508,41 +653,66 @@ Limits are policy, not prompt suggestions.
 
 ## 15. GitHub persistence and orchestration
 
-Repository state is authoritative; local runner state is temporary.
-Use a dedicated trusted state branch or otherwise serialized state commits.
-Keep candidate implementation on separate branches/PRs.
+Per-job state on `gossoon/state/<job-guid>` is authoritative; local runner
+state is temporary. Separating `gossoon/state/<job-guid>` (trusted state,
+frozen contracts, acceptance tests, reviews, evidence) from
+`agent/<task-id>/<job-guid>` (candidate edits under the allowed target tree)
+keeps protected `main` free of mutable runtime commits and prevents candidate
+PRs from mixing untrusted code with trusted state. Workflows, controller
+binaries, policy, and prompts are always read from protected `main`.
 
-Persist milestones and concise decisions in Git:
-- Approved requirements/contracts/tests.
-- Phase transitions.
-- Candidate/evidence references.
-- Review verdicts and amendment history.
+Persist milestones and concise decisions on `gossoon/state/<job-guid>`:
+- Approved requirements/contracts/tests and their frozen SHA-256 hashes.
+- Phase transitions and cycle/attempt counters (`state.json`).
+- Candidate commit SHA and evidence references.
+- Review verdicts, human approvals, and amendment history.
 
 Use Actions artifacts for verbose logs, not as the only durable task memory.
 If artifact retention expires, either retained evidence supports audit or the
 candidate must be reverified before acceptance.
 
 Use the Go GitHub client to:
-- Read trusted state at an exact revision.
-- Publish approved state updates with conflict detection.
-- Create/update candidate branches and PRs.
+- Create `gossoon/state/<job-guid>` and `agent/<task-id>/<job-guid>` from a
+  reviewed base commit on `main` using a pre-generated `job_guid`.
+- Read state from `gossoon/state/<job-guid>` at `expected_state_sha` (refuse
+  stale, diverged, or hash-mismatched state).
+- Publish state and candidate updates with optimistic concurrency / conflict
+  detection (Git ref compare-and-swap).
+- Open or update a candidate PR from `agent/<task-id>/<job-guid>` when ready
+  for human review.
 - Retrieve bounded artifacts.
-- Dispatch the next authorized phase.
+- Dispatch the paired workflow (`agent-planner.yml` <-> `agent-doer.yml`)
+  strictly on `ref: main` as the final step of `persist-and-dispatch` using a
+  short-lived GitHub App token after verifying cycle/attempt budgets.
 
-Serialize writers per task and refuse blind overwrites.
-Use short-lived, least-privilege tokens; cross-job writes belong to trusted
-persistence jobs that never execute candidate content.
+Serialize writers per `job_guid` (via GitHub Actions `concurrency:` plus Git
+ref compare-and-swap) and refuse blind overwrites.
+Use short-lived, least-privilege tokens from an Environment restricted to
+`main`; cross-job writes and workflow dispatches belong exclusively to trusted
+`persist-and-dispatch` jobs that never execute candidate content.
 
 Never blindly restore an untrusted artifact over the trusted checkout.
 Validate artifact paths, sizes, schemas, hashes, candidate revision, and policy.
 
 ## 16. Crash recovery and idempotency
 
-Checkpoint after each durable phase, before ending the workflow.
-Record pending external actions with deterministic idempotency keys.
+Checkpoint to `gossoon/state/<job-guid>` after each durable phase, before
+dispatching the next workflow, and make no further commits after dispatch.
+Record pending dispatches with a timestamp and deterministic `idempotency_key`,
+and embed `idempotency_key` in the dispatched workflow's `run-name`.
+
+`agent-watchdog.yml` runs on a schedule (and on manual dispatch) to scan active
+`gossoon/state/*` refs for stale pending dispatches or cancelled queued runs:
+- Checks recent workflow runs matching the `idempotency_key` in `run-name`.
+- If a run is still in progress, leaves it alone.
+- If the handoff was lost, timed out, or cancelled and retry budget remains,
+  re-dispatches the target workflow on `ref: main` with the same `expected_state_sha`.
+- If retry budget is exhausted or state is ambiguous, transitions the job to
+  `BLOCKED` so a maintainer can inspect and resume.
+
 On resume:
 - Reconcile pending PR/commit/dispatch actions.
-- Recover evidence only if revisions match.
+- Recover evidence only if revisions and frozen hashes match.
 - Do not repeat ambiguous consequential actions automatically.
 - Reject stale reviews and results.
 - Do not treat a model process restart as loss of task memory.
@@ -553,10 +723,16 @@ Persist actionable summaries, structured progress, decisions, and evidence.
 ## 17. Public-repository security requirements
 
 - Restrict agent dispatch and mutation to authorized maintainers.
+- Always dispatch `agent-planner.yml` and `agent-doer.yml` on `ref: main`.
+- Store GitHub App credentials in a GitHub Actions Environment restricted to
+  `main`, never as plain repository secrets; omit the `workflows` permission
+  and deny bypass of `main` branch protection.
+- Protect `gossoon/state/**` and `agent/**` with repository rulesets so only
+  the trusted App can push, and exclude those refs from `on: push` CI triggers.
 - Treat issue text and PR content as untrusted input.
 - Contributor PR workflows are read-only.
 - Never execute candidate code under a privileged pull_request_target path.
-- Keep checkout credentials out of candidate/test jobs.
+- Keep checkout credentials out of candidate/test jobs (in both planner and doer).
 - Separate inference, candidate execution, review, and persistence privileges.
 - Protect trusted default-branch workflows and policy.
 - Prevent the agent from modifying its own execution permissions.
@@ -572,9 +748,11 @@ Benchmark both exact GGUF/runtime combinations before enabling autonomy.
 Image acceptance:
 - Server loads and becomes ready within deadline.
 - Basic inference produces a valid response.
+- Chat-template-aware token counting matches actual server prompt tokens.
 - Structured tool calls parse correctly.
 - Tool-result continuation works.
-- Nemotron thinking configuration behaves as intended.
+- Nemotron thinking configuration behaves as intended, including whether
+  grammar/JSON-schema constrained decoding works alongside reasoning mode.
 - Complete structured final outputs are produced.
 - Truncation and malformed responses are rejected.
 - Context fits measured memory limits.
@@ -601,20 +779,42 @@ final deployment. Do not assume free public compute is unlimited per-job runtime
 
 All boxes start unchecked. Mark complete only with revision-bound evidence.
 
+### Current implementation status
+
+The controller, strict assets, two-ref persistence client, bounded tools,
+isolation workflow, watchdog, model build workflows, and local M1.5 handoff
+scaffold are implemented in this repository. `go test -race ./...`, `go vet
+./...`, `go run ./cmd/gossoon validate --root .`, module-tidiness checks, and
+workflow YAML parsing pass locally.
+
+External acceptance remains outstanding and intentionally unchecked below:
+GitHub Environments/App/rulesets must be configured by an operator; GHCR images
+must actually be built, compatibility-tested, benchmarked, and published; and a
+representative hosted-runner task must produce auditable end-to-end evidence.
+The public workflows are designed to fail closed until digest variables and
+those operator-managed controls exist.
+
 ### M0 — Specification and trust boundary
-- [ ] Freeze requirements, threat model, and operator policy.
-- [ ] Define schemas and state transitions.
+- [ ] Freeze requirements, threat model, editable target boundary (`workspace/`), and operator policy.
+- [ ] Clean up module path and Go version in `go.mod` and align `README.md`.
+- [ ] Define schemas, two-ref layout (`gossoon/state/<job-guid>` + `agent/<task-id>/<job-guid>`), and `job_guid` state transitions including `AWAITING_APPROVAL`.
 - [ ] Select exact GGUF sources and verify licensing/provenance.
-- [ ] Define isolated runner/container boundaries.
+- [ ] Define isolated runner/container boundaries and offline Go test dependency strategy.
+- [ ] Configure Environment-scoped GitHub App (restricted to `main`, no `workflows` permission) and rulesets for `gossoon/state/**` and `agent/**`.
 Acceptance: reviewed architecture, schemas, and explicit unresolved decisions.
 
 ### M1 — Reproducible inference images
 - [ ] Implement runtime build workflow and Dockerfile.
-- [ ] Implement Nemotron build workflow.
-- [ ] Implement Qwen build workflow.
-- [ ] Verify checksums, licenses, server startup, inference, and tool parsing.
+- [ ] Implement Nemotron build workflow (with runner disk-space hygiene).
+- [ ] Implement Qwen build workflow (with runner disk-space hygiene).
+- [ ] Verify checksums, licenses, server startup, chat-template-aware token counting, Nemotron reasoning + constrained JSON compatibility, inference, and tool parsing.
 - [ ] Publish public GHCR images and record immutable digests.
 Acceptance: both exact images pass compatibility and resource benchmarks.
+
+### M1.5 — Thin vertical slice (viability gate)
+- [ ] Build a deliberately minimal, owner-triggered prototype (fixed fixture task under `workspace/`, minimal CLI + single-step Planner -> Doer -> isolated verify -> Planner evaluate loop, before full M2–M6 hardening).
+- [ ] Measure wall-clock time, JSON validity, `propose_edit` success rate, and review accuracy on hosted runners.
+Acceptance: proves 4B models and Planner <-> Doer handoff are viable before investing in M2–M8 hardening.
 
 ### M2 — Trusted Go controller core
 - [ ] Write tests first for schemas and state transitions.
@@ -633,8 +833,8 @@ Acceptance: controller tests pass; no model can directly transition to accepted.
 Acceptance: valid contract freezes before implementation; invalid tests block.
 
 ### M4 — Go doer and bounded tools
-- [ ] Write path, symlink, patch, and allowlist tests first.
-- [ ] Implement read_files and propose_patch.
+- [ ] Write path, symlink, edit, and allowlist tests first.
+- [ ] Implement read_files and propose_edit.
 - [ ] Implement queued verification requests.
 - [ ] Implement attempt limits and evidence-based retries.
 Acceptance: forbidden changes and arbitrary command requests are rejected.
@@ -646,17 +846,17 @@ Acceptance: forbidden changes and arbitrary command requests are rejected.
 - [ ] Implement controller acceptance and final full-suite gate.
 Acceptance: stale evidence, missing tests, and protected-file changes block.
 
-### M6 — GitHub persistence and resume
+### M6 — GitHub persistence, watchdog, and resume
 - [ ] Write mocked GitHub API tests first.
-- [ ] Implement state commits, candidate PRs, dispatch, and conflict handling.
+- [ ] Implement state commits (`gossoon/state/<job-guid>`), candidate commits/PRs (`agent/<task-id>/<job-guid>`), `ref: main` dispatch, and conflict handling.
 - [ ] Implement artifact validation and evidence references.
-- [ ] Implement pending-action reconciliation.
-Acceptance: crashes resume without duplicate writes or stale acceptance.
+- [ ] Implement `agent-watchdog.yml` and pending-action reconciliation.
+Acceptance: crashes, timeouts, and cancelled queued runs resume without duplicate writes or stale acceptance.
 
 ### M7 — Public workflow hardening
-- [ ] Separate read-only generation/testing from privileged persistence.
-- [ ] Pin Actions and images; restrict authorized entry points.
-- [ ] Validate no secret or write token reaches candidate execution.
+- [ ] Separate read-only generation/testing from Environment-scoped trusted persistence in both `agent-planner.yml` and `agent-doer.yml`.
+- [ ] Pin Actions and images; restrict authorized entry points and enforce `gossoon/state/**` + `agent/**` rulesets.
+- [ ] Validate no secret or write token reaches candidate execution and no `on: push` loop triggers on App pushes.
 - [ ] Test malicious paths, artifacts, tool calls, and prompt injection.
 Acceptance: contributor input cannot publish, modify policy, or accept work.
 

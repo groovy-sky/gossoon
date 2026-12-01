@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "tools": [
+    {"name": "read_files", "enabled": true},
+    {"name": "propose_edit", "enabled": true},
+    {"name": "request_checks", "enabled": true}
+  ],
+  "max_file_bytes": 1048576,
+  "max_total_read_bytes": 4194304,
+  "max_edit_bytes": 262144,
+  "max_replacements": 100,
+  "max_paths_per_call": 32
+}

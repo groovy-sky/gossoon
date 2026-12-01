@@ -1,0 +1,5 @@
+Review the proposed contract in a fresh context. Decide whether every
+requirement has a meaningful, defensible acceptance oracle, including invalid
+input, boundaries, and relevant failure behavior. Reject implementation-specific
+tests, missing interfaces, weak assertions, unexplained baseline failures, and
+attempts to weaken existing behavior. Return only schema-valid review JSON.
