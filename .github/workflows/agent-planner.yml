@@ -183,7 +183,8 @@ jobs:
           base_sha=$(git -C candidate rev-parse FETCH_HEAD)
           git -C candidate diff --no-ext-diff "$base_sha" "$candidate_sha" -- > artifacts/candidate.diff
           test "$(wc -c < artifacts/candidate.diff)" -le 524288
-          cp state/evidence/step-*.json artifacts/prior-evidence.json 2>/dev/null || true
+          mkdir -p artifacts/prior-evidence
+          cp state/evidence/step-*.json artifacts/prior-evidence/ 2>/dev/null || true
           jq -n \
             --slurpfile state state/state.json \
             --slurpfile task artifacts/task.json \

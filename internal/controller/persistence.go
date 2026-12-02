@@ -89,22 +89,8 @@ func PersistInitial(ctx context.Context, client gh.Client, options PersistInitia
 	if report.CandidateRevision != "main-"+options.SourceSHA && report.CandidateRevision != options.SourceSHA {
 		return "", fmt.Errorf("baseline evidence candidate %q is not source revision", report.CandidateRevision)
 	}
-	expectedBaselinePass := true
-	expectedFailures := make(map[string]bool)
-	for _, test := range contract.AcceptanceTests {
-		if test.Baseline == "fail" {
-			expectedBaselinePass = false
-			expectedFailures[test.CommandID] = true
-		}
-	}
-	for _, check := range report.Checks {
-		failed := check.ExitCode != 0 || check.TimedOut || check.Truncated
-		if failed != expectedFailures[check.ID] {
-			return "", fmt.Errorf("baseline check %s failed=%t; contract expected failed=%t", check.ID, failed, expectedFailures[check.ID])
-		}
-	}
-	if report.Passed != expectedBaselinePass {
-		return "", fmt.Errorf("baseline result %t does not match contract expectation %t", report.Passed, expectedBaselinePass)
+	if err := validateBaselineChecks(contract, report); err != nil {
+		return "", err
 	}
 	mainRef, err := client.Ref(ctx, "main")
 	if err != nil {
@@ -543,6 +529,8 @@ func PersistEvaluation(ctx context.Context, client gh.Client, options PersistEva
 	if err := checkpoint.Advance("planner_claimed", "", limits, time.Now()); err != nil {
 		return "", err
 	}
+	evaluatedStep := checkpoint.Step
+	evaluatedAttempt := checkpoint.AttemptCount
 	target := ""
 	switch review.Verdict {
 	case "approve":
@@ -615,12 +603,12 @@ func PersistEvaluation(ctx context.Context, client gh.Client, options PersistEva
 	if err != nil {
 		return "", err
 	}
-	reviewName := fmt.Sprintf("reviews/implementation-step-%02d.json", checkpoint.Step)
+	reviewName := fmt.Sprintf("reviews/implementation-step-%02d.json", evaluatedStep)
 	stateSHA, err := client.CommitFiles(ctx, stateBranch, options.ExpectedStateSHA, "gossoon: persist implementation review", []gh.File{
 		{Path: "state.json", Content: append(stateBytes, '\n')},
 		{Path: "PLAN.md", Content: []byte(renderStatePlan(checkpoint))},
 		{Path: reviewName, Content: reviewBytes},
-		{Path: "evidence/evaluation-" + stepEvidenceName(checkpoint.Step, checkpoint.AttemptCount), Content: evidenceBytes},
+		{Path: "evidence/evaluation-" + stepEvidenceName(evaluatedStep, evaluatedAttempt), Content: evidenceBytes},
 	})
 	if err != nil {
 		return "", err
@@ -671,21 +659,67 @@ func stepEvidenceName(step, attempt int) string {
 	return fmt.Sprintf("step-%02d-attempt-%02d.json", step, attempt)
 }
 
+func validateBaselineChecks(contract contracts.Contract, report evidence.Report) error {
+	expectedBaselinePass := true
+	expectedFailures := make(map[string]bool)
+	explicitPass := make(map[string]bool)
+	for _, test := range contract.AcceptanceTests {
+		if test.Baseline == "fail" {
+			expectedBaselinePass = false
+			expectedFailures[test.CommandID] = true
+		} else if test.Baseline == "pass" {
+			explicitPass[test.CommandID] = true
+		}
+	}
+	for _, check := range report.Checks {
+		failed := check.ExitCode != 0 || check.TimedOut || check.Truncated
+		if failed == expectedFailures[check.ID] {
+			continue
+		}
+		// Unimplemented baseline acceptance tests may fail Go compilation, causing go-vet
+		// to exit non-zero alongside an expected go-test baseline failure.
+		if check.ID == "go-vet" && expectedFailures["go-test"] && !explicitPass["go-vet"] &&
+			failed && !check.TimedOut && !check.Truncated {
+			continue
+		}
+		return fmt.Errorf("baseline check %s failed=%t; contract expected failed=%t", check.ID, failed, expectedFailures[check.ID])
+	}
+	if report.Passed != expectedBaselinePass {
+		return fmt.Errorf("baseline result %t does not match contract expectation %t", report.Passed, expectedBaselinePass)
+	}
+	return nil
+}
+
 func compareProtectedTrees(controlRoot, candidateRoot string, paths config.ProtectedPaths) error {
 	relative := append([]string(nil), paths.ProtectedFiles...)
 	relative = append(relative, paths.ProtectedPrefixes...)
 	for _, name := range relative {
 		controlPath := filepath.Join(controlRoot, filepath.FromSlash(name))
+		candidatePath := filepath.Join(candidateRoot, filepath.FromSlash(name))
 		info, err := os.Stat(controlPath)
 		if err != nil {
+			if os.IsNotExist(err) {
+				if _, candErr := os.Lstat(candidatePath); candErr == nil {
+					return fmt.Errorf("candidate created protected path %s", name)
+				} else if !os.IsNotExist(candErr) {
+					return fmt.Errorf("candidate protected path %s: %w", name, candErr)
+				}
+				continue
+			}
 			return fmt.Errorf("trusted protected path %s: %w", name, err)
 		}
-		candidatePath := filepath.Join(candidateRoot, filepath.FromSlash(name))
 		if info.IsDir() {
 			if err := compareDirectories(controlPath, candidatePath, name); err != nil {
 				return err
 			}
 			continue
+		}
+		candInfo, err := os.Lstat(candidatePath)
+		if err != nil {
+			return fmt.Errorf("candidate protected file %s: %w", name, err)
+		}
+		if candInfo.Mode()&os.ModeSymlink != 0 || candInfo.IsDir() {
+			return fmt.Errorf("candidate protected file %s has unexpected file type", name)
 		}
 		controlHash, err := evidence.HashFile(controlPath)
 		if err != nil {
