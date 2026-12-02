@@ -1,0 +1,15 @@
+{
+  "task_id": "golang-cli-tetris",
+  "requirements": [
+    "Build a playable terminal Tetris game entirely below workspace/tetris and expose the CLI at go run ./workspace/tetris/cmd/tetris.",
+    "Use only the Go standard library and preserve the repository module and all existing protected files.",
+    "Implement a 10-column by 20-row board, all seven standard tetrominoes, spawning, gravity, left/right movement, soft drop, hard drop, rotation, locking, line clearing, scoring, level progression, game-over detection, and restart.",
+    "Provide deterministic game-core behavior by accepting an injectable random source or seed; tests must not depend on terminal timing or global random state.",
+    "Render the board and current score, level, and cleared-line count in an ANSI terminal without corrupting the display, and restore terminal state before exit.",
+    "Support the documented controls: Left/Right arrows move, Down soft-drops, Up rotates clockwise, Space hard-drops, P pauses, R restarts, and Q exits; control handling must be independent from the game rules.",
+    "Include a non-interactive --help mode and validate unknown flags with a non-zero exit status.",
+    "Add focused Go tests for collision boundaries, rotations, line clearing, hard drop and locking, scoring and levels, game-over behavior, pause/restart behavior, and invalid CLI flags."
+  ],
+  "source_revision": "REPLACE_AT_DISPATCH_WITH_MAIN_SHA",
+  "attachments": []
+}
