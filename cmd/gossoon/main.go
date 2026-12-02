@@ -279,6 +279,8 @@ func runInfer(args []string) error {
 
 	var task contracts.Task
 	knownChecks := make(map[string]struct{})
+	effectiveSchema := schema
+	baseUserContent := string(input)
 	if *kind == "contract" {
 		effectiveTaskPath := *taskPath
 		if effectiveTaskPath == "" {
@@ -293,6 +295,10 @@ func runInfer(args []string) error {
 		for _, check := range verification.Registry() {
 			knownChecks[check.ID] = struct{}{}
 		}
+		if specialized, err := specializeContractSchema(schema, task); err == nil {
+			effectiveSchema = specialized
+		}
+		baseUserContent = appendAuthoritativeTaskSummary(baseUserContent, task)
 	}
 
 	client := inference.Client{
@@ -302,7 +308,7 @@ func runInfer(args []string) error {
 		SafetyTokens: 512,
 	}
 
-	userContent := string(input)
+	userContent := baseUserContent
 	var lastErr error
 	for attempt := 1; attempt <= attempts; attempt++ {
 		var destination any
@@ -321,33 +327,99 @@ func runInfer(args []string) error {
 			{Role: "system", Content: string(prompt)},
 			{Role: "user", Content: userContent},
 		}
-		result, err := client.CompleteStructuredMessages(context.Background(), profile, messages, schema, destination)
+		result, err := client.CompleteStructuredMessages(context.Background(), profile, messages, effectiveSchema, destination)
 		if err != nil {
 			if !errors.Is(err, inference.ErrInvalidModelOutput) {
 				return err
 			}
 			lastErr = err
 		} else {
+			outputBytes := result.Raw
 			switch value := destination.(type) {
 			case *contracts.Contract:
+				if value.Normalize(task) {
+					encoded, marshalErr := json.MarshalIndent(value, "", "  ")
+					if marshalErr != nil {
+						return marshalErr
+					}
+					outputBytes = encoded
+				}
 				lastErr = value.Validate(task, knownChecks)
 			case *contracts.DoerResult:
+				if value.Normalize() {
+					encoded, marshalErr := json.MarshalIndent(value, "", "  ")
+					if marshalErr != nil {
+						return marshalErr
+					}
+					outputBytes = encoded
+				}
 				lastErr = value.Validate()
 			case *contracts.Review:
 				lastErr = value.Validate()
 			}
 			if lastErr == nil {
-				return os.WriteFile(*output, append(result.Raw, '\n'), 0o600)
+				return os.WriteFile(*output, append(outputBytes, '\n'), 0o600)
 			}
 		}
 
 		fmt.Fprintf(os.Stderr, "gossoon: infer attempt %d/%d failed validation: %v\n", attempt, attempts, lastErr)
 		if attempt < attempts {
 			userContent = fmt.Sprintf("%s\n\nPrevious output failed controller validation (attempt %d/%d):\n%s\nFix every validation error and return one valid JSON object.",
-				string(input), attempt, attempts, lastErr.Error())
+				baseUserContent, attempt, attempts, lastErr.Error())
 		}
 	}
 	return fmt.Errorf("inference failed validation after %d attempt(s): %w", attempts, lastErr)
+}
+
+func specializeContractSchema(baseSchema []byte, task contracts.Task) ([]byte, error) {
+	var root map[string]any
+	if err := json.Unmarshal(baseSchema, &root); err != nil {
+		return nil, err
+	}
+	props, ok := root["properties"].(map[string]any)
+	if !ok {
+		return baseSchema, nil
+	}
+	if task.TaskID != "" {
+		props["task_id"] = map[string]any{"const": task.TaskID}
+	}
+	if len(task.Requirements) > 0 {
+		reqIDs := make([]string, len(task.Requirements))
+		for i := range task.Requirements {
+			reqIDs[i] = fmt.Sprintf("R%d", i+1)
+		}
+		if reqs, ok := props["requirements"].(map[string]any); ok {
+			reqs["minItems"] = len(task.Requirements)
+			reqs["maxItems"] = len(task.Requirements)
+			if items, ok := reqs["items"].(map[string]any); ok {
+				if itemProps, ok := items["properties"].(map[string]any); ok {
+					itemProps["id"] = map[string]any{"enum": reqIDs}
+				}
+			}
+		}
+		if tests, ok := props["acceptance_tests"].(map[string]any); ok {
+			if items, ok := tests["items"].(map[string]any); ok {
+				if itemProps, ok := items["properties"].(map[string]any); ok {
+					if reqIDProp, ok := itemProps["requirement_ids"].(map[string]any); ok {
+						reqIDProp["items"] = map[string]any{"enum": reqIDs}
+					}
+				}
+			}
+		}
+	}
+	return json.Marshal(root)
+}
+
+func appendAuthoritativeTaskSummary(base string, task contracts.Task) string {
+	var b strings.Builder
+	b.WriteString(strings.TrimRight(base, "\n"))
+	b.WriteString("\n\nAuthoritative task contract keys (copy exactly):\n")
+	fmt.Fprintf(&b, "- task_id: %q\n", task.TaskID)
+	fmt.Fprintf(&b, "- requirement_count: %d\n", len(task.Requirements))
+	for i, text := range task.Requirements {
+		fmt.Fprintf(&b, "- R%d: %q\n", i+1, text)
+	}
+	return b.String()
 }
 
 func runApplyProposal(args []string) error {

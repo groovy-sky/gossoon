@@ -1,6 +1,7 @@
 package contracts
 
 import (
+	"encoding/json"
 	"fmt"
 	"go/parser"
 	"go/token"
@@ -186,6 +187,239 @@ func (c Contract) Validate(task Task, knownChecks map[string]struct{}) error {
 		}
 	}
 	return nil
+}
+
+// Normalize canonicalizes authoritative task metadata on a decoded contract and
+// repairs double-escaped Go test file sources when unescaping yields valid Go.
+func (c *Contract) Normalize(task Task) bool {
+	changed := false
+	if c.SchemaVersion != 1 {
+		c.SchemaVersion = 1
+		changed = true
+	}
+	if task.TaskID != "" && c.TaskID != task.TaskID {
+		c.TaskID = task.TaskID
+		changed = true
+	}
+	if len(c.Requirements) == len(task.Requirements) && len(task.Requirements) > 0 {
+		seen := make(map[string]bool, len(c.Requirements))
+		unique := true
+		for _, req := range c.Requirements {
+			if req.ID == "" || seen[req.ID] {
+				unique = false
+				break
+			}
+			seen[req.ID] = true
+		}
+		if unique {
+			allCanonical := true
+			for i := range task.Requirements {
+				if !seen[fmt.Sprintf("R%d", i+1)] {
+					allCanonical = false
+					break
+				}
+			}
+			if allCanonical {
+				for i, text := range task.Requirements {
+					id := fmt.Sprintf("R%d", i+1)
+					if c.Requirements[i].ID != id || c.Requirements[i].Text != text {
+						c.Requirements[i] = Requirement{ID: id, Text: text}
+						changed = true
+					}
+				}
+			} else {
+				for i, text := range task.Requirements {
+					if c.Requirements[i].Text != text {
+						c.Requirements[i].Text = text
+						changed = true
+					}
+				}
+			}
+		}
+	}
+	for i := range c.TestFiles {
+		clean := path.Clean(c.TestFiles[i].Path)
+		if strings.HasSuffix(clean, ".go") {
+			if repaired, ok := RepairDoubleEscapedGo(clean, c.TestFiles[i].Content); ok {
+				c.TestFiles[i].Content = repaired
+				changed = true
+			}
+		}
+	}
+	return changed
+}
+
+// Normalize repairs double-escaped whole-file Go creations in a decoded doer result.
+func (r *DoerResult) Normalize() bool {
+	changed := false
+	for i := range r.Edits {
+		clean := path.Clean(r.Edits[i].FilePath)
+		if !strings.HasSuffix(clean, ".go") || len(r.Edits[i].Replacements) != 1 || r.Edits[i].Replacements[0].Old != "" {
+			continue
+		}
+		if repaired, ok := RepairDoubleEscapedGo(clean, r.Edits[i].Replacements[0].New); ok {
+			r.Edits[i].Replacements[0].New = repaired
+			changed = true
+		}
+	}
+	return changed
+}
+
+// RepairDoubleEscapedGo unescapes Go source code that a model double-escaped
+// inside a JSON string (e.g. literal `\n` / `\t` / `\"`). It only returns a
+// modified string when the original fails go/parser and the repaired source
+// parses cleanly as valid Go.
+func RepairDoubleEscapedGo(filename, content string) (string, bool) {
+	if isValidGoSource(filename, content) {
+		return content, false
+	}
+	if !strings.Contains(content, `\n`) {
+		return content, false
+	}
+	var unescaped string
+	if err := json.Unmarshal([]byte(`"`+strings.TrimSpace(content)+`"`), &unescaped); err == nil {
+		if isValidGoSource(filename, unescaped) {
+			return unescaped, true
+		}
+	}
+	candidate := unescapeOutsideGoLiterals(content)
+	if candidate != content && isValidGoSource(filename, candidate) {
+		return candidate, true
+	}
+	return content, false
+}
+
+func isValidGoSource(filename, content string) bool {
+	if strings.TrimSpace(content) == "" {
+		return false
+	}
+	fset := token.NewFileSet()
+	_, err := parser.ParseFile(fset, filename, content, 0)
+	return err == nil
+}
+
+func unescapeOutsideGoLiterals(s string) string {
+	const (
+		stateCode = iota
+		stateDoubleQuote
+		stateRawQuote
+		stateRune
+		stateLineComment
+		stateBlockComment
+	)
+	var out strings.Builder
+	out.Grow(len(s))
+	state := stateCode
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch state {
+		case stateCode:
+			if c == '\\' && i+1 < len(s) {
+				switch s[i+1] {
+				case 'n':
+					out.WriteByte('\n')
+					i++
+					continue
+				case 'r':
+					out.WriteByte('\r')
+					i++
+					continue
+				case 't':
+					out.WriteByte('\t')
+					i++
+					continue
+				}
+			}
+			if c == '/' && i+1 < len(s) {
+				if s[i+1] == '/' {
+					out.WriteString("//")
+					i++
+					state = stateLineComment
+					continue
+				}
+				if s[i+1] == '*' {
+					out.WriteString("/*")
+					i++
+					state = stateBlockComment
+					continue
+				}
+			}
+			switch c {
+			case '"':
+				state = stateDoubleQuote
+			case '`':
+				state = stateRawQuote
+			case '\'':
+				state = stateRune
+			}
+			out.WriteByte(c)
+		case stateDoubleQuote:
+			if c == '\\' && i+1 < len(s) {
+				out.WriteByte(c)
+				out.WriteByte(s[i+1])
+				i++
+				continue
+			}
+			if c == '"' {
+				state = stateCode
+			}
+			out.WriteByte(c)
+		case stateRune:
+			if c == '\\' && i+1 < len(s) {
+				out.WriteByte(c)
+				out.WriteByte(s[i+1])
+				i++
+				continue
+			}
+			if c == '\'' {
+				state = stateCode
+			}
+			out.WriteByte(c)
+		case stateRawQuote:
+			if c == '`' {
+				state = stateCode
+			}
+			out.WriteByte(c)
+		case stateLineComment:
+			if c == '\n' {
+				out.WriteByte('\n')
+				state = stateCode
+				continue
+			}
+			if c == '\\' && i+1 < len(s) && s[i+1] == 'n' {
+				out.WriteByte('\n')
+				i++
+				state = stateCode
+				continue
+			}
+			out.WriteByte(c)
+		case stateBlockComment:
+			if c == '*' && i+1 < len(s) && s[i+1] == '/' {
+				out.WriteString("*/")
+				i++
+				state = stateCode
+				continue
+			}
+			if c == '\\' && i+1 < len(s) {
+				switch s[i+1] {
+				case 'n':
+					out.WriteByte('\n')
+					i++
+					continue
+				case 'r':
+					out.WriteByte('\r')
+					i++
+					continue
+				case 't':
+					out.WriteByte('\t')
+					i++
+					continue
+				}
+			}
+			out.WriteByte(c)
+		}
+	}
+	return out.String()
 }
 
 type DoerResult struct {

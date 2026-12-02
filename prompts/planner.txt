@@ -19,7 +19,13 @@ Strict controller rules (every violation fails validation):
 - Every test_files[] entry MUST contain complete, syntactically valid Go
   standard-library test source code (never placeholders or comments-only
   stubs), defining observable interfaces and assertions covering normal,
-  boundary, and error cases.
+  boundary, and error cases. Place each .go test file in the package
+  directory it tests (e.g. "workspace/tetris/game_test.go" with
+  "package tetris" and "workspace/tetris/cmd/tetris/main_test.go" with
+  "package main"), importing only Go standard library packages so offline
+  "go mod tidy -diff" succeeds at baseline.
+- Encode newlines inside JSON strings (such as test_files[].content) using
+  normal single JSON "\n" escapes, never double-escaped "\\n".
 - Map every requirement ID ("R1".."Rn") in acceptance_tests[].requirement_ids.
   Set baseline to "fail" for tests verifying unimplemented behavior and "pass"
   only for checks expected to pass on the unmodified base tree.
