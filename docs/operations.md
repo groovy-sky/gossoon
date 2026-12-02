@@ -31,13 +31,14 @@ Replace them in a reviewed lock update; never invent a digest.
 
 ## Start a job
 
-Generate a UUID before dispatch. For the built-in fixture, dispatch
-`Agent planner` with:
+For an initial `start`, the controller derives the job UUID from the exact
+SHA-256 hash of the task file. Leave `job_guid` empty. For the built-in fixture,
+dispatch `Agent planner` with:
 
 - action: `start`;
 - task file: `workspace/fixture/task.json`;
 - task ID matching the file;
-- the generated `job_guid`;
+- no `job_guid`;
 - a fresh `idempotency_key`.
 
 The planner freezes the contract/test sources after review and baseline
@@ -53,7 +54,9 @@ baseline evidence. Resume `Agent planner` with:
 - `expected_state_sha` equal to the state ref head;
 - a new idempotency key.
 
-The persistence job advances the state and dispatches `Agent doer` on `ref:
+The approved job UUID remains the deterministic identifier generated at start.
+Copy it from `state.json`; do not regenerate it. The persistence job advances
+the state and dispatches `Agent doer` on `ref:
 main`. Do not manually push either per-job ref.
 
 ## Recovery

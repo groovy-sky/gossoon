@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -33,13 +31,15 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: gossoon <validate|start|transition|validate-contract|infer|apply-proposal|materialize-acceptance|hash-tree|verify|validate-evidence|persist-initial|persist-approval|persist-step|persist-evaluation|dispatch|watchdog|list-checks>")
+		return errors.New("usage: gossoon <validate|start|task-guid|transition|validate-contract|infer|apply-proposal|materialize-acceptance|hash-tree|verify|validate-evidence|persist-initial|persist-approval|persist-step|persist-evaluation|dispatch|watchdog|list-checks>")
 	}
 	switch args[0] {
 	case "validate":
 		return runValidate(args[1:])
 	case "start":
 		return runStart(args[1:])
+	case "task-guid":
+		return runTaskGUID(args[1:])
 	case "transition":
 		return runTransition(args[1:])
 	case "validate-contract":
@@ -118,12 +118,16 @@ func runStart(args []string) error {
 	flags := flag.NewFlagSet("start", flag.ContinueOnError)
 	taskPath := flags.String("task", "", "task JSON")
 	output := flags.String("state", "state.json", "output state path")
-	jobGUID := flags.String("job-guid", "", "pre-generated UUID")
+	jobGUID := flags.String("job-guid", "", "optional UUID override; default derives from task file hash")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
+	taskData, err := os.ReadFile(*taskPath)
+	if err != nil {
+		return err
+	}
 	var task contracts.Task
-	if err := config.DecodeFile(*taskPath, &task); err != nil {
+	if err := config.Decode(taskData, &task); err != nil {
 		return err
 	}
 	if err := task.Validate(); err != nil {
@@ -131,17 +135,34 @@ func runStart(args []string) error {
 	}
 	guid := *jobGUID
 	if guid == "" {
-		var err error
-		guid, err = newUUID()
-		if err != nil {
-			return err
-		}
+		guid = state.TaskGUID(taskData)
 	}
 	checkpoint, err := state.New(task.TaskID, guid, task.SourceRevision)
 	if err != nil {
 		return err
 	}
 	return state.WriteAtomic(*output, checkpoint)
+}
+
+func runTaskGUID(args []string) error {
+	flags := flag.NewFlagSet("task-guid", flag.ContinueOnError)
+	taskPath := flags.String("task", "", "task JSON")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	taskData, err := os.ReadFile(*taskPath)
+	if err != nil {
+		return err
+	}
+	var task contracts.Task
+	if err := config.Decode(taskData, &task); err != nil {
+		return err
+	}
+	if err := task.Validate(); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(os.Stdout, state.TaskGUID(taskData))
+	return err
 }
 
 func runTransition(args []string) error {
@@ -437,6 +458,7 @@ func runPersistInitial(args []string) error {
 	flags := flag.NewFlagSet("persist-initial", flag.ContinueOnError)
 	root := flags.String("root", ".", "trusted control root")
 	taskPath := flags.String("task", "", "task JSON")
+	originalTaskPath := flags.String("task-source", "", "original task JSON used for job GUID")
 	contractPath := flags.String("contract", "", "contract JSON")
 	reviewPath := flags.String("review", "", "contract review JSON")
 	evidencePath := flags.String("evidence", "", "baseline evidence JSON")
@@ -456,7 +478,7 @@ func runPersistInitial(args []string) error {
 	sha, err := controller.PersistInitial(context.Background(), gh.Client{
 		Owner: owner, Repository: repository, Token: os.Getenv("GH_TOKEN"),
 	}, controller.PersistInitialOptions{
-		Root: *root, TaskPath: *taskPath, ContractPath: *contractPath,
+		Root: *root, TaskPath: *taskPath, OriginalTaskPath: *originalTaskPath, ContractPath: *contractPath,
 		ReviewPath: *reviewPath, EvidencePath: *evidencePath,
 		SourceSHA: *sourceSHA, JobGUID: *jobGUID,
 		RuntimeDigest: *runtimeDigest, ModelDigest: *modelDigest,
@@ -596,15 +618,4 @@ func splitList(value string) []string {
 		}
 	}
 	return result
-}
-
-func newUUID() (string, error) {
-	var value [16]byte
-	if _, err := rand.Read(value[:]); err != nil {
-		return "", fmt.Errorf("generate UUID: %w", err)
-	}
-	value[6] = (value[6] & 0x0f) | 0x40
-	value[8] = (value[8] & 0x3f) | 0x80
-	encoded := hex.EncodeToString(value[:])
-	return encoded[0:8] + "-" + encoded[8:12] + "-" + encoded[12:16] + "-" + encoded[16:20] + "-" + encoded[20:32], nil
 }

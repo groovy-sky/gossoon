@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 type PersistInitialOptions struct {
 	Root             string
 	TaskPath         string
+	OriginalTaskPath string
 	ContractPath     string
 	ReviewPath       string
 	EvidencePath     string
@@ -41,6 +43,26 @@ func PersistInitial(ctx context.Context, client gh.Client, options PersistInitia
 	}
 	if task.SourceRevision != options.SourceSHA {
 		return "", fmt.Errorf("task source revision %q differs from base %q", task.SourceRevision, options.SourceSHA)
+	}
+	originalTaskData, err := os.ReadFile(options.OriginalTaskPath)
+	if err != nil {
+		return "", fmt.Errorf("read original task: %w", err)
+	}
+	var originalTask contracts.Task
+	if err := config.Decode(originalTaskData, &originalTask); err != nil {
+		return "", err
+	}
+	if err := originalTask.Validate(); err != nil {
+		return "", err
+	}
+	if originalTask.TaskID != task.TaskID ||
+		!reflect.DeepEqual(originalTask.Requirements, task.Requirements) ||
+		!reflect.DeepEqual(originalTask.Attachments, task.Attachments) {
+		return "", fmt.Errorf("processed task changed content from the original task file")
+	}
+	derivedJobGUID := state.TaskGUID(originalTaskData)
+	if options.JobGUID != derivedJobGUID {
+		return "", fmt.Errorf("job_guid %q does not match task file hash-derived GUID %q", options.JobGUID, derivedJobGUID)
 	}
 	var review contracts.Review
 	if err := config.DecodeFile(options.ReviewPath, &review); err != nil {
@@ -135,6 +157,7 @@ func PersistInitial(ctx context.Context, client gh.Client, options PersistInitia
 	checkpoint.Provenance["doer_model_image"] = options.DoerModelDigest
 	checkpoint.Provenance["runtime_image"] = options.RuntimeDigest
 	checkpoint.Provenance["controller_image"] = options.ControllerDigest
+	checkpoint.Provenance["task_file_sha256"] = evidence.HashBytes(originalTaskData)
 	limits := state.Limits{
 		MaxCycles:            assets.Limits.MaxCycles,
 		MaxAttemptsPerStep:   assets.Limits.MaxAttemptsPerStep,
@@ -176,6 +199,7 @@ func PersistInitial(ctx context.Context, client gh.Client, options PersistInitia
 		"gossoon: freeze contract for "+task.TaskID,
 		append([]gh.File{
 			{Path: "requirements.json", Content: taskData},
+			{Path: "task-source.json", Content: originalTaskData},
 			{Path: "contract.json", Content: contractData},
 			{Path: "PLAN.md", Content: []byte(renderStatePlan(*checkpoint))},
 			{Path: "state.json", Content: append(stateData, '\n')},

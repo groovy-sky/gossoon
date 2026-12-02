@@ -54,3 +54,18 @@ func TestStateRejectsBranchMismatch(t *testing.T) {
 		t.Fatal("expected state branch mismatch to fail")
 	}
 }
+
+func TestTaskGUIDIsDeterministicAndUsesTaskBytes(t *testing.T) {
+	first := TaskGUID([]byte(`{"task_id":"tetris"}`))
+	second := TaskGUID([]byte(`{"task_id":"tetris"}`))
+	changed := TaskGUID([]byte(`{"task_id":"tetris-2"}`))
+	if first != second {
+		t.Fatalf("same task generated different GUIDs: %s and %s", first, second)
+	}
+	if first == changed {
+		t.Fatalf("different task files generated the same GUID: %s", first)
+	}
+	if !guidPattern.MatchString(first) {
+		t.Fatalf("task GUID %q is not UUID-shaped", first)
+	}
+}

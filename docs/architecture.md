@@ -7,11 +7,16 @@ evidence.
 
 ## Per-job refs
 
-Every task has one caller-generated UUID:
+Every initial task has one controller-generated UUID derived from the exact task
+file bytes. The first 128 bits of the SHA-256 digest are formatted as a UUID
+with RFC variant/version bits set. Changing the task file creates a new job
+identity; approvals and downstream handoffs carry the UUID stored in
+`state.json`.
 
-- `gossoon/state/<job-guid>` is an orphan state-only branch containing
-  `requirements.json`, the frozen `contract.json`, acceptance tests, reviews,
-  evidence, `PLAN.md`, and `state.json`.
+- `gossoon/state/<job-guid>` is an orphan state-only branch containing the
+  original `task-source.json`, revision-bound `requirements.json`, the frozen
+  `contract.json`, acceptance tests, reviews, evidence, `PLAN.md`, and
+  `state.json`.
 - `agent/<task-id>/<job-guid>` branches from a reviewed `main` commit and
   contains only approved candidate changes below `workspace/`.
 

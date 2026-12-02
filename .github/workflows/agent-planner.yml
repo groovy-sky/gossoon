@@ -18,7 +18,8 @@ on:
         required: true
         type: string
       job_guid:
-        required: true
+        description: "Required for approve/evaluate; derived from task_file for start"
+        required: false
         type: string
       expected_state_sha:
         description: "Required for approve"
@@ -32,7 +33,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: gossoon-${{ inputs.job_guid }}
+  group: gossoon-${{ inputs.action == 'start' && hashFiles(inputs.task_file) || inputs.job_guid }}
   cancel-in-progress: false
 
 jobs:
@@ -66,6 +67,30 @@ jobs:
           task=$(realpath "$TASK_FILE")
           case "$task" in "$workspace"/*) ;; *) exit 1 ;; esac
           test -f "$task"
+      - name: Derive job identity
+        id: identity
+        env:
+          ACTION: ${{ inputs.action }}
+          TASK_FILE: ${{ inputs.task_file }}
+          REQUESTED_JOB_GUID: ${{ inputs.job_guid }}
+          CONTROLLER_IMAGE: ${{ vars.GOSSOON_CONTROLLER_IMAGE }}
+        run: |
+          mkdir -p artifacts
+          if [ "$ACTION" = start ]; then
+            docker pull "$CONTROLLER_IMAGE"
+            job_guid=$(
+              docker run --rm \
+                --volume "$GITHUB_WORKSPACE:/control:ro" \
+                "$CONTROLLER_IMAGE" task-guid \
+                  --task "/control/$TASK_FILE"
+            )
+            cp "$TASK_FILE" artifacts/task-source.json
+          else
+            test -n "$REQUESTED_JOB_GUID"
+            job_guid="$REQUESTED_JOB_GUID"
+          fi
+          echo "$job_guid" | grep -Eq '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+          echo "job_guid=$job_guid" >> "$GITHUB_OUTPUT"
       - name: Plan and review contract
         if: inputs.action == 'start'
         env:
@@ -179,6 +204,7 @@ jobs:
           path: artifacts/
           if-no-files-found: error
     outputs:
+      job_guid: ${{ steps.identity.outputs.job_guid }}
       candidate_sha: ${{ steps.evaluation.outputs.candidate_sha }}
       step: ${{ steps.evaluation.outputs.step }}
 
@@ -241,13 +267,16 @@ jobs:
           RUNTIME_IMAGE: ${{ vars.GOSSOON_RUNTIME_IMAGE }}
           DOER_MODEL_IMAGE: ${{ vars.GOSSOON_QWEN_IMAGE }}
           ACTION: ${{ inputs.action }}
-          JOB_GUID: ${{ inputs.job_guid }}
+          JOB_GUID: ${{ inputs.action == 'start' && needs.infer.outputs.job_guid || inputs.job_guid }}
           EXPECTED_STATE_SHA: ${{ inputs.expected_state_sha }}
         run: |
           echo "$CONTROLLER_IMAGE" | grep -Eq '^ghcr\.io/.+@sha256:[0-9a-f]{64}$'
           echo "$MODEL_IMAGE" | grep -Eq '^ghcr\.io/.+@sha256:[0-9a-f]{64}$'
           echo "$DOER_MODEL_IMAGE" | grep -Eq '^ghcr\.io/.+@sha256:[0-9a-f]{64}$'
           echo "$RUNTIME_IMAGE" | grep -Eq '^ghcr\.io/.+@sha256:[0-9a-f]{64}$'
+          if [ "$ACTION" != start ]; then
+            test -n "$JOB_GUID"
+          fi
           docker pull "$CONTROLLER_IMAGE"
           if [ "$ACTION" = start ]; then
             docker run --rm \
@@ -259,6 +288,7 @@ jobs:
               "$CONTROLLER_IMAGE" persist-initial \
                 --root /control \
                 --task /artifacts/task.json \
+                --task-source /artifacts/task-source.json \
                 --contract /artifacts/contract.json \
                 --review /artifacts/review.json \
                 --evidence /evidence/evidence.json \

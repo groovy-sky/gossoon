@@ -59,13 +59,21 @@ func TestAgentWorkflowsPreservePrivilegeBoundaries(t *testing.T) {
 	for _, name := range []string{"agent-planner.yml", "agent-doer.yml"} {
 		data := read(t, filepath.Join(root, ".github", "workflows", name))
 		for _, required := range []string{
-			"group: gossoon-${{ inputs.job_guid }}",
+			"concurrency:",
 			"environment: gossoon-persist",
 			"ref: main",
 			"persist-credentials: false",
 		} {
 			if !strings.Contains(data, required) {
 				t.Errorf("%s missing %q", name, required)
+			}
+			planner := read(t, filepath.Join(root, ".github", "workflows", "agent-planner.yml"))
+			if !strings.Contains(planner, "group: gossoon-${{ inputs.action == 'start' && hashFiles(inputs.task_file) || inputs.job_guid }}") {
+				t.Error("agent planner does not fall back to task hash concurrency for starts")
+			}
+			doer := read(t, filepath.Join(root, ".github", "workflows", "agent-doer.yml"))
+			if !strings.Contains(doer, "group: gossoon-${{ inputs.job_guid }}") {
+				t.Error("agent doer does not require authoritative job GUID")
 			}
 		}
 	}
