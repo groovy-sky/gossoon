@@ -8,6 +8,8 @@ Trusted:
   and reviewed locks;
 - the released controller/verifier images;
 - short-lived GitHub App credentials in the `gossoon-persist` Environment;
+- short-lived workflow-maintenance App credentials in the
+  `gossoon-workflow-sync` Environment;
 - human approval decisions;
 - the state ref after optimistic concurrency validation.
 
@@ -23,11 +25,13 @@ No untrusted value overrides controller policy or selects an arbitrary command.
 
 ## GitHub configuration
 
-Configure two Environments:
+Configure three Environments:
 
 - `ghcr-publish`: restricted to protected `main`, required for GHCR publishing.
 - `gossoon-persist`: restricted to protected `main`, with required reviewer
   protection for consequential approval and persistence actions.
+- `gossoon-workflow-sync`: restricted to protected `main`, with required
+  reviewers for trusted workflow-menu maintenance.
 
 Create a GitHub App with only:
 
@@ -40,10 +44,28 @@ Store its private key as `GOSSOON_APP_PRIVATE_KEY` in `gossoon-persist`, and
 store its app ID as `GOSSOON_APP_ID`. Never store the key as a plain repository
 secret.
 
-Add repository rulesets so only the App may write:
+Create a separate `gossoon-workflow-sync` GitHub App for the task-menu
+maintenance workflow. It needs Contents, Pull requests, and Workflows
+read/write permissions only so it can open a PR that updates generated workflow
+options. Store its App ID as `GOSSOON_WORKFLOW_APP_ID` and private key as
+`GOSSOON_WORKFLOW_APP_PRIVATE_KEY` in `gossoon-workflow-sync`. This App must:
+
+- never bypass protection on `main`;
+- be allowed to push only `automation/task-menu/**`;
+- open a reviewed PR rather than push directly to `main`;
+- never receive candidate code, task model output, or the state/persistence
+  credentials.
+
+This keeps the `gossoon-persist` App without Workflows permission. Its
+credentials are never used for `sync-task-menu.yml`.
+
+Add repository rulesets so only the persistence App may write:
 
 - `gossoon/state/**`;
 - `agent/**`.
+
+Add a separate ruleset so only the workflow-sync App may create or update
+`automation/task-menu/**`.
 
 Prevent force deletion and direct unauthenticated ref creation. Protect `main`
 from the App and contributors. Push-triggered validation excludes the two

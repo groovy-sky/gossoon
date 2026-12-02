@@ -11,11 +11,17 @@ on:
         options: [start, approve, evaluate]
       task_file:
         description: "Task JSON below workspace/"
-        required: false
-        default: workspace/fixture/task.json
-        type: string
-      task_id:
         required: true
+        default: workspace/fixture/task.json
+        type: choice
+        options:
+          # gossoon-task-options-begin
+          - "workspace/fixture/task.json"
+          - "workspace/tetris/task.json"
+          # gossoon-task-options-end
+      task_id:
+        description: "Required for approve/evaluate; derived from task_file for start"
+        required: false
         type: string
       job_guid:
         description: "Required for approve/evaluate; derived from task_file for start"
@@ -72,6 +78,7 @@ jobs:
         env:
           ACTION: ${{ inputs.action }}
           TASK_FILE: ${{ inputs.task_file }}
+          REQUESTED_TASK_ID: ${{ inputs.task_id }}
           REQUESTED_JOB_GUID: ${{ inputs.job_guid }}
           CONTROLLER_IMAGE: ${{ vars.GOSSOON_CONTROLLER_IMAGE }}
         run: |
@@ -85,12 +92,16 @@ jobs:
                   --task "/control/$TASK_FILE"
             )
             cp "$TASK_FILE" artifacts/task-source.json
+            task_id=$(jq -er .task_id "$TASK_FILE")
           else
             test -n "$REQUESTED_JOB_GUID"
+            test -n "$REQUESTED_TASK_ID"
             job_guid="$REQUESTED_JOB_GUID"
+            task_id="$REQUESTED_TASK_ID"
           fi
           echo "$job_guid" | grep -Eq '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
           echo "job_guid=$job_guid" >> "$GITHUB_OUTPUT"
+          echo "task_id=$task_id" >> "$GITHUB_OUTPUT"
       - name: Plan and review contract
         if: inputs.action == 'start'
         env:
@@ -205,6 +216,7 @@ jobs:
           if-no-files-found: error
     outputs:
       job_guid: ${{ steps.identity.outputs.job_guid }}
+      task_id: ${{ steps.identity.outputs.task_id }}
       candidate_sha: ${{ steps.evaluation.outputs.candidate_sha }}
       step: ${{ steps.evaluation.outputs.step }}
 
@@ -216,7 +228,7 @@ jobs:
       candidate_sha: ${{ inputs.action == 'start' && github.sha || needs.infer.outputs.candidate_sha }}
       state_sha: ${{ inputs.action == 'start' && github.sha || inputs.expected_state_sha }}
       check_ids: go-test,go-vet,module-tidy-check
-      task_id: ${{ inputs.task_id }}
+      task_id: ${{ inputs.action == 'start' && needs.infer.outputs.task_id || inputs.task_id }}
       step: ${{ inputs.action == 'start' && '0' || needs.infer.outputs.step }}
       evidence_name: baseline-evidence
       apply_proposal: false

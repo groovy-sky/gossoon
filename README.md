@@ -15,6 +15,7 @@ change workflows, schemas, policy, prompts, model locks, or controller code.
 go run ./cmd/gossoon validate --root .
 go run ./cmd/gossoon start --task task.json --state state.json
 go run ./cmd/gossoon task-guid --task task.json
+go run ./cmd/gossoon sync-task-menu --root .
 go run ./cmd/gossoon verify --root . --checks go-test,go-vet \
   --candidate-sha "$(git rev-parse HEAD)" --out evidence.json
 ```

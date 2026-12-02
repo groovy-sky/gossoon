@@ -1,0 +1,88 @@
+name: Sync task menu
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "workspace/**/task.json"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gossoon-task-menu
+  cancel-in-progress: false
+
+jobs:
+  discover:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.generate.outputs.changed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-go@4dc6199c7b1a012772edbd06daecab0f50c9053c
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Discover tasks and generate menu
+        id: generate
+        run: |
+          go run ./cmd/gossoon sync-task-menu --root .
+          if git diff --quiet -- .github/workflows/agent-planner.yml; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            git diff -- .github/workflows/agent-planner.yml
+          fi
+
+  open-pr:
+    if: github.ref == 'refs/heads/main' && needs.discover.outputs.changed == 'true'
+    needs: discover
+    runs-on: ubuntu-24.04
+    environment: gossoon-workflow-sync
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-go@4dc6199c7b1a012772edbd06daecab0f50c9053c
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+        id: app-token
+        with:
+          app-id: ${{ vars.GOSSOON_WORKFLOW_APP_ID }}
+          private-key: ${{ secrets.GOSSOON_WORKFLOW_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+      - name: Generate reviewed task-menu update
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          go run ./cmd/gossoon sync-task-menu --root .
+          test -n "$(git diff -- .github/workflows/agent-planner.yml)"
+          branch="automation/task-menu/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          git switch -c "$branch"
+          git config user.name "gossoon-workflow-sync[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .github/workflows/agent-planner.yml
+          git commit -m "Sync Planner task menu"
+          gh auth setup-git
+          git push origin "$branch"
+          gh pr create \
+            --base main \
+            --head "$branch" \
+            --title "Sync Planner task menu" \
+            --body "Generated from workspace task JSON files. Review the dropdown options before merging."

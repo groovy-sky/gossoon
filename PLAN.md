@@ -42,6 +42,8 @@ not unlimited output generation or unbounded autonomous execution.
 - Reasoning-based implementation review.
 - Per-job Git state refs (`job_guid`), separate Planner <-> Doer workflow handoff,
   and watchdog-driven crash recovery.
+- A generated task dropdown maintained by a separate workflow that scans
+  `workspace/**/task.json` and opens a reviewed PR for workflow-menu changes.
 - Explicit approval and escalation policies.
 - Tests for the controller and workflows themselves.
 
@@ -87,6 +89,7 @@ Protected `main` branch (trusted control plane + defined editable target):
   agent-planner.yml
   agent-doer.yml
   agent-watchdog.yml
+  sync-task-menu.yml
   verify-candidate.yml
 
 containers/
@@ -242,6 +245,7 @@ values must not be invented.
 | agent-planner.yml | Run Nemotron via `gossoon` (`infer` -> isolated `verify` -> trusted `persist-and-dispatch`): plan/freeze contract, validate baseline/final checks, evaluate doer progress, and dispatch `agent-doer.yml` (or stop) |
 | agent-doer.yml | Run Qwen via `gossoon` (`infer` -> isolated `verify` -> trusted `persist-and-dispatch`): execute one bounded step, run isolated checks, fast-path retry on failed checks or hand off to `agent-planner.yml` |
 | agent-watchdog.yml | Scheduled/manual recovery workflow scanning `gossoon/state/*` refs for stale, crashed, or cancelled pending dispatches |
+| sync-task-menu.yml | Discover `workspace/**/task.json` and open a reviewed PR containing generated Planner task dropdown options |
 | verify-candidate.yml | Reusable/isolated workflow running approved checks with `permissions: {}` and `--network=none` |
 
 Share model-image build logic through a reusable workflow or shared build
@@ -316,6 +320,11 @@ Orchestration and security rules:
   - Repository rulesets restrict pushes to `gossoon/state/**` and `agent/**`
     to the App, and `on: push` workflows explicitly exclude `agent/**` and
     `gossoon/state/**` so App pushes do not trigger unintended CI runs.
+- **Separate workflow-menu maintainer:** `sync-task-menu.yml` uses a different
+  Environment-scoped App with Workflows permission only for reviewed
+  `automation/task-menu/**` pull requests. It cannot bypass `main` and its
+  credentials are never available to Planner, Doer, persistence, or candidate
+  execution jobs.
 - Never rely on a bot commit triggering the next workflow.
 - Contributor PR validation is read-only and cannot publish images, mutate state,
   dispatch privileged agent tasks, or replace trusted controller artifacts.
@@ -858,6 +867,9 @@ Acceptance: crashes, timeouts, and cancelled queued runs resume without duplicat
 ### M7 — Public workflow hardening
 - [ ] Separate read-only generation/testing from Environment-scoped trusted persistence in both `agent-planner.yml` and `agent-doer.yml`.
 - [ ] Pin Actions and images; restrict authorized entry points and enforce `gossoon/state/**` + `agent/**` rulesets.
+- [ ] Keep the persistence App without Workflows permission; use a separate
+      Environment-scoped workflow-sync App restricted to reviewed
+      `automation/task-menu/**` updates.
 - [ ] Validate no secret or write token reaches candidate execution and no `on: push` loop triggers on App pushes.
 - [ ] Test malicious paths, artifacts, tool calls, and prompt injection.
 Acceptance: contributor input cannot publish, modify policy, or accept work.

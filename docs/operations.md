@@ -10,19 +10,22 @@
    - secret `GOSSOON_APP_PRIVATE_KEY`.
 4. Add repository rulesets for `gossoon/state/**` and `agent/**` so only the App
    can push. Ensure the App cannot bypass `main`.
-5. Run `Build llama runtime` on protected `main`. Record the immutable image
+5. Create the `gossoon-workflow-sync` Environment and separate maintenance
+   App described in [security.md](security.md). Restrict that App to reviewed
+   updates on `automation/task-menu/**`; it must not bypass `main`.
+6. Run `Build llama runtime` on protected `main`. Record the immutable image
    digest and make the GHCR package public.
-6. Run `Build Nemotron image` and `Build Qwen image` with that exact runtime
+7. Run `Build Nemotron image` and `Build Qwen image` with that exact runtime
    digest. The jobs fail unless startup, tokenization, constrained JSON, and
    tool-call acceptance pass. Make both packages public and record their
    digests.
-7. Update reviewed deployment variables only with digest-pinned values:
+8. Update reviewed deployment variables only with digest-pinned values:
    - `GOSSOON_RUNTIME_IMAGE`;
    - `GOSSOON_NEMOTRON_IMAGE`;
    - `GOSSOON_QWEN_IMAGE`;
    - `GOSSOON_CONTROLLER_IMAGE`;
    - `GOSSOON_VERIFIER_IMAGE`.
-8. Run `Build controller`. Its output must match the protected `main` commit
+9. Run `Build controller`. Its output must match the protected `main` commit
    that publishes the digest variables.
 
 The `runtime_digest` fields in the model locks remain
@@ -36,10 +39,15 @@ SHA-256 hash of the task file. Leave `job_guid` empty. For the built-in fixture,
 dispatch `Agent planner` with:
 
 - action: `start`;
-- task file: `workspace/fixture/task.json`;
-- task ID matching the file;
+- task file: choose it from the generated dropdown;
 - no `job_guid`;
 - a fresh `idempotency_key`.
+
+The `task_id` is read from the selected task file during `start`, so it can be
+left empty. After tasks change on `main`, `Sync task menu` discovers
+`workspace/**/task.json` and opens a PR updating only the generated options in
+`agent-planner.yml`. Review and merge that PR; the workflow never pushes
+directly to `main`.
 
 The planner freezes the contract/test sources after review and baseline
 verification, then records `AWAITING_APPROVAL` without dispatching the doer.

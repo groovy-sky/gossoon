@@ -67,21 +67,50 @@ func TestAgentWorkflowsPreservePrivilegeBoundaries(t *testing.T) {
 			if !strings.Contains(data, required) {
 				t.Errorf("%s missing %q", name, required)
 			}
-			planner := read(t, filepath.Join(root, ".github", "workflows", "agent-planner.yml"))
-			if !strings.Contains(planner, "group: gossoon-${{ inputs.action == 'start' && hashFiles(inputs.task_file) || inputs.job_guid }}") {
-				t.Error("agent planner does not fall back to task hash concurrency for starts")
-			}
-			doer := read(t, filepath.Join(root, ".github", "workflows", "agent-doer.yml"))
-			if !strings.Contains(doer, "group: gossoon-${{ inputs.job_guid }}") {
-				t.Error("agent doer does not require authoritative job GUID")
-			}
 		}
+	}
+	planner := read(t, filepath.Join(root, ".github", "workflows", "agent-planner.yml"))
+	if !strings.Contains(planner, "group: gossoon-${{ inputs.action == 'start' && hashFiles(inputs.task_file) || inputs.job_guid }}") {
+		t.Error("agent planner does not fall back to task hash concurrency for starts")
+	}
+	doer := read(t, filepath.Join(root, ".github", "workflows", "agent-doer.yml"))
+	if !strings.Contains(doer, "group: gossoon-${{ inputs.job_guid }}") {
+		t.Error("agent doer does not require authoritative job GUID")
 	}
 	verifier := read(t, filepath.Join(root, ".github", "workflows", "verify-candidate.yml"))
 	for _, required := range []string{"permissions: {}", "--network=none", "--cap-drop=ALL", "token: \"\""} {
 		if !strings.Contains(verifier, required) {
 			t.Errorf("verify-candidate.yml missing %q", verifier)
 		}
+	}
+}
+
+func TestTaskMenuIsGeneratedThroughReviewedWorkflow(t *testing.T) {
+	root := repositoryRoot(t)
+	planner := read(t, filepath.Join(root, ".github", "workflows", "agent-planner.yml"))
+	for _, required := range []string{
+		"type: choice",
+		"# gossoon-task-options-begin",
+		"# gossoon-task-options-end",
+	} {
+		if !strings.Contains(planner, required) {
+			t.Errorf("agent-planner.yml missing %q", required)
+		}
+	}
+	sync := read(t, filepath.Join(root, ".github", "workflows", "sync-task-menu.yml"))
+	for _, required := range []string{
+		"environment: gossoon-workflow-sync",
+		"gh pr create",
+		"--base main",
+		"actions/create-github-app-token@",
+		"sync-task-menu --root .",
+	} {
+		if !strings.Contains(sync, required) {
+			t.Errorf("sync-task-menu.yml missing %q", required)
+		}
+	}
+	if strings.Contains(sync, "git push origin main") {
+		t.Fatal("task menu workflow must not push directly to main")
 	}
 }
 

@@ -18,6 +18,7 @@ import (
 	gh "github.com/groovy-sky/gossoon/internal/github"
 	"github.com/groovy-sky/gossoon/internal/inference"
 	"github.com/groovy-sky/gossoon/internal/state"
+	"github.com/groovy-sky/gossoon/internal/taskmenu"
 	"github.com/groovy-sky/gossoon/internal/tools"
 	"github.com/groovy-sky/gossoon/internal/verification"
 )
@@ -31,7 +32,7 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: gossoon <validate|start|task-guid|transition|validate-contract|infer|apply-proposal|materialize-acceptance|hash-tree|verify|validate-evidence|persist-initial|persist-approval|persist-step|persist-evaluation|dispatch|watchdog|list-checks>")
+		return errors.New("usage: gossoon <validate|start|task-guid|sync-task-menu|transition|validate-contract|infer|apply-proposal|materialize-acceptance|hash-tree|verify|validate-evidence|persist-initial|persist-approval|persist-step|persist-evaluation|dispatch|watchdog|list-checks>")
 	}
 	switch args[0] {
 	case "validate":
@@ -40,6 +41,8 @@ func run(args []string) error {
 		return runStart(args[1:])
 	case "task-guid":
 		return runTaskGUID(args[1:])
+	case "sync-task-menu":
+		return runSyncTaskMenu(args[1:])
 	case "transition":
 		return runTransition(args[1:])
 	case "validate-contract":
@@ -150,6 +153,7 @@ func runTaskGUID(args []string) error {
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
+
 	taskData, err := os.ReadFile(*taskPath)
 	if err != nil {
 		return err
@@ -163,6 +167,32 @@ func runTaskGUID(args []string) error {
 	}
 	_, err = fmt.Fprintln(os.Stdout, state.TaskGUID(taskData))
 	return err
+}
+
+func runSyncTaskMenu(args []string) error {
+	flags := flag.NewFlagSet("sync-task-menu", flag.ContinueOnError)
+	root := flags.String("root", ".", "repository root")
+	workflowPath := flags.String("workflow", ".github/workflows/agent-planner.yml", "workflow to update")
+	check := flags.Bool("check", false, "fail if the generated menu is stale")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	result, err := taskmenu.Sync(*root, *workflowPath, *check)
+	if err != nil {
+		return err
+	}
+	status := "unchanged"
+	if result.Changed {
+		status = "updated"
+		if *check {
+			status = "stale"
+		}
+	}
+	fmt.Fprintf(os.Stdout, "%s: %d task(s):\n", status, len(result.Tasks))
+	for _, task := range result.Tasks {
+		fmt.Fprintf(os.Stdout, "- %s (%s)\n", task.ID, task.Path)
+	}
+	return nil
 }
 
 func runTransition(args []string) error {

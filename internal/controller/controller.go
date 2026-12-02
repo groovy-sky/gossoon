@@ -228,6 +228,7 @@ func RequireControllerPaths(root string) error {
 		"prompts/doer.txt", "prompts/implementation-reviewer.txt",
 		"docs/architecture.md", "docs/operations.md", "docs/security.md",
 		"scripts/model-acceptance.sh",
+		".github/workflows/sync-task-menu.yml",
 	}
 	for _, path := range paths {
 		info, err := os.Stat(filepath.Join(root, path))
