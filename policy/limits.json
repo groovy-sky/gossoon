@@ -7,7 +7,7 @@
   "max_tool_calls": 32,
   "max_inference_input_bytes": 1048576,
   "max_inference_output_bytes": 262144,
-  "inference_timeout_seconds": 300,
+  "inference_timeout_seconds": 1500,
   "check_timeout_seconds": 600,
   "workflow_timeout_minutes": 120,
   "max_artifact_bytes": 268435456

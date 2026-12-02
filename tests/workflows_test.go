@@ -1,6 +1,7 @@
 package tests
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -180,6 +181,49 @@ func TestHostReadContainerOutputsUseRunnerIdentity(t *testing.T) {
 	} {
 		if got := strings.Count(read(t, filepath.Join(root, ".github", "workflows", tc.name)), user); got != tc.count {
 			t.Errorf("%s runner-owned output containers = %d, want %d", tc.name, got, tc.count)
+		}
+	}
+}
+
+func TestInferenceTimeoutsFitCPURunners(t *testing.T) {
+	root := repositoryRoot(t)
+	var limits struct {
+		InferenceTimeoutSeconds int `json:"inference_timeout_seconds"`
+	}
+	if err := json.Unmarshal([]byte(read(t, filepath.Join(root, "policy", "limits.json"))), &limits); err != nil {
+		t.Fatal(err)
+	}
+	timeouts := map[string]int{}
+	for _, role := range []string{"planner", "contract-reviewer", "implementation-reviewer", "executor"} {
+		var profile struct {
+			MaxOutputTokens int `json:"max_output_tokens"`
+			TimeoutSeconds  int `json:"timeout_seconds"`
+		}
+		if err := json.Unmarshal([]byte(read(t, filepath.Join(root, "profiles", role+".json"))), &profile); err != nil {
+			t.Fatal(err)
+		}
+		// Non-streaming CPU generation must be allowed to reach max_output_tokens at about 6 tokens/s.
+		if profile.TimeoutSeconds*6 < profile.MaxOutputTokens || profile.TimeoutSeconds > limits.InferenceTimeoutSeconds {
+			t.Errorf("%s timeout %ds does not fit %d output tokens within limit %ds", role, profile.TimeoutSeconds, profile.MaxOutputTokens, limits.InferenceTimeoutSeconds)
+		}
+		timeouts[role] = profile.TimeoutSeconds
+	}
+	const readinessSeconds = 600
+	for _, tc := range []struct {
+		workflow string
+		seconds  int
+	}{
+		{"agent-planner.yml", readinessSeconds + timeouts["planner"] + timeouts["contract-reviewer"]},
+		{"agent-doer.yml", readinessSeconds + timeouts["executor"]},
+	} {
+		match := regexp.MustCompile(`(?m)^  infer:\n(?:    .*\n)*?    timeout-minutes: (\d+)`).FindStringSubmatch(read(t, filepath.Join(root, ".github", "workflows", tc.workflow)))
+		if match == nil {
+			t.Fatalf("%s infer job timeout not found", tc.workflow)
+		}
+		var minutes int
+		fmt.Sscan(match[1], &minutes)
+		if minutes*60 <= tc.seconds {
+			t.Errorf("%s infer timeout %dm cannot cover %ds of readiness and inference", tc.workflow, minutes, tc.seconds)
 		}
 	}
 }

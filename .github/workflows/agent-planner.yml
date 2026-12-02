@@ -47,7 +47,7 @@ jobs:
   infer:
     if: github.ref == 'refs/heads/main' && (inputs.action == 'start' || inputs.action == 'evaluate')
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     permissions:
       contents: read
     steps:

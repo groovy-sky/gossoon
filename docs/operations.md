@@ -44,7 +44,10 @@ hyphens (for example, `Q4_K_M` becomes `q4-k-m-<commit-sha>`).
 Planner and doer jobs wait up to ten minutes for a model container's health
 endpoint. They stop immediately if the container exits and include its logs on
 startup failure. Published model images start llama.cpp with the 16K context
-required by the checked-in role profiles. Containers that write files later
+required by the checked-in role profiles. Inference is non-streaming on CPU
+runners, so each profile's `timeout_seconds` allows its full
+`max_output_tokens` at roughly 6 tokens/s (planner 25 minutes, other roles 15
+minutes), and infer job timeouts cover readiness plus all requests. Containers that write files later
 read by runner steps (inference outputs and verifier evidence) run as the
 runner's UID/GID so their private output files remain readable on the host.
 
