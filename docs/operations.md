@@ -40,6 +40,8 @@ The referenced package/tag must already exist and
 be public. The controller and model build workflows publish both commit-pinned
 tags and a mutable `latest` tag. The runtime build publishes its versioned tag
 and `latest`; run it before using Nemotron's default runtime tag.
+Model commit tags use the lock's quantization with lowercase letters and
+hyphens (for example, `Q4_K_M` becomes `q4-k-m-<commit-sha>`).
 
 Digest pins remain recommended for reproducibility. Tags are mutable and may
 resolve to different contents across jobs or retries. With tagged or untagged

@@ -139,6 +139,56 @@ func TestNemotronRuntimeTag(t *testing.T) {
 	}
 }
 
+func TestModelLockTagOutput(t *testing.T) {
+	root := repositoryRoot(t)
+	workflow := read(t, filepath.Join(root, ".github", "workflows", "build-model.yml"))
+	match := regexp.MustCompile(`(?s)- name: Read model lock.*?        run: \|\n(.*?)\n      - uses:`).FindStringSubmatch(workflow)
+	if match == nil {
+		t.Fatal("model lock script not found")
+	}
+	for _, tc := range []struct {
+		name string
+		lock string
+		tag  string
+	}{
+		{"nemotron", read(t, filepath.Join(root, "models", "nemotron.lock.json")), "q4-k-m"},
+		{"qwen", read(t, filepath.Join(root, "models", "qwen.lock.json")), "q4-k-m"},
+		{"missing-quantization", `{}`, ""},
+		{"empty-quantization", `{"quantization":""}`, ""},
+		{"invalid-quantization", `{"quantization":"Q4/K/M"}`, ""},
+		{"oversized-quantization", `{"quantization":"` + strings.Repeat("a", 88) + `"}`, ""},
+		{"malformed-json", `{`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			lockPath := filepath.Join(dir, "lock.json")
+			if err := os.WriteFile(lockPath, []byte(tc.lock), 0600); err != nil {
+				t.Fatal(err)
+			}
+			outputPath := filepath.Join(dir, "output")
+			cmd := exec.Command("bash", "-e", "-c", match[1])
+			cmd.Env = append(os.Environ(), "LOCK="+lockPath, "GITHUB_OUTPUT="+outputPath)
+			output, err := cmd.CombinedOutput()
+			if tc.tag == "" {
+				if _, ok := err.(*exec.ExitError); !ok {
+					t.Fatalf("invalid lock must fail: %v: %s", err, output)
+				}
+				if _, err := os.Stat(outputPath); !os.IsNotExist(err) {
+					t.Fatalf("invalid lock must not publish outputs: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("model lock script failed: %v: %s", err, output)
+			}
+			got := read(t, outputPath)
+			if !strings.Contains("\n"+got, "\ntag="+tc.tag+"\n") {
+				t.Errorf("missing expected tag %q in outputs: %s", tc.tag, got)
+			}
+		})
+	}
+}
+
 func repositoryRoot(t *testing.T) string {
 	t.Helper()
 	root, err := os.Getwd()

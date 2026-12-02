@@ -50,12 +50,17 @@ jobs:
         env:
           LOCK: ${{ inputs.lock }}
         run: |
+          tag=$(jq -er '.quantization | ascii_downcase | gsub("_"; "-")' "$LOCK")
+          if [[ ! "$tag" =~ ^[a-z0-9_][a-z0-9_.-]{0,86}$ ]]; then
+            echo "::error::Model lock quantization must produce a valid tag prefix of 1-87 characters"
+            exit 1
+          fi
           {
             echo "repository=$(jq -r .gguf_repository "$LOCK")"
             echo "revision=$(jq -r .gguf_revision "$LOCK")"
             echo "filename=$(jq -r .filename "$LOCK")"
             echo "sha256=$(jq -r .sha256 "$LOCK")"
-            echo "tag=$(jq -r '.quantization | ascii_downcase | gsub(\"_\"; \"-\")')"
+            echo "tag=$tag"
           } >> "$GITHUB_OUTPUT"
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         id: build
