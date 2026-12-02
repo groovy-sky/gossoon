@@ -241,9 +241,11 @@ func runInfer(args []string) error {
 	role := flags.String("role", "", "profile role")
 	promptPath := flags.String("prompt", "", "system prompt")
 	inputPath := flags.String("input", "", "untrusted input JSON")
+	taskPath := flags.String("task", "", "authoritative task JSON for contract validation (defaults to --input when --kind=contract)")
 	schemaPath := flags.String("schema", "", "response schema JSON")
 	output := flags.String("out", "", "structured output")
 	kind := flags.String("kind", "", "contract, doer-result, or review")
+	maxAttempts := flags.Int("max-attempts", 3, "maximum validation-repair inference attempts")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -267,38 +269,85 @@ func runInfer(args []string) error {
 	if err != nil {
 		return err
 	}
+	attempts := *maxAttempts
+	if attempts < 1 {
+		attempts = 1
+	}
+	if assets.Limits.MaxModelRounds > 0 && attempts > assets.Limits.MaxModelRounds {
+		attempts = assets.Limits.MaxModelRounds
+	}
+
+	var task contracts.Task
+	knownChecks := make(map[string]struct{})
+	if *kind == "contract" {
+		effectiveTaskPath := *taskPath
+		if effectiveTaskPath == "" {
+			effectiveTaskPath = *inputPath
+		}
+		if err := config.DecodeFile(effectiveTaskPath, &task); err != nil {
+			return fmt.Errorf("load authoritative task %s: %w", effectiveTaskPath, err)
+		}
+		if err := task.Validate(); err != nil {
+			return fmt.Errorf("invalid authoritative task: %w", err)
+		}
+		for _, check := range verification.Registry() {
+			knownChecks[check.ID] = struct{}{}
+		}
+	}
+
 	client := inference.Client{
 		Endpoint:     *endpoint,
 		MaxInput:     assets.Limits.MaxInferenceInputBytes,
 		MaxOutput:    assets.Limits.MaxInferenceOutputBytes,
 		SafetyTokens: 512,
 	}
-	var destination any
-	switch *kind {
-	case "contract":
-		destination = &contracts.Contract{}
-	case "doer-result":
-		destination = &contracts.DoerResult{}
-	case "review":
-		destination = &contracts.Review{}
-	default:
-		return fmt.Errorf("unknown result kind %q", *kind)
-	}
-	result, err := client.CompleteStructured(context.Background(), profile, string(prompt), input, schema, destination)
-	if err != nil {
-		return err
-	}
-	switch value := destination.(type) {
-	case *contracts.DoerResult:
-		if err := value.Validate(); err != nil {
-			return err
+
+	userContent := string(input)
+	var lastErr error
+	for attempt := 1; attempt <= attempts; attempt++ {
+		var destination any
+		switch *kind {
+		case "contract":
+			destination = &contracts.Contract{}
+		case "doer-result":
+			destination = &contracts.DoerResult{}
+		case "review":
+			destination = &contracts.Review{}
+		default:
+			return fmt.Errorf("unknown result kind %q", *kind)
 		}
-	case *contracts.Review:
-		if err := value.Validate(); err != nil {
-			return err
+
+		messages := []inference.Message{
+			{Role: "system", Content: string(prompt)},
+			{Role: "user", Content: userContent},
+		}
+		result, err := client.CompleteStructuredMessages(context.Background(), profile, messages, schema, destination)
+		if err != nil {
+			if !errors.Is(err, inference.ErrInvalidModelOutput) {
+				return err
+			}
+			lastErr = err
+		} else {
+			switch value := destination.(type) {
+			case *contracts.Contract:
+				lastErr = value.Validate(task, knownChecks)
+			case *contracts.DoerResult:
+				lastErr = value.Validate()
+			case *contracts.Review:
+				lastErr = value.Validate()
+			}
+			if lastErr == nil {
+				return os.WriteFile(*output, append(result.Raw, '\n'), 0o600)
+			}
+		}
+
+		fmt.Fprintf(os.Stderr, "gossoon: infer attempt %d/%d failed validation: %v\n", attempt, attempts, lastErr)
+		if attempt < attempts {
+			userContent = fmt.Sprintf("%s\n\nPrevious output failed controller validation (attempt %d/%d):\n%s\nFix every validation error and return one valid JSON object.",
+				string(input), attempt, attempts, lastErr.Error())
 		}
 	}
-	return os.WriteFile(*output, append(result.Raw, '\n'), 0o600)
+	return fmt.Errorf("inference failed validation after %d attempt(s): %w", attempts, lastErr)
 }
 
 func runApplyProposal(args []string) error {

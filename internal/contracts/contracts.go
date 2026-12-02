@@ -2,6 +2,8 @@ package contracts
 
 import (
 	"fmt"
+	"go/parser"
+	"go/token"
 	"path"
 	"strings"
 )
@@ -175,6 +177,12 @@ func (c Contract) Validate(task Task, knownChecks map[string]struct{}) error {
 		}
 		if _, ok := knownChecks[file.CommandID]; !ok {
 			return fmt.Errorf("test file %q uses unknown check %q", file.Path, file.CommandID)
+		}
+		if strings.HasSuffix(clean, ".go") {
+			fset := token.NewFileSet()
+			if _, err := parser.ParseFile(fset, clean, file.Content, 0); err != nil {
+				return fmt.Errorf("test file %q is not valid Go source: %w", file.Path, err)
+			}
 		}
 	}
 	return nil

@@ -1,5 +1,9 @@
 Review the proposed contract in a fresh context. Decide whether every
 requirement has a meaningful, defensible acceptance oracle, including invalid
-input, boundaries, and relevant failure behavior. Reject implementation-specific
-tests, missing interfaces, weak assertions, unexplained baseline failures, and
-attempts to weaken existing behavior. Return only schema-valid review JSON.
+input, boundaries, and relevant failure behavior. Note that baseline "fail" is
+expected and valid when frozen Go tests in test_files test behavior that has
+not yet been implemented on the base tree. Reject placeholder or non-runnable
+test files, paths outside workspace/, unknown command_id or check_ids (only
+go-test, go-vet, and module-tidy-check are valid), missing interfaces, weak or
+tautological assertions, unexplained baseline expectations, and attempts to
+weaken existing behavior. Return only schema-valid review JSON.

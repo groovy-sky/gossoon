@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,6 +14,8 @@ import (
 
 	"github.com/groovy-sky/gossoon/internal/config"
 )
+
+var ErrInvalidModelOutput = errors.New("decode structured model result")
 
 type Client struct {
 	Endpoint     string
@@ -63,20 +66,32 @@ type StructuredResult struct {
 }
 
 func (c Client) CompleteStructured(ctx context.Context, profile config.Profile, systemPrompt string, taskData []byte, schema json.RawMessage, dst any) (StructuredResult, error) {
+	messages := []Message{
+		{Role: "system", Content: systemPrompt},
+		{Role: "user", Content: string(taskData)},
+	}
+	return c.CompleteStructuredMessages(ctx, profile, messages, schema, dst)
+}
+
+func (c Client) CompleteStructuredMessages(ctx context.Context, profile config.Profile, messages []Message, schema json.RawMessage, dst any) (StructuredResult, error) {
 	if c.MaxInput <= 0 || c.MaxOutput <= 0 {
 		return StructuredResult{}, fmt.Errorf("positive input and output limits are required")
 	}
-	if len(systemPrompt)+len(taskData) > c.MaxInput {
+	if len(messages) == 0 {
+		return StructuredResult{}, fmt.Errorf("at least one inference message is required")
+	}
+	totalInput := 0
+	for _, msg := range messages {
+		totalInput += len(msg.Content)
+	}
+	if totalInput > c.MaxInput {
 		return StructuredResult{}, fmt.Errorf("inference input exceeds %d bytes", c.MaxInput)
 	}
 	if profile.MaxOutputTokens <= 0 || profile.ContextTokens <= 0 {
 		return StructuredResult{}, fmt.Errorf("profile output and context token limits are required")
 	}
 	request := Request{
-		Messages: []Message{
-			{Role: "system", Content: systemPrompt},
-			{Role: "user", Content: string(taskData)},
-		},
+		Messages:      messages,
 		Temperature:   profile.Temperature,
 		TopP:          profile.TopP,
 		MinP:          profile.MinP,
@@ -164,7 +179,7 @@ func (c Client) CompleteStructured(ctx context.Context, profile config.Profile, 
 	}
 	raw := []byte(choice.Message.Content)
 	if err := config.Decode(raw, dst); err != nil {
-		return StructuredResult{}, fmt.Errorf("decode structured model result: %w", err)
+		return StructuredResult{}, fmt.Errorf("%w: %v", ErrInvalidModelOutput, err)
 	}
 	return StructuredResult{
 		Raw:              raw,

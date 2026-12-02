@@ -15,7 +15,7 @@
         "additionalProperties": false,
         "required": ["id", "text"],
         "properties": {
-          "id": {"type": "string", "minLength": 1},
+          "id": {"type": "string", "pattern": "^R[0-9]+$"},
           "text": {"type": "string", "minLength": 1}
         }
       }
@@ -29,11 +29,11 @@
         "required": ["id", "command_id", "requirement_ids", "step", "baseline"],
         "properties": {
           "id": {"type": "string", "minLength": 1},
-          "command_id": {"type": "string", "minLength": 1},
+          "command_id": {"enum": ["go-test", "go-vet", "module-tidy-check"]},
           "requirement_ids": {
             "type": "array",
             "minItems": 1,
-            "items": {"type": "string"}
+            "items": {"type": "string", "pattern": "^R[0-9]+$"}
           },
           "step": {"type": "integer", "minimum": 1},
           "baseline": {"enum": ["pass", "fail"]}
@@ -48,9 +48,9 @@
         "additionalProperties": false,
         "required": ["path", "content", "command_id", "step"],
         "properties": {
-          "path": {"type": "string", "pattern": "^workspace/"},
+          "path": {"type": "string", "pattern": "^workspace/[A-Za-z0-9._/-]+$"},
           "content": {"type": "string", "minLength": 1},
-          "command_id": {"type": "string", "minLength": 1},
+          "command_id": {"enum": ["go-test", "go-vet", "module-tidy-check"]},
           "step": {"type": "integer", "minimum": 1}
         }
       }
@@ -68,12 +68,12 @@
           "editable_paths": {
             "type": "array",
             "minItems": 1,
-            "items": {"type": "string"}
+            "items": {"type": "string", "pattern": "^workspace(/[A-Za-z0-9._/-]+)?$"}
           },
           "check_ids": {
             "type": "array",
             "minItems": 1,
-            "items": {"type": "string"}
+            "items": {"enum": ["go-test", "go-vet", "module-tidy-check"]}
           }
         }
       }

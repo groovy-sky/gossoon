@@ -128,33 +128,67 @@ jobs:
             cp "$TASK_FILE" artifacts/task.json
             test "$source_revision" = "$GITHUB_SHA"
           fi
-          docker run --rm --network=host \
-            --user "$(id -u):$(id -g)" \
-            --env GOSSOON_ROLE=planner \
-            --volume "$GITHUB_WORKSPACE:/control:ro" \
-            --volume "$GITHUB_WORKSPACE/artifacts:/artifacts:rw" \
-            "$CONTROLLER_IMAGE" infer \
-              --root /control --endpoint http://127.0.0.1:8080 \
-              --role planner \
-              --prompt /control/prompts/planner.txt \
-              --input /artifacts/task.json \
-              --schema /control/schemas/contract.schema.json \
-              --kind contract --out /artifacts/contract.json
-          jq -n \
-            --slurpfile task artifacts/task.json \
-            --slurpfile contract artifacts/contract.json \
-            '{task: $task[0], contract: $contract[0]}' > artifacts/review-input.json
-          docker run --rm --network=host \
-            --user "$(id -u):$(id -g)" \
-            --volume "$GITHUB_WORKSPACE:/control:ro" \
-            --volume "$GITHUB_WORKSPACE/artifacts:/artifacts:rw" \
-            "$CONTROLLER_IMAGE" infer \
-              --root /control --endpoint http://127.0.0.1:8080 \
-              --role contract-reviewer \
-              --prompt /control/prompts/contract-reviewer.txt \
-              --input /artifacts/review-input.json \
-              --schema /control/schemas/review.schema.json \
-              --kind review --out /artifacts/review.json
+          max_revisions=$(jq -er .max_contract_revisions policy/limits.json)
+          max_rounds=$((max_revisions + 1))
+          planner_input=/artifacts/task.json
+          approved=false
+          for round in $(seq 1 "$max_rounds"); do
+            docker run --rm --network=host \
+              --user "$(id -u):$(id -g)" \
+              --env GOSSOON_ROLE=planner \
+              --volume "$GITHUB_WORKSPACE:/control:ro" \
+              --volume "$GITHUB_WORKSPACE/artifacts:/artifacts:rw" \
+              "$CONTROLLER_IMAGE" infer \
+                --root /control --endpoint http://127.0.0.1:8080 \
+                --role planner \
+                --prompt /control/prompts/planner.txt \
+                --task /artifacts/task.json \
+                --input "$planner_input" \
+                --schema /control/schemas/contract.schema.json \
+                --kind contract --out /artifacts/contract.json
+            docker run --rm \
+              --volume "$GITHUB_WORKSPACE:/control:ro" \
+              --volume "$GITHUB_WORKSPACE/artifacts:/artifacts:ro" \
+              "$CONTROLLER_IMAGE" validate-contract \
+                --task /artifacts/task.json \
+                --contract /artifacts/contract.json
+            jq -n \
+              --slurpfile task artifacts/task.json \
+              --slurpfile contract artifacts/contract.json \
+              '{task: $task[0], contract: $contract[0]}' > artifacts/review-input.json
+            docker run --rm --network=host \
+              --user "$(id -u):$(id -g)" \
+              --volume "$GITHUB_WORKSPACE:/control:ro" \
+              --volume "$GITHUB_WORKSPACE/artifacts:/artifacts:rw" \
+              "$CONTROLLER_IMAGE" infer \
+                --root /control --endpoint http://127.0.0.1:8080 \
+                --role contract-reviewer \
+                --prompt /control/prompts/contract-reviewer.txt \
+                --input /artifacts/review-input.json \
+                --schema /control/schemas/review.schema.json \
+                --kind review --out /artifacts/review.json
+            verdict=$(jq -er .verdict artifacts/review.json)
+            if [ "$verdict" = approve ]; then
+              approved=true
+              break
+            fi
+            echo "::warning::Contract review round $round/$max_rounds returned verdict=$verdict"
+            cat artifacts/review.json >&2
+            if [ "$verdict" != needs_changes ] || [ "$round" -ge "$max_rounds" ]; then
+              break
+            fi
+            jq -n \
+              --slurpfile task artifacts/task.json \
+              --slurpfile contract artifacts/contract.json \
+              --slurpfile review artifacts/review.json \
+              '{task: $task[0], previous_contract: $contract[0], review_feedback: $review[0]}' \
+              > artifacts/revise-input.json
+            planner_input=/artifacts/revise-input.json
+          done
+          if [ "$approved" != true ]; then
+            echo "::error::Contract was not approved after $max_rounds round(s)" >&2
+            exit 1
+          fi
           printf '{"status":"baseline","summary":"planner baseline","edits":[],"check_ids":[]}\n' > artifacts/proposal.json
       - name: Review implemented candidate
         if: inputs.action == 'evaluate'
