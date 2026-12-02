@@ -70,6 +70,12 @@ func TestWorkflowImageReferences(t *testing.T) {
 
 func TestImageBuildsPublishLatestAliases(t *testing.T) {
 	root := repositoryRoot(t)
+	runtime := read(t, filepath.Join(root, ".github", "workflows", "build-runtime.yml"))
+	for _, tag := range []string{"caea914e", "latest"} {
+		if !strings.Contains(runtime, "gossoon-runtime:"+tag) {
+			t.Errorf("build-runtime.yml must publish runtime tag %s", tag)
+		}
+	}
 	controller := read(t, filepath.Join(root, ".github", "workflows", "build-controller.yml"))
 	for _, image := range []string{"gossoon-controller", "gossoon-verifier"} {
 		if !strings.Contains(controller, image+":${{ github.sha }}") ||
@@ -83,6 +89,53 @@ func TestImageBuildsPublishLatestAliases(t *testing.T) {
 	promotion := strings.Index(model, "docker buildx imagetools create --tag \"$IMAGE:latest\" \"$IMAGE@$DIGEST\"")
 	if buildTag < 0 || acceptance < 0 || promotion < 0 || !(buildTag < acceptance && acceptance < promotion) {
 		t.Error("build-model.yml must validate the immutable image before promoting it to latest")
+	}
+}
+
+func TestNemotronRuntimeTag(t *testing.T) {
+	workflow := read(t, filepath.Join(repositoryRoot(t), ".github", "workflows", "build-nemotron.yml"))
+	for _, required := range []string{
+		"runtime_tag:",
+		"required: false",
+		"RUNTIME_TAG: ${{ inputs.runtime_tag || 'latest' }}",
+		"needs: runtime",
+		"runtime_image: ${{ needs.runtime.outputs.image }}",
+	} {
+		if !strings.Contains(workflow, required) {
+			t.Fatalf("Nemotron runtime selection missing %q", required)
+		}
+	}
+	match := regexp.MustCompile(`(?s)        run: \|\n(.*?)\n\n  build:`).FindStringSubmatch(workflow)
+	if match == nil {
+		t.Fatal("runtime resolution script not found")
+	}
+	for _, tag := range []string{"latest", "caea914e", "v1.2-rc_1", "ghcr.io/owner/runtime:latest", "sha256:abc", "latest\nextra", "-invalid"} {
+		t.Run(tag, func(t *testing.T) {
+			outputPath := filepath.Join(t.TempDir(), "output")
+			cmd := exec.Command("bash", "-e", "-c", match[1])
+			cmd.Env = append(os.Environ(),
+				"RUNTIME_TAG="+tag,
+				"GITHUB_REPOSITORY_OWNER=groovy-sky",
+				"GITHUB_OUTPUT="+outputPath,
+			)
+			output, err := cmd.CombinedOutput()
+			valid := tag == "latest" || tag == "caea914e" || tag == "v1.2-rc_1"
+			if !valid {
+				if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 1 {
+					t.Fatalf("invalid tag was not rejected: %v: %s", err, output)
+				}
+				if !strings.Contains(string(output), "::error::runtime_tag") {
+					t.Fatalf("missing error diagnostic: %s", output)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("runtime resolution failed: %v: %s", err, output)
+			}
+			if got, want := read(t, outputPath), "image=ghcr.io/groovy-sky/gossoon-runtime:"+tag+"\n"; got != want {
+				t.Errorf("runtime output = %q, want %q", got, want)
+			}
+		})
 	}
 }
 
