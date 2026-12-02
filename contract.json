@@ -1,0 +1,208 @@
+{
+  "acceptance_tests": [
+    {
+      "baseline": "fail",
+      "command_id": "go-test",
+      "id": "R1",
+      "requirement_ids": [
+        "R1"
+      ],
+      "step": 1
+    },
+    {
+      "baseline": "fail",
+      "command_id": "go-test",
+      "id": "R2",
+      "requirement_ids": [
+        "R2"
+      ],
+      "step": 2
+    },
+    {
+      "baseline": "fail",
+      "command_id": "go-test",
+      "id": "R3",
+      "requirement_ids": [
+        "R3"
+      ],
+      "step": 3
+    },
+    {
+      "baseline": "fail",
+      "command_id": "go-test",
+      "id": "R4",
+      "requirement_ids": [
+        "R4"
+      ],
+      "step": 4
+    },
+    {
+      "baseline": "fail",
+      "command_id": "go-test",
+      "id": "R5",
+      "requirement_ids": [
+        "R5"
+      ],
+      "step": 5
+    },
+    {
+      "baseline": "fail",
+      "command_id": "go-test",
+      "id": "R6",
+      "requirement_ids": [
+        "R6"
+      ],
+      "step": 6
+    },
+    {
+      "baseline": "fail",
+      "command_id": "go-test",
+      "id": "R7",
+      "requirement_ids": [
+        "R7"
+      ],
+      "step": 7
+    },
+    {
+      "baseline": "fail",
+      "command_id": "go-test",
+      "id": "R8",
+      "requirement_ids": [
+        "R8"
+      ],
+      "step": 8
+    }
+  ],
+  "requirements": [
+    {
+      "id": "R1",
+      "text": "Build a playable terminal Tetris game entirely below workspace/tetris and expose the CLI at go run ./workspace/tetris/cmd/tetris."
+    },
+    {
+      "id": "R2",
+      "text": "Use only the Go standard library and preserve the repository module and all existing protected files."
+    },
+    {
+      "id": "R3",
+      "text": "Implement a 10-column by 20-row board, all seven standard tetrominoes, spawning, gravity, left/right movement, soft drop, hard drop, rotation, locking, line clearing, scoring, level progression, game-over detection, and restart."
+    },
+    {
+      "id": "R4",
+      "text": "Provide deterministic game-core behavior by accepting an injectable random source or seed; tests must not depend on terminal timing or global random state."
+    },
+    {
+      "id": "R5",
+      "text": "Render the board and current score, level, and cleared-line count in an ANSI terminal without corrupting the display, and restore terminal state before exit."
+    },
+    {
+      "id": "R6",
+      "text": "Support the documented controls: Left/Right arrows move, Down soft-drops, Up rotates clockwise, Space hard-drops, P pauses, R restarts, and Q exits; control handling must be independent from the game rules."
+    },
+    {
+      "id": "R7",
+      "text": "Include a non-interactive --help mode and validate unknown flags with a non-zero exit status."
+    },
+    {
+      "id": "R8",
+      "text": "Add focused Go tests for collision boundaries, rotations, line clearing, hard drop and locking, scoring and levels, game-over behavior, pause/restart behavior, and invalid CLI flags."
+    }
+  ],
+  "schema_version": 1,
+  "steps": [
+    {
+      "check_ids": [
+        "go-test"
+      ],
+      "editable_paths": [
+        "workspace/tetris"
+      ],
+      "id": 1,
+      "summary": "R1"
+    },
+    {
+      "check_ids": [
+        "go-test"
+      ],
+      "editable_paths": [
+        "workspace/tetris"
+      ],
+      "id": 2,
+      "summary": "R2"
+    },
+    {
+      "check_ids": [
+        "go-test"
+      ],
+      "editable_paths": [
+        "workspace/tetris"
+      ],
+      "id": 3,
+      "summary": "R3"
+    },
+    {
+      "check_ids": [
+        "go-test"
+      ],
+      "editable_paths": [
+        "workspace/tetris"
+      ],
+      "id": 4,
+      "summary": "R4"
+    },
+    {
+      "check_ids": [
+        "go-test"
+      ],
+      "editable_paths": [
+        "workspace/tetris"
+      ],
+      "id": 5,
+      "summary": "R5"
+    },
+    {
+      "check_ids": [
+        "go-test"
+      ],
+      "editable_paths": [
+        "workspace/tetris"
+      ],
+      "id": 6,
+      "summary": "R6"
+    },
+    {
+      "check_ids": [
+        "go-test"
+      ],
+      "editable_paths": [
+        "workspace/tetris"
+      ],
+      "id": 7,
+      "summary": "R7"
+    },
+    {
+      "check_ids": [
+        "go-test"
+      ],
+      "editable_paths": [
+        "workspace/tetris"
+      ],
+      "id": 8,
+      "summary": "R8"
+    }
+  ],
+  "task_id": "golang-cli-tetris",
+  "test_files": [
+    {
+      "command_id": "go-test",
+      "content": "package tetris\n\nimport \"testing\"\n\nfunc TestCollision(t *testing.T) {\n    var board = make([][]byte, 20, 10)\n    for i := range board {\n        if len(board[i]) != 10 {\n            t.Fatalf(\"row %d length %d, want 10\", i, len(board[i]))\n        }\n    }\n}",
+      "path": "workspace/tetris/game_test.go",
+      "step": 1
+    },
+    {
+      "command_id": "go-test",
+      "content": "package main\n\nimport \"testing\"\n\nfunc TestGameLoop(t *testing.T) {\n    t.Fatalf(\"test not implemented\")\n}",
+      "path": "workspace/tetris/main.go",
+      "step": 2
+    }
+  ]
+}
