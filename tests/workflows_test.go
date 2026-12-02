@@ -68,6 +68,24 @@ func TestWorkflowImageReferences(t *testing.T) {
 	}
 }
 
+func TestImageBuildsPublishLatestAliases(t *testing.T) {
+	root := repositoryRoot(t)
+	controller := read(t, filepath.Join(root, ".github", "workflows", "build-controller.yml"))
+	for _, image := range []string{"gossoon-controller", "gossoon-verifier"} {
+		if !strings.Contains(controller, image+":${{ github.sha }}") ||
+			!strings.Contains(controller, image+":latest") {
+			t.Errorf("build-controller.yml must publish immutable and latest tags for %s", image)
+		}
+	}
+	model := read(t, filepath.Join(root, ".github", "workflows", "build-model.yml"))
+	buildTag := strings.Index(model, "gossoon-${{ inputs.model }}:${{ steps.lock.outputs.tag }}-${{ github.sha }}")
+	acceptance := strings.Index(model, "Model compatibility acceptance")
+	promotion := strings.Index(model, "docker buildx imagetools create --tag \"$IMAGE:latest\" \"$IMAGE@$DIGEST\"")
+	if buildTag < 0 || acceptance < 0 || promotion < 0 || !(buildTag < acceptance && acceptance < promotion) {
+		t.Error("build-model.yml must validate the immutable image before promoting it to latest")
+	}
+}
+
 func repositoryRoot(t *testing.T) string {
 	t.Helper()
 	root, err := os.Getwd()

@@ -79,5 +79,10 @@ jobs:
           IMAGE: ghcr.io/${{ github.repository_owner }}/gossoon-${{ inputs.model }}@${{ steps.build.outputs.digest }}
           MODEL: ${{ inputs.model }}
         run: bash scripts/model-acceptance.sh "$IMAGE" "$MODEL"
+      - name: Promote accepted model to latest
+        env:
+          IMAGE: ghcr.io/${{ github.repository_owner }}/gossoon-${{ inputs.model }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE@$DIGEST"
       - name: Record model digest
         run: echo "${{ steps.build.outputs.digest }}"

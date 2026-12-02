@@ -33,7 +33,8 @@ Image references may use a tag such as
 (`ghcr.io/groovy-sky/gossoon-controller`, which Docker treats as `:latest`),
 or pin a SHA-256 digest. The same formats apply to runtime build inputs and
 all five image variables. The referenced package/tag must already exist and
-be public; the build workflows do not automatically publish a `latest` tag.
+be public. The controller and model build workflows publish both commit-pinned
+tags and a mutable `latest` tag; runtime tags remain versioned.
 
 Digest pins remain recommended for reproducibility. Tags are mutable and may
 resolve to different contents across jobs or retries. With tagged or untagged
