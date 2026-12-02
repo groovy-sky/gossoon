@@ -426,9 +426,20 @@ func TestAgentWorkflowsPreservePrivilegeBoundaries(t *testing.T) {
 		t.Error("agent doer must keep the idempotency key required")
 	}
 	verifier := read(t, filepath.Join(root, ".github", "workflows", "verify-candidate.yml"))
-	for _, required := range []string{"permissions: {}", "--network=none", "--cap-drop=ALL", "token: \"\""} {
+	for _, required := range []string{
+		"permissions: {}",
+		"--network=none",
+		"--cap-drop=ALL",
+		`GIT_TERMINAL_PROMPT: "0"`,
+		"--env APPLY_PROPOSAL",
+	} {
 		if !strings.Contains(verifier, required) {
-			t.Errorf("verify-candidate.yml missing %q", verifier)
+			t.Errorf("verify-candidate.yml missing %q", required)
+		}
+	}
+	for _, forbidden := range []string{"actions/checkout@", "token:"} {
+		if strings.Contains(verifier, forbidden) {
+			t.Errorf("verify-candidate.yml must not use %q", forbidden)
 		}
 	}
 }

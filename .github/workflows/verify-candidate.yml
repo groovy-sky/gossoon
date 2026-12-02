@@ -36,18 +36,18 @@ jobs:
           VERIFIER_IMAGE: ${{ vars.GOSSOON_VERIFIER_IMAGE }}
         run: |
           [[ "$VERIFIER_IMAGE" =~ ^ghcr\.io/[a-z0-9._-]+(/[a-z0-9._-]+)+(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(@sha256:[0-9a-f]{64})?$ ]]
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ inputs.candidate_sha }}
-          persist-credentials: false
-          path: candidate
-          token: ""
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: main
-          persist-credentials: false
-          path: control
-          token: ""
+      - name: Fetch candidate and control trees without credentials
+        env:
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+          GIT_TERMINAL_PROMPT: "0"
+        run: |
+          [[ "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          git init candidate
+          git -C candidate fetch --depth=1 "https://github.com/${GITHUB_REPOSITORY}.git" "$CANDIDATE_SHA"
+          git -C candidate checkout --detach "$CANDIDATE_SHA"
+          git init control
+          git -C control fetch --depth=1 "https://github.com/${GITHUB_REPOSITORY}.git" refs/heads/main
+          git -C control checkout --detach FETCH_HEAD
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
         with:
           name: proposal
@@ -80,6 +80,7 @@ jobs:
             --env TASK_ID \
             --env STEP \
             --env EXPECTED_REVISION \
+            --env APPLY_PROPOSAL \
             --volume "$RUNNER_TEMP/verify-src:/src:rw" \
             --volume "$GITHUB_WORKSPACE/control:/control:ro" \
             --volume "$GITHUB_WORKSPACE/artifacts:/artifacts:ro" \
