@@ -32,4 +32,4 @@ COPY ${MODEL_LOCK} /models/model.lock.json
 ENV MODEL_PATH=/models/model.gguf
 LABEL org.opencontainers.image.source="https://github.com/groovy-sky/gossoon"
 LABEL org.opencontainers.image.description="Checksum-pinned ${MODEL_NAME} GGUF model"
-ENTRYPOINT ["/usr/local/bin/llama-server", "--model", "/models/model.gguf", "--host", "0.0.0.0", "--port", "8080", "--jinja", "--threads", "4", "--parallel", "1"]
+ENTRYPOINT ["/usr/local/bin/llama-server", "--model", "/models/model.gguf", "--host", "0.0.0.0", "--port", "8080", "--ctx-size", "16384", "--jinja", "--threads", "4", "--parallel", "1"]

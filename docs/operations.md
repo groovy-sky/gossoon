@@ -42,6 +42,10 @@ tags and a mutable `latest` tag. The runtime build publishes its versioned tag
 and `latest`; run it before using Nemotron's default runtime tag.
 Model commit tags use the lock's quantization with lowercase letters and
 hyphens (for example, `Q4_K_M` becomes `q4-k-m-<commit-sha>`).
+Planner and doer jobs wait up to ten minutes for a model container's health
+endpoint. They stop immediately if the container exits and include its logs on
+startup failure. Published model images start llama.cpp with the 16K context
+required by the checked-in role profiles.
 
 Digest pins remain recommended for reproducibility. Tags are mutable and may
 resolve to different contents across jobs or retries. With tagged or untagged

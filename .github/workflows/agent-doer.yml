@@ -91,10 +91,7 @@ jobs:
           docker pull "$CONTROLLER_IMAGE"
           model_container=$(docker run -d --rm --network=host "$MODEL_IMAGE")
           trap 'docker stop "$model_container" >/dev/null 2>&1 || true' EXIT
-          for attempt in $(seq 1 60); do
-            curl -fsS http://127.0.0.1:8080/health && break
-            sleep 2
-          done
+          bash control/scripts/wait-for-model.sh "$model_container"
           docker run --rm --network=host \
             --volume "$GITHUB_WORKSPACE/control:/control:ro" \
             --volume "$GITHUB_WORKSPACE/artifacts:/artifacts:rw" \

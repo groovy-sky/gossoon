@@ -92,6 +92,81 @@ func TestImageBuildsPublishLatestAliases(t *testing.T) {
 	}
 }
 
+func TestModelReadinessScript(t *testing.T) {
+	root := repositoryRoot(t)
+	script := filepath.Join(root, "scripts", "wait-for-model.sh")
+	bin := t.TempDir()
+	writeExecutable(t, filepath.Join(bin, "docker"), `#!/usr/bin/env bash
+case "$1" in
+  inspect)
+    if [ "${FAKE_DOCKER_RUNNING:-true}" = true ]; then
+      printf 'true\n'
+    else
+      exit 1
+    fi
+    ;;
+  logs)
+    printf 'model startup diagnostic\n'
+    ;;
+  *) exit 1 ;;
+esac
+`)
+	writeExecutable(t, filepath.Join(bin, "curl"), `#!/usr/bin/env bash
+exit "${FAKE_CURL_EXIT:-0}"
+`)
+
+	run := func(dockerRunning, curlExit string) (string, error) {
+		cmd := exec.Command("bash", script, "model-container", "http://127.0.0.1:8080/health", "0")
+		cmd.Env = append(os.Environ(),
+			"PATH="+bin+":"+os.Getenv("PATH"),
+			"FAKE_DOCKER_RUNNING="+dockerRunning,
+			"FAKE_CURL_EXIT="+curlExit,
+			"GOSSOON_MODEL_POLL_INTERVAL_SECONDS=0",
+		)
+		output, err := cmd.CombinedOutput()
+		return string(output), err
+	}
+
+	if output, err := run("true", "0"); err != nil {
+		t.Fatalf("healthy model was rejected: %v: %s", err, output)
+	}
+	output, err := run("true", "22")
+	if err == nil {
+		t.Fatal("unhealthy model unexpectedly passed readiness")
+	}
+	for _, required := range []string{"did not become healthy", "model startup diagnostic"} {
+		if !strings.Contains(output, required) {
+			t.Errorf("timeout output missing %q: %s", required, output)
+		}
+	}
+	output, err = run("false", "22")
+	if err == nil {
+		t.Fatal("exited model container unexpectedly passed readiness")
+	}
+	for _, required := range []string{"exited before becoming healthy", "model startup diagnostic"} {
+		if !strings.Contains(output, required) {
+			t.Errorf("exit output missing %q: %s", required, output)
+		}
+	}
+}
+
+func TestWorkflowsWaitForModelReadiness(t *testing.T) {
+	root := repositoryRoot(t)
+	for _, tc := range []struct {
+		path  string
+		call  string
+		count int
+	}{
+		{".github/workflows/agent-planner.yml", `bash scripts/wait-for-model.sh "$model_container"`, 2},
+		{".github/workflows/agent-doer.yml", `bash control/scripts/wait-for-model.sh "$model_container"`, 1},
+		{"scripts/model-acceptance.sh", `bash "$(dirname "$0")/wait-for-model.sh" "$container"`, 1},
+	} {
+		if got := strings.Count(read(t, filepath.Join(root, tc.path)), tc.call); got != tc.count {
+			t.Errorf("%s readiness calls = %d, want %d", tc.path, got, tc.count)
+		}
+	}
+}
+
 func TestNemotronRuntimeTag(t *testing.T) {
 	workflow := read(t, filepath.Join(repositoryRoot(t), ".github", "workflows", "build-nemotron.yml"))
 	for _, required := range []string{
@@ -186,6 +261,13 @@ func TestModelLockTagOutput(t *testing.T) {
 				t.Errorf("missing expected tag %q in outputs: %s", tc.tag, got)
 			}
 		})
+	}
+}
+
+func writeExecutable(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0700); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -323,6 +405,12 @@ func TestPublicContributionWorkflowIsReadOnly(t *testing.T) {
 
 func TestModelImagesUsePinnedSources(t *testing.T) {
 	root := repositoryRoot(t)
+	model := read(t, filepath.Join(root, "containers", "model.Dockerfile"))
+	for _, required := range []string{`"--ctx-size"`, `"16384"`} {
+		if !strings.Contains(model, required) {
+			t.Errorf("model.Dockerfile does not configure %s", required)
+		}
+	}
 	for _, name := range []string{"runtime.Dockerfile", "controller.Dockerfile", "verifier.Dockerfile"} {
 		data := read(t, filepath.Join(root, "containers", name))
 		if !regexp.MustCompile(`(?m)^FROM .+@sha256:[0-9a-f]{64}$`).MatchString(data) {

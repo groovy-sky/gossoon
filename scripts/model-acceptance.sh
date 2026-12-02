@@ -20,13 +20,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-for _ in $(seq 1 90); do
-  if curl --fail --silent http://127.0.0.1:8080/health >/dev/null; then
-    break
-  fi
-  sleep 2
-done
-curl --fail --silent http://127.0.0.1:8080/health >/dev/null
+bash "$(dirname "$0")/wait-for-model.sh" "$container"
 
 rendered=$(curl --fail --silent --show-error \
   -H 'Content-Type: application/json' \
