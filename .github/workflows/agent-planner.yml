@@ -129,6 +129,7 @@ jobs:
             test "$source_revision" = "$GITHUB_SHA"
           fi
           docker run --rm --network=host \
+            --user "$(id -u):$(id -g)" \
             --env GOSSOON_ROLE=planner \
             --volume "$GITHUB_WORKSPACE:/control:ro" \
             --volume "$GITHUB_WORKSPACE/artifacts:/artifacts:rw" \
@@ -144,6 +145,7 @@ jobs:
             --slurpfile contract artifacts/contract.json \
             '{task: $task[0], contract: $contract[0]}' > artifacts/review-input.json
           docker run --rm --network=host \
+            --user "$(id -u):$(id -g)" \
             --volume "$GITHUB_WORKSPACE:/control:ro" \
             --volume "$GITHUB_WORKSPACE/artifacts:/artifacts:rw" \
             "$CONTROLLER_IMAGE" infer \
@@ -196,6 +198,7 @@ jobs:
           trap 'docker stop "$model_container" >/dev/null 2>&1 || true' EXIT
           bash scripts/wait-for-model.sh "$model_container"
           docker run --rm --network=host \
+            --user "$(id -u):$(id -g)" \
             --volume "$GITHUB_WORKSPACE:/control:ro" \
             --volume "$GITHUB_WORKSPACE/artifacts:/artifacts:rw" \
             "$CONTROLLER_IMAGE" infer \

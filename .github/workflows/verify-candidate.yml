@@ -67,6 +67,8 @@ jobs:
         run: |
           docker pull "$VERIFIER_IMAGE"
           docker run --rm \
+            --user "$(id -u):$(id -g)" \
+            --env HOME=/tmp \
             --network=none \
             --read-only \
             --cap-drop=ALL \

@@ -167,6 +167,23 @@ func TestWorkflowsWaitForModelReadiness(t *testing.T) {
 	}
 }
 
+func TestHostReadContainerOutputsUseRunnerIdentity(t *testing.T) {
+	root := repositoryRoot(t)
+	user := `--user "$(id -u):$(id -g)"`
+	for _, tc := range []struct {
+		name  string
+		count int
+	}{
+		{"agent-planner.yml", 3},
+		{"agent-doer.yml", 1},
+		{"verify-candidate.yml", 1},
+	} {
+		if got := strings.Count(read(t, filepath.Join(root, ".github", "workflows", tc.name)), user); got != tc.count {
+			t.Errorf("%s runner-owned output containers = %d, want %d", tc.name, got, tc.count)
+		}
+	}
+}
+
 func TestModelRuntimeTags(t *testing.T) {
 	for _, name := range []string{"build-nemotron.yml", "build-qwen.yml"} {
 		t.Run(name, func(t *testing.T) {

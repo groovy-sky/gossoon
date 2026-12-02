@@ -93,6 +93,7 @@ jobs:
           trap 'docker stop "$model_container" >/dev/null 2>&1 || true' EXIT
           bash control/scripts/wait-for-model.sh "$model_container"
           docker run --rm --network=host \
+            --user "$(id -u):$(id -g)" \
             --volume "$GITHUB_WORKSPACE/control:/control:ro" \
             --volume "$GITHUB_WORKSPACE/artifacts:/artifacts:rw" \
             "$CONTROLLER_IMAGE" infer \
