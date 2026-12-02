@@ -70,8 +70,8 @@ func TestAgentWorkflowsPreservePrivilegeBoundaries(t *testing.T) {
 		}
 	}
 	planner := read(t, filepath.Join(root, ".github", "workflows", "agent-planner.yml"))
-	if !strings.Contains(planner, "group: gossoon-${{ inputs.action == 'start' && hashFiles(inputs.task_file) || inputs.job_guid }}") {
-		t.Error("agent planner does not fall back to task hash concurrency for starts")
+	if !strings.Contains(planner, "group: gossoon-${{ inputs.action == 'start' && inputs.task_file || inputs.job_guid }}") {
+		t.Error("agent planner does not use task-file concurrency for starts")
 	}
 	doer := read(t, filepath.Join(root, ".github", "workflows", "agent-doer.yml"))
 	if !strings.Contains(doer, "group: gossoon-${{ inputs.job_guid }}") {

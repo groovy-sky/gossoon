@@ -297,7 +297,8 @@ Orchestration and security rules:
   `expected_state_sha`, and `idempotency_key` are passed strictly as inputs.
 - **Per-job concurrency and `job_guid`:** an initial Planner start derives
   `job_guid` in the controller from the exact task-file bytes and the SHA-256
-  digest. Planner start concurrency falls back to `hashFiles(task_file)`, while
+  digest. Planner start concurrency serializes on the selected `task_file`
+  because workflow-level concurrency expressions cannot call `hashFiles`;
   approvals and paired handoffs carry the stored `job_guid` explicitly. The
   Doer always requires the authoritative `job_guid`. Both paths use a
   `cancel-in-progress: false` per-job concurrency group.

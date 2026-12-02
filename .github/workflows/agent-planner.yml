@@ -39,7 +39,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: gossoon-${{ inputs.action == 'start' && hashFiles(inputs.task_file) || inputs.job_guid }}
+  group: gossoon-${{ inputs.action == 'start' && inputs.task_file || inputs.job_guid }}
   cancel-in-progress: false
 
 jobs:
