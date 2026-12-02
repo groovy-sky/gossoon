@@ -74,7 +74,7 @@ agent ref namespaces.
 ## Candidate execution boundary
 
 `verify-candidate.yml` has no GitHub permissions and passes no checkout token.
-It runs the candidate through a digest-pinned verifier container with:
+It runs the candidate through a configured GHCR verifier container with:
 
 - `--network=none`;
 - `--cap-drop=ALL`;
@@ -83,6 +83,11 @@ It runs the candidate through a digest-pinned verifier container with:
 - only bounded temporary writable mounts;
 - trusted policy mounted read-only;
 - no Docker socket or host home mount.
+
+Image references may use tags (including implicit `latest`) or SHA-256
+digests. Prefer digest pins for the controller, verifier, models, and runtime:
+a mutable tag trusts whoever can update that tag and can change between jobs
+without a deployment-variable update.
 
 The controller rejects path traversal, absolute paths, symlinks, protected
 paths, stale revisions, duplicate/ambiguous replacements, over-limit files,

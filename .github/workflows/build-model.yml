@@ -25,7 +25,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Validate immutable inputs
+      - name: Validate GHCR runtime reference and pinned model inputs
         env:
           LOCK: ${{ inputs.lock }}
           RUNTIME: ${{ inputs.runtime_image }}
@@ -33,7 +33,7 @@ jobs:
         run: |
           case "$MODEL" in nemotron|qwen) ;; *) exit 1 ;; esac
           test "$LOCK" = "models/$MODEL.lock.json"
-          echo "$RUNTIME" | grep -Eq '^ghcr\.io/.+@sha256:[0-9a-f]{64}$'
+          [[ "$RUNTIME" =~ ^ghcr\.io/[a-z0-9._-]+(/[a-z0-9._-]+)+(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(@sha256:[0-9a-f]{64})?$ ]]
           jq -e '.schema_version == 1 and (.sha256 | test("^[0-9a-f]{64}$")) and (.gguf_revision | length == 40)' "$LOCK"
       - name: Disk hygiene
         run: |

@@ -15,18 +15,30 @@
    updates on `automation/task-menu/**`; it must not bypass `main`.
 6. Run `Build llama runtime` on protected `main`. Record the immutable image
    digest and make the GHCR package public.
-7. Run `Build Nemotron image` and `Build Qwen image` with that exact runtime
-   digest. The jobs fail unless startup, tokenization, constrained JSON, and
-   tool-call acceptance pass. Make both packages public and record their
-   digests.
-8. Update reviewed deployment variables only with digest-pinned values:
+7. Run `Build Nemotron image` and `Build Qwen image` with the runtime image
+   reference (prefer its exact digest). The jobs fail unless startup,
+   tokenization, constrained JSON, and tool-call acceptance pass. Make both
+   packages public and record their digests.
+8. Update reviewed deployment variables with GHCR image references:
    - `GOSSOON_RUNTIME_IMAGE`;
    - `GOSSOON_NEMOTRON_IMAGE`;
    - `GOSSOON_QWEN_IMAGE`;
    - `GOSSOON_CONTROLLER_IMAGE`;
    - `GOSSOON_VERIFIER_IMAGE`.
 9. Run `Build controller`. Its output must match the protected `main` commit
-   that publishes the digest variables.
+   that publishes the image variables.
+
+Image references may use a tag such as
+`ghcr.io/groovy-sky/gossoon-nemotron:latest`, omit the tag
+(`ghcr.io/groovy-sky/gossoon-controller`, which Docker treats as `:latest`),
+or pin a SHA-256 digest. The same formats apply to runtime build inputs and
+all five image variables. The referenced package/tag must already exist and
+be public; the build workflows do not automatically publish a `latest` tag.
+
+Digest pins remain recommended for reproducibility. Tags are mutable and may
+resolve to different contents across jobs or retries. With tagged or untagged
+inputs, the stored `runtime_digest`, `model_digest`, and image provenance
+values record the configured references, not resolved immutable digests.
 
 The `runtime_digest` fields in the model locks remain
 `deployment-generated` until the runtime and model compatibility builds exist.

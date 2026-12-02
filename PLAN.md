@@ -748,7 +748,8 @@ Persist actionable summaries, structured progress, decisions, and evidence.
 - Separate inference, candidate execution, review, and persistence privileges.
 - Protect trusted default-branch workflows and policy.
 - Prevent the agent from modifying its own execution permissions.
-- Validate image provenance and use digest-pinned images.
+- Validate image provenance and prefer digest-pinned images. Workflow image
+  inputs also accept GHCR tags and untagged references (implicit `latest`).
 - Do not make attacker-provided artifact metadata authoritative.
 - Avoid prompt/log/state exposure of credentials or private data.
 - Record all mutation decisions and permission violations.
@@ -803,7 +804,7 @@ External acceptance remains outstanding and intentionally unchecked below:
 GitHub Environments/App/rulesets must be configured by an operator; GHCR images
 must actually be built, compatibility-tested, benchmarked, and published; and a
 representative hosted-runner task must produce auditable end-to-end evidence.
-The public workflows are designed to fail closed until digest variables and
+The public workflows are designed to fail closed until GHCR image variables and
 those operator-managed controls exist.
 
 ### M0 — Specification and trust boundary

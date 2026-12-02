@@ -85,8 +85,8 @@ jobs:
           MODEL_IMAGE: ${{ vars.GOSSOON_QWEN_IMAGE }}
           CONTROLLER_IMAGE: ${{ vars.GOSSOON_CONTROLLER_IMAGE }}
         run: |
-          echo "$MODEL_IMAGE" | grep -Eq '^ghcr\.io/.+@sha256:[0-9a-f]{64}$'
-          echo "$CONTROLLER_IMAGE" | grep -Eq '^ghcr\.io/.+@sha256:[0-9a-f]{64}$'
+          [[ "$MODEL_IMAGE" =~ ^ghcr\.io/[a-z0-9._-]+(/[a-z0-9._-]+)+(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(@sha256:[0-9a-f]{64})?$ ]]
+          [[ "$CONTROLLER_IMAGE" =~ ^ghcr\.io/[a-z0-9._-]+(/[a-z0-9._-]+)+(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(@sha256:[0-9a-f]{64})?$ ]]
           docker pull "$MODEL_IMAGE"
           docker pull "$CONTROLLER_IMAGE"
           model_container=$(docker run -d --rm --network=host "$MODEL_IMAGE")
@@ -161,7 +161,7 @@ jobs:
           CANDIDATE_SHA: ${{ needs.infer.outputs.candidate_sha }}
           STEP: ${{ needs.infer.outputs.step }}
         run: |
-          echo "$CONTROLLER_IMAGE" | grep -Eq '^ghcr\.io/.+@sha256:[0-9a-f]{64}$'
+          [[ "$CONTROLLER_IMAGE" =~ ^ghcr\.io/[a-z0-9._-]+(/[a-z0-9._-]+)+(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(@sha256:[0-9a-f]{64})?$ ]]
           docker pull "$CONTROLLER_IMAGE"
           docker run --rm \
             --volume "$GITHUB_WORKSPACE/control:/control:ro" \

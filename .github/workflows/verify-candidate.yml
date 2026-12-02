@@ -31,10 +31,11 @@ jobs:
     timeout-minutes: 30
     permissions: {}
     steps:
-      - name: Validate digest-pinned verifier
+      - name: Validate GHCR verifier reference
         env:
           VERIFIER_IMAGE: ${{ vars.GOSSOON_VERIFIER_IMAGE }}
-        run: echo "$VERIFIER_IMAGE" | grep -Eq '^ghcr\.io/.+@sha256:[0-9a-f]{64}$'
+        run: |
+          [[ "$VERIFIER_IMAGE" =~ ^ghcr\.io/[a-z0-9._-]+(/[a-z0-9._-]+)+(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(@sha256:[0-9a-f]{64})?$ ]]
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ inputs.candidate_sha }}

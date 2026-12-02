@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       runtime_image:
-        description: "Digest-pinned gossoon runtime image"
+        description: "GHCR gossoon runtime image (tag, digest, or implicit latest)"
         required: true
         type: string
 

@@ -61,7 +61,7 @@ jobs:
           ref: ${{ inputs.expected_state_sha }}
           persist-credentials: false
           path: state
-      - name: Validate trusted digests and task boundary
+      - name: Validate GHCR image references and task boundary
         env:
           MODEL_IMAGE: ${{ vars.GOSSOON_NEMOTRON_IMAGE }}
           CONTROLLER_IMAGE: ${{ vars.GOSSOON_CONTROLLER_IMAGE }}
@@ -72,8 +72,8 @@ jobs:
           if [ "$ACTION" != start ]; then
             test -n "$IDEMPOTENCY_KEY"
           fi
-          echo "$MODEL_IMAGE" | grep -Eq '^ghcr\.io/.+@sha256:[0-9a-f]{64}$'
-          echo "$CONTROLLER_IMAGE" | grep -Eq '^ghcr\.io/.+@sha256:[0-9a-f]{64}$'
+          [[ "$MODEL_IMAGE" =~ ^ghcr\.io/[a-z0-9._-]+(/[a-z0-9._-]+)+(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(@sha256:[0-9a-f]{64})?$ ]]
+          [[ "$CONTROLLER_IMAGE" =~ ^ghcr\.io/[a-z0-9._-]+(/[a-z0-9._-]+)+(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(@sha256:[0-9a-f]{64})?$ ]]
           case "$TASK_FILE" in workspace/*) ;; *) exit 1 ;; esac
           workspace=$(realpath workspace)
           task=$(realpath "$TASK_FILE")
@@ -292,10 +292,10 @@ jobs:
           if [ "$ACTION" = approve ]; then
             test -n "$IDEMPOTENCY_KEY"
           fi
-          echo "$CONTROLLER_IMAGE" | grep -Eq '^ghcr\.io/.+@sha256:[0-9a-f]{64}$'
-          echo "$MODEL_IMAGE" | grep -Eq '^ghcr\.io/.+@sha256:[0-9a-f]{64}$'
-          echo "$DOER_MODEL_IMAGE" | grep -Eq '^ghcr\.io/.+@sha256:[0-9a-f]{64}$'
-          echo "$RUNTIME_IMAGE" | grep -Eq '^ghcr\.io/.+@sha256:[0-9a-f]{64}$'
+          [[ "$CONTROLLER_IMAGE" =~ ^ghcr\.io/[a-z0-9._-]+(/[a-z0-9._-]+)+(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(@sha256:[0-9a-f]{64})?$ ]]
+          [[ "$MODEL_IMAGE" =~ ^ghcr\.io/[a-z0-9._-]+(/[a-z0-9._-]+)+(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(@sha256:[0-9a-f]{64})?$ ]]
+          [[ "$DOER_MODEL_IMAGE" =~ ^ghcr\.io/[a-z0-9._-]+(/[a-z0-9._-]+)+(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(@sha256:[0-9a-f]{64})?$ ]]
+          [[ "$RUNTIME_IMAGE" =~ ^ghcr\.io/[a-z0-9._-]+(/[a-z0-9._-]+)+(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(@sha256:[0-9a-f]{64})?$ ]]
           if [ "$ACTION" != start ]; then
             test -n "$JOB_GUID"
           fi

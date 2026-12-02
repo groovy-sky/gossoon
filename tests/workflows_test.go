@@ -1,12 +1,72 @@
 package tests
 
 import (
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
 )
+
+func TestWorkflowImageReferences(t *testing.T) {
+	root := repositoryRoot(t)
+	digest := strings.Repeat("a", 64)
+	cases := []struct {
+		image string
+		valid bool
+	}{
+		{"ghcr.io/groovy-sky/gossoon-nemotron:latest", true},
+		{"ghcr.io/groovy-sky/gossoon-controller:latest", true},
+		{"ghcr.io/groovy-sky/gossoon-controller", true},
+		{"ghcr.io/groovy-sky/models/qwen:Q4_K_M-v1.2", true},
+		{"ghcr.io/groovy-sky/gossoon-controller@sha256:" + digest, true},
+		{"ghcr.io/groovy-sky/gossoon-controller:latest@sha256:" + digest, true},
+		{"", false},
+		{"docker.io/groovy-sky/gossoon-controller:latest", false},
+		{"ghcr.io.evil.example/groovy-sky/gossoon-controller:latest", false},
+		{"https://ghcr.io/groovy-sky/gossoon-controller", false},
+		{"ghcr.io/gossoon-controller", false},
+		{"ghcr.io/groovy-sky/gossoon-controller:", false},
+		{"ghcr.io/groovy-sky/gossoon-controller@sha256:abc", false},
+		{"ghcr.io/groovy-sky/gossoon-controller:latest extra", false},
+		{"ghcr.io/groovy-sky/gossoon-controller\nextra", false},
+	}
+	validation := regexp.MustCompile(`\[\[ "\$(\w+)" =~ (\S+) \]\]`)
+	for _, workflow := range []string{
+		"agent-planner.yml", "agent-doer.yml", "agent-watchdog.yml",
+		"verify-candidate.yml", "build-model.yml",
+	} {
+		data := read(t, filepath.Join(root, ".github", "workflows", workflow))
+		matches := validation.FindAllStringSubmatch(data, -1)
+		found := false
+		for i, match := range matches {
+			if match[1] != "RUNTIME" && !strings.HasSuffix(match[1], "_IMAGE") {
+				continue
+			}
+			found = true
+			for j, tc := range cases {
+				t.Run(fmt.Sprintf("%s/%s/%d/%d", workflow, match[1], i, j), func(t *testing.T) {
+					cmd := exec.Command("bash", "-c", `[[ "$1" =~ $2 ]]`,
+						"validate-image", tc.image, match[2])
+					output, err := cmd.CombinedOutput()
+					if err != nil {
+						if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 1 {
+							t.Fatalf("image validation failed: %v: %s", err, output)
+						}
+					}
+					if (err == nil) != tc.valid {
+						t.Errorf("image %q: accepted=%t, want %t", tc.image, err == nil, tc.valid)
+					}
+				})
+			}
+		}
+		if !found {
+			t.Errorf("%s has no GHCR image validation", workflow)
+		}
+	}
+}
 
 func repositoryRoot(t *testing.T) string {
 	t.Helper()
