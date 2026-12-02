@@ -3,9 +3,9 @@ name: Build Qwen image
 on:
   workflow_dispatch:
     inputs:
-      runtime_image:
-        description: "GHCR gossoon runtime image (tag, digest, or implicit latest)"
-        required: true
+      runtime_tag:
+        description: "Runtime image tag only (blank uses latest)"
+        required: false
         type: string
 
 permissions:
@@ -13,10 +13,28 @@ permissions:
   packages: write
 
 jobs:
+  runtime:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    outputs:
+      image: ${{ steps.reference.outputs.image }}
+    steps:
+      - name: Resolve runtime image tag
+        id: reference
+        env:
+          RUNTIME_TAG: ${{ inputs.runtime_tag || 'latest' }}
+        run: |
+          if [[ ! "$RUNTIME_TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
+            echo "::error::runtime_tag must be an image tag, not a full image reference or digest"
+            exit 1
+          fi
+          echo "image=ghcr.io/$GITHUB_REPOSITORY_OWNER/gossoon-runtime:$RUNTIME_TAG" >> "$GITHUB_OUTPUT"
+
   build:
     if: github.ref == 'refs/heads/main'
+    needs: runtime
     uses: ./.github/workflows/build-model.yml
     with:
       model: qwen
       lock: models/qwen.lock.json
-      runtime_image: ${{ inputs.runtime_image }}
+      runtime_image: ${{ needs.runtime.outputs.image }}

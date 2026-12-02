@@ -167,8 +167,16 @@ func TestWorkflowsWaitForModelReadiness(t *testing.T) {
 	}
 }
 
-func TestNemotronRuntimeTag(t *testing.T) {
-	workflow := read(t, filepath.Join(repositoryRoot(t), ".github", "workflows", "build-nemotron.yml"))
+func TestModelRuntimeTags(t *testing.T) {
+	for _, name := range []string{"build-nemotron.yml", "build-qwen.yml"} {
+		t.Run(name, func(t *testing.T) {
+			testRuntimeTag(t, name)
+		})
+	}
+}
+
+func testRuntimeTag(t *testing.T, name string) {
+	workflow := read(t, filepath.Join(repositoryRoot(t), ".github", "workflows", name))
 	for _, required := range []string{
 		"runtime_tag:",
 		"required: false",
@@ -177,7 +185,7 @@ func TestNemotronRuntimeTag(t *testing.T) {
 		"runtime_image: ${{ needs.runtime.outputs.image }}",
 	} {
 		if !strings.Contains(workflow, required) {
-			t.Fatalf("Nemotron runtime selection missing %q", required)
+			t.Fatalf("%s runtime selection missing %q", name, required)
 		}
 	}
 	match := regexp.MustCompile(`(?s)        run: \|\n(.*?)\n\n  build:`).FindStringSubmatch(workflow)

@@ -15,11 +15,10 @@
    updates on `automation/task-menu/**`; it must not bypass `main`.
 6. Run `Build llama runtime` on protected `main`. Record the immutable image
    digest and make the GHCR package public.
-7. Run `Build Nemotron image` with an optional `runtime_tag` (tag only, such as
-   `caea914e`; blank uses `latest`). It selects
-   `ghcr.io/<repository-owner>/gossoon-runtime:<tag>`.
-   Run `Build Qwen image` with the full runtime image reference (prefer its
-   exact digest). The jobs fail unless startup,
+7. Run `Build Nemotron image` and `Build Qwen image` with an optional
+   `runtime_tag` (tag only, such as `caea914e`; blank uses `latest`). Each
+   selects `ghcr.io/<repository-owner>/gossoon-runtime:<tag>`. The jobs fail
+   unless startup,
    tokenization, constrained JSON, and tool-call acceptance pass. Make both
    packages public and record their digests.
 8. Update reviewed deployment variables with GHCR image references:
@@ -34,12 +33,12 @@
 Image references may use a tag such as
 `ghcr.io/groovy-sky/gossoon-nemotron:latest`, omit the tag
 (`ghcr.io/groovy-sky/gossoon-controller`, which Docker treats as `:latest`),
-or pin a SHA-256 digest. The same formats apply to Qwen runtime build inputs
-and all five image variables. Nemotron accepts only a runtime tag.
+or pin a SHA-256 digest. The same formats apply to all five image variables.
+Nemotron and Qwen builds accept only a runtime tag.
 The referenced package/tag must already exist and
 be public. The controller and model build workflows publish both commit-pinned
 tags and a mutable `latest` tag. The runtime build publishes its versioned tag
-and `latest`; run it before using Nemotron's default runtime tag.
+and `latest`; run it before using the model builds' default runtime tag.
 Model commit tags use the lock's quantization with lowercase letters and
 hyphens (for example, `Q4_K_M` becomes `q4-k-m-<commit-sha>`).
 Planner and doer jobs wait up to ten minutes for a model container's health
