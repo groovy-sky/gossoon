@@ -41,7 +41,7 @@ dispatch `Agent planner` with:
 - action: `start`;
 - task file: choose it from the generated dropdown;
 - no `job_guid`;
-- a fresh `idempotency_key`.
+- `idempotency_key` may be left empty.
 
 The `task_id` is read from the selected task file during `start`, so it can be
 left empty. After tasks change on `main`, `Sync task menu` discovers
@@ -60,6 +60,7 @@ baseline evidence. Resume `Agent planner` with:
 - action: `approve`;
 - the same task ID and job UUID;
 - `expected_state_sha` equal to the state ref head;
+- a new idempotency key.
 - a new idempotency key.
 
 The approved job UUID remains the deterministic identifier generated at start.

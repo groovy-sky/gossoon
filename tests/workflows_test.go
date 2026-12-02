@@ -73,9 +73,25 @@ func TestAgentWorkflowsPreservePrivilegeBoundaries(t *testing.T) {
 	if !strings.Contains(planner, "group: gossoon-${{ inputs.action == 'start' && inputs.task_file || inputs.job_guid }}") {
 		t.Error("agent planner does not use task-file concurrency for starts")
 	}
+	optionalPlannerKey := regexp.MustCompile(`(?s)idempotency_key:\s*\n\s*description:[^\n]*\n\s*required: false\s*\n\s*type: string`)
+	if !optionalPlannerKey.MatchString(planner) {
+		t.Error("agent planner idempotency key must be optional for manual starts")
+	}
+	for _, required := range []string{
+		`if [ "$ACTION" != start ]; then`,
+		`if [ "$ACTION" = approve ]; then`,
+	} {
+		if !strings.Contains(planner, required) {
+			t.Errorf("agent planner missing conditional idempotency validation %q", required)
+		}
+	}
 	doer := read(t, filepath.Join(root, ".github", "workflows", "agent-doer.yml"))
 	if !strings.Contains(doer, "group: gossoon-${{ inputs.job_guid }}") {
 		t.Error("agent doer does not require authoritative job GUID")
+	}
+	requiredDoerKey := regexp.MustCompile(`(?s)idempotency_key:\s*\n\s*required: true\s*\n\s*type: string`)
+	if !requiredDoerKey.MatchString(doer) {
+		t.Error("agent doer must keep the idempotency key required")
 	}
 	verifier := read(t, filepath.Join(root, ".github", "workflows", "verify-candidate.yml"))
 	for _, required := range []string{"permissions: {}", "--network=none", "--cap-drop=ALL", "token: \"\""} {

@@ -32,7 +32,8 @@ on:
         required: false
         type: string
       idempotency_key:
-        required: true
+        description: "Optional for start; required for approve/evaluate and automated handoffs"
+        required: false
         type: string
 
 permissions:
@@ -65,7 +66,12 @@ jobs:
           MODEL_IMAGE: ${{ vars.GOSSOON_NEMOTRON_IMAGE }}
           CONTROLLER_IMAGE: ${{ vars.GOSSOON_CONTROLLER_IMAGE }}
           TASK_FILE: ${{ inputs.task_file }}
+          ACTION: ${{ inputs.action }}
+          IDEMPOTENCY_KEY: ${{ inputs.idempotency_key }}
         run: |
+          if [ "$ACTION" != start ]; then
+            test -n "$IDEMPOTENCY_KEY"
+          fi
           echo "$MODEL_IMAGE" | grep -Eq '^ghcr\.io/.+@sha256:[0-9a-f]{64}$'
           echo "$CONTROLLER_IMAGE" | grep -Eq '^ghcr\.io/.+@sha256:[0-9a-f]{64}$'
           case "$TASK_FILE" in workspace/*) ;; *) exit 1 ;; esac
@@ -279,9 +285,13 @@ jobs:
           RUNTIME_IMAGE: ${{ vars.GOSSOON_RUNTIME_IMAGE }}
           DOER_MODEL_IMAGE: ${{ vars.GOSSOON_QWEN_IMAGE }}
           ACTION: ${{ inputs.action }}
+          IDEMPOTENCY_KEY: ${{ inputs.idempotency_key }}
           JOB_GUID: ${{ inputs.action == 'start' && needs.infer.outputs.job_guid || inputs.job_guid }}
           EXPECTED_STATE_SHA: ${{ inputs.expected_state_sha }}
         run: |
+          if [ "$ACTION" = approve ]; then
+            test -n "$IDEMPOTENCY_KEY"
+          fi
           echo "$CONTROLLER_IMAGE" | grep -Eq '^ghcr\.io/.+@sha256:[0-9a-f]{64}$'
           echo "$MODEL_IMAGE" | grep -Eq '^ghcr\.io/.+@sha256:[0-9a-f]{64}$'
           echo "$DOER_MODEL_IMAGE" | grep -Eq '^ghcr\.io/.+@sha256:[0-9a-f]{64}$'
