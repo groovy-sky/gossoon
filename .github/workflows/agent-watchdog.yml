@@ -44,4 +44,5 @@ jobs:
             --env GH_TOKEN \
             --env GITHUB_REPOSITORY \
             "$CONTROLLER_IMAGE" watchdog --apply \
-              --stale-after 20m --max-dispatches 3
+              --stale-after 20m --max-dispatches 3 \
+              --run-url "https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"

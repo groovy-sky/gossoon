@@ -3,5 +3,5 @@
   "require_initial_contract_approval": true,
   "require_contract_amendment_approval": true,
   "require_external_action_approval": true,
-  "authorized_approval_roles": ["maintainer", "admin"]
+  "authorized_approval_roles": ["maintain", "admin"]
 }

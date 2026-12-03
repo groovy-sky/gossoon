@@ -1,32 +1,52 @@
 name: Agent doer
-run-name: "Doer ${{ inputs.idempotency_key }}"
+run-name: "Doer #${{ github.event.issue.number }} (${{ github.event.label.name }})"
 
 on:
-  workflow_dispatch:
-    inputs:
-      task_id:
-        required: true
-        type: string
-      job_guid:
-        required: true
-        type: string
-      expected_state_sha:
-        required: true
-        type: string
-      idempotency_key:
-        required: true
-        type: string
+  issues:
+    types: [labeled]
 
 permissions:
   contents: read
+  issues: read
 
 concurrency:
-  group: gossoon-${{ inputs.job_guid }}
+  group: ${{ github.event.label.name == 'gossoon:do' && format('gossoon-issue-{0}', github.event.issue.number) || format('gossoon-event-{0}', github.run_id) }}
   cancel-in-progress: false
 
 jobs:
+  resolve:
+    if: github.event.issue.state == 'open' && github.event.label.name == 'gossoon:do'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: read
+    outputs:
+      proceed: ${{ steps.resolve.outputs.proceed }}
+      action: ${{ steps.resolve.outputs.action }}
+      task_id: ${{ steps.resolve.outputs.task_id }}
+      job_guid: ${{ steps.resolve.outputs.job_guid }}
+      state_sha: ${{ steps.resolve.outputs.state_sha }}
+      issue_number: ${{ steps.resolve.outputs.issue_number }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Resolve issue signal against state
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          go run ./cmd/gossoon resolve-issue \
+            --root . --workflow doer \
+            --event "$GITHUB_EVENT_PATH" \
+            --github-output "$GITHUB_OUTPUT"
+
   infer:
-    if: github.ref == 'refs/heads/main'
+    if: needs.resolve.outputs.proceed == 'true'
+    needs: resolve
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -39,24 +59,26 @@ jobs:
           path: control
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ inputs.expected_state_sha }}
+          ref: ${{ needs.resolve.outputs.state_sha }}
           persist-credentials: false
           path: state
       - name: Validate handoff and prepare bounded input
         id: handoff
         env:
-          TASK_ID: ${{ inputs.task_id }}
-          EXPECTED_STATE_SHA: ${{ inputs.expected_state_sha }}
+          TASK_ID: ${{ needs.resolve.outputs.task_id }}
+          JOB_GUID: ${{ needs.resolve.outputs.job_guid }}
+          EXPECTED_STATE_SHA: ${{ needs.resolve.outputs.state_sha }}
         run: |
           test "$(git -C state rev-parse HEAD)" = "$EXPECTED_STATE_SHA"
           test "$(jq -r .task_id state/state.json)" = "$TASK_ID"
+          test "$(jq -r .job_guid state/state.json)" = "$JOB_GUID"
           test "$(jq -r .phase state/state.json)" = DISPATCH_DOER
           mkdir -p artifacts
           cp state/requirements.json artifacts/task.json
           cp state/contract.json artifacts/contract.json
           candidate_sha=$(jq -r .candidate_revision state/state.json)
           git init candidate
-          git -C candidate fetch --depth=1 https://github.com/${GITHUB_REPOSITORY}.git "$candidate_sha"
+          git -C candidate fetch --depth=1 "https://github.com/${GITHUB_REPOSITORY}.git" "$candidate_sha"
           git -C candidate checkout --detach "$candidate_sha"
           step=$(jq -r .step state/state.json)
           candidate_bundle=artifacts/candidate-files.txt
@@ -113,21 +135,21 @@ jobs:
       step: ${{ steps.handoff.outputs.step }}
 
   verify:
-    if: github.ref == 'refs/heads/main'
-    needs: infer
+    if: needs.resolve.outputs.proceed == 'true'
+    needs: [resolve, infer]
     uses: ./.github/workflows/verify-candidate.yml
     with:
       candidate_sha: ${{ needs.infer.outputs.candidate_sha }}
-      state_sha: ${{ inputs.expected_state_sha }}
+      state_sha: ${{ needs.resolve.outputs.state_sha }}
       check_ids: go-test,go-vet,module-tidy-check
-      task_id: ${{ inputs.task_id }}
+      task_id: ${{ needs.resolve.outputs.task_id }}
       step: ${{ needs.infer.outputs.step }}
       evidence_name: step-evidence
       apply_proposal: true
 
-  persist-and-dispatch:
-    if: github.ref == 'refs/heads/main'
-    needs: [infer, verify]
+  persist-and-signal:
+    if: needs.resolve.outputs.proceed == 'true' && needs.verify.result == 'success'
+    needs: [resolve, infer, verify]
     runs-on: ubuntu-24.04
     environment: gossoon-persist
     timeout-minutes: 20
@@ -187,12 +209,13 @@ jobs:
           private-key: ${{ secrets.GOSSOON_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
-      - name: Commit and dispatch
+      - name: Persist state and signal issue
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           CONTROLLER_IMAGE: ${{ vars.GOSSOON_CONTROLLER_IMAGE }}
-          JOB_GUID: ${{ inputs.job_guid }}
-          EXPECTED_STATE_SHA: ${{ inputs.expected_state_sha }}
+          JOB_GUID: ${{ needs.resolve.outputs.job_guid }}
+          EXPECTED_STATE_SHA: ${{ needs.resolve.outputs.state_sha }}
+          RUN_URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           docker run --rm \
             --env GH_TOKEN --env GITHUB_REPOSITORY \
@@ -206,4 +229,5 @@ jobs:
               --job-guid "$JOB_GUID" \
               --expected-state-sha "$EXPECTED_STATE_SHA" \
               --proposal /artifacts/proposal.json \
-              --evidence /evidence/evidence.json
+              --evidence /evidence/evidence.json \
+              --run-url "$RUN_URL"

@@ -1,51 +1,52 @@
 name: Agent planner
-run-name: "Planner ${{ inputs.idempotency_key }}"
+run-name: "Planner #${{ github.event.issue.number }} (${{ github.event.label.name }})"
 
 on:
-  workflow_dispatch:
-    inputs:
-      action:
-        description: "start, approve, or evaluate"
-        required: true
-        type: choice
-        options: [start, approve, evaluate]
-      task_file:
-        description: "Task JSON below workspace/"
-        required: true
-        default: workspace/fixture/task.json
-        type: choice
-        options:
-          # gossoon-task-options-begin
-          - "workspace/fixture/task.json"
-          - "workspace/tetris/task.json"
-          # gossoon-task-options-end
-      task_id:
-        description: "Required for approve/evaluate; derived from task_file for start"
-        required: false
-        type: string
-      job_guid:
-        description: "Required for approve/evaluate; derived from task_file for start"
-        required: false
-        type: string
-      expected_state_sha:
-        description: "Required for approve"
-        required: false
-        type: string
-      idempotency_key:
-        description: "Optional for start; required for approve/evaluate and automated handoffs"
-        required: false
-        type: string
+  issues:
+    types: [labeled]
 
 permissions:
   contents: read
+  issues: read
 
 concurrency:
-  group: gossoon-${{ inputs.action == 'start' && inputs.task_file || inputs.job_guid }}
+  group: ${{ (github.event.label.name == 'gossoon:plan' || github.event.label.name == 'gossoon:approved' || github.event.label.name == 'gossoon:review') && format('gossoon-issue-{0}', github.event.issue.number) || format('gossoon-event-{0}', github.run_id) }}
   cancel-in-progress: false
 
 jobs:
+  resolve:
+    if: github.event.issue.state == 'open' && (github.event.label.name == 'gossoon:plan' || github.event.label.name == 'gossoon:approved' || github.event.label.name == 'gossoon:review')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: read
+    outputs:
+      proceed: ${{ steps.resolve.outputs.proceed }}
+      action: ${{ steps.resolve.outputs.action }}
+      task_id: ${{ steps.resolve.outputs.task_id }}
+      job_guid: ${{ steps.resolve.outputs.job_guid }}
+      state_sha: ${{ steps.resolve.outputs.state_sha }}
+      issue_number: ${{ steps.resolve.outputs.issue_number }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Resolve issue signal against state
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          go run ./cmd/gossoon resolve-issue \
+            --root . --workflow planner \
+            --event "$GITHUB_EVENT_PATH" \
+            --github-output "$GITHUB_OUTPUT"
+
   infer:
-    if: github.ref == 'refs/heads/main' && (inputs.action == 'start' || inputs.action == 'evaluate')
+    if: needs.resolve.outputs.proceed == 'true' && needs.resolve.outputs.action != 'approve'
+    needs: resolve
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -56,78 +57,56 @@ jobs:
           ref: main
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        if: inputs.action == 'evaluate'
+        if: needs.resolve.outputs.action == 'evaluate'
         with:
-          ref: ${{ inputs.expected_state_sha }}
+          ref: ${{ needs.resolve.outputs.state_sha }}
           persist-credentials: false
           path: state
-      - name: Validate GHCR image references and task boundary
-        env:
-          MODEL_IMAGE: ${{ vars.GOSSOON_NEMOTRON_IMAGE }}
-          CONTROLLER_IMAGE: ${{ vars.GOSSOON_CONTROLLER_IMAGE }}
-          TASK_FILE: ${{ inputs.task_file }}
-          ACTION: ${{ inputs.action }}
-          IDEMPOTENCY_KEY: ${{ inputs.idempotency_key }}
-        run: |
-          if [ "$ACTION" != start ]; then
-            test -n "$IDEMPOTENCY_KEY"
-          fi
-          [[ "$MODEL_IMAGE" =~ ^ghcr\.io/[a-z0-9._-]+(/[a-z0-9._-]+)+(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(@sha256:[0-9a-f]{64})?$ ]]
-          [[ "$CONTROLLER_IMAGE" =~ ^ghcr\.io/[a-z0-9._-]+(/[a-z0-9._-]+)+(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(@sha256:[0-9a-f]{64})?$ ]]
-          case "$TASK_FILE" in workspace/*) ;; *) exit 1 ;; esac
-          workspace=$(realpath workspace)
-          task=$(realpath "$TASK_FILE")
-          case "$task" in "$workspace"/*) ;; *) exit 1 ;; esac
-          test -f "$task"
-      - name: Derive job identity
+      - name: Snapshot or load task
         id: identity
         env:
-          ACTION: ${{ inputs.action }}
-          TASK_FILE: ${{ inputs.task_file }}
-          REQUESTED_TASK_ID: ${{ inputs.task_id }}
-          REQUESTED_JOB_GUID: ${{ inputs.job_guid }}
-          CONTROLLER_IMAGE: ${{ vars.GOSSOON_CONTROLLER_IMAGE }}
+          ACTION: ${{ needs.resolve.outputs.action }}
+          JOB_GUID: ${{ needs.resolve.outputs.job_guid }}
+          TASK_ID: ${{ needs.resolve.outputs.task_id }}
+          STATE_SHA: ${{ needs.resolve.outputs.state_sha }}
         run: |
           mkdir -p artifacts
           if [ "$ACTION" = start ]; then
-            docker pull "$CONTROLLER_IMAGE"
-            job_guid=$(
-              docker run --rm \
-                --volume "$GITHUB_WORKSPACE:/control:ro" \
-                "$CONTROLLER_IMAGE" task-guid \
-                  --task "/control/$TASK_FILE"
-            )
-            cp "$TASK_FILE" artifacts/task-source.json
-            task_id=$(jq -er .task_id "$TASK_FILE")
+            go run ./cmd/gossoon task-from-issue \
+              --root . --event "$GITHUB_EVENT_PATH" \
+              --source-revision "$GITHUB_SHA" \
+              --out artifacts/task-source.json
+            cp artifacts/task-source.json artifacts/task.json
           else
-            test -n "$REQUESTED_JOB_GUID"
-            test -n "$REQUESTED_TASK_ID"
-            job_guid="$REQUESTED_JOB_GUID"
-            task_id="$REQUESTED_TASK_ID"
+            test -n "$STATE_SHA"
+            test "$(git -C state rev-parse HEAD)" = "$STATE_SHA"
+            test "$(jq -r .task_id state/state.json)" = "$TASK_ID"
+            test "$(jq -r .job_guid state/state.json)" = "$JOB_GUID"
+            test "$(jq -r .phase state/state.json)" = DISPATCH_PLANNER
+            cp state/requirements.json artifacts/task.json
+            cp state/task-source.json artifacts/task-source.json
+            cp state/contract.json artifacts/contract.json
           fi
-          echo "$job_guid" | grep -Eq '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-          echo "job_guid=$job_guid" >> "$GITHUB_OUTPUT"
-          echo "task_id=$task_id" >> "$GITHUB_OUTPUT"
-      - name: Plan and review contract
-        if: inputs.action == 'start'
+          echo "job_guid=$JOB_GUID" >> "$GITHUB_OUTPUT"
+          echo "task_id=$TASK_ID" >> "$GITHUB_OUTPUT"
+      - name: Validate GHCR image references
         env:
           MODEL_IMAGE: ${{ vars.GOSSOON_NEMOTRON_IMAGE }}
           CONTROLLER_IMAGE: ${{ vars.GOSSOON_CONTROLLER_IMAGE }}
-          TASK_FILE: ${{ inputs.task_file }}
         run: |
-          mkdir -p artifacts
+          [[ "$MODEL_IMAGE" =~ ^ghcr\.io/[a-z0-9._-]+(/[a-z0-9._-]+)+(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(@sha256:[0-9a-f]{64})?$ ]]
+          [[ "$CONTROLLER_IMAGE" =~ ^ghcr\.io/[a-z0-9._-]+(/[a-z0-9._-]+)+(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(@sha256:[0-9a-f]{64})?$ ]]
+      - name: Plan and review contract
+        if: needs.resolve.outputs.action == 'start'
+        env:
+          MODEL_IMAGE: ${{ vars.GOSSOON_NEMOTRON_IMAGE }}
+          CONTROLLER_IMAGE: ${{ vars.GOSSOON_CONTROLLER_IMAGE }}
+        run: |
           docker pull "$MODEL_IMAGE"
           docker pull "$CONTROLLER_IMAGE"
           model_container=$(docker run -d --rm --network=host "$MODEL_IMAGE")
           trap 'docker stop "$model_container" >/dev/null 2>&1 || true' EXIT
           bash scripts/wait-for-model.sh "$model_container"
-          source_revision=$(jq -r .source_revision "$TASK_FILE")
-          if [ "$source_revision" = REPLACE_AT_DISPATCH_WITH_MAIN_SHA ]; then
-            jq --arg source "$GITHUB_SHA" '.source_revision = $source' "$TASK_FILE" > artifacts/task.json
-          else
-            cp "$TASK_FILE" artifacts/task.json
-            test "$source_revision" = "$GITHUB_SHA"
-          fi
           max_revisions=$(jq -er .max_contract_revisions policy/limits.json)
           max_rounds=$((max_revisions + 1))
           planner_input=/artifacts/task.json
@@ -173,7 +152,6 @@ jobs:
               break
             fi
             echo "::warning::Contract review round $round/$max_rounds returned verdict=$verdict"
-            cat artifacts/review.json >&2
             if [ "$verdict" != needs_changes ] || [ "$round" -ge "$max_rounds" ]; then
               break
             fi
@@ -185,40 +163,27 @@ jobs:
               > artifacts/revise-input.json
             planner_input=/artifacts/revise-input.json
           done
-          if [ "$approved" != true ]; then
-            echo "::error::Contract was not approved after $max_rounds round(s)" >&2
-            exit 1
-          fi
+          test "$approved" = true
           printf '{"status":"baseline","summary":"planner baseline","edits":[],"check_ids":[]}\n' > artifacts/proposal.json
       - name: Review implemented candidate
-        if: inputs.action == 'evaluate'
+        if: needs.resolve.outputs.action == 'evaluate'
         id: evaluation
         env:
           MODEL_IMAGE: ${{ vars.GOSSOON_NEMOTRON_IMAGE }}
           CONTROLLER_IMAGE: ${{ vars.GOSSOON_CONTROLLER_IMAGE }}
-          TASK_ID: ${{ inputs.task_id }}
-          EXPECTED_STATE_SHA: ${{ inputs.expected_state_sha }}
         run: |
-          mkdir -p artifacts
-          test "$(git -C state rev-parse HEAD)" = "$EXPECTED_STATE_SHA"
-          test "$(jq -r .task_id state/state.json)" = "$TASK_ID"
-          test "$(jq -r .phase state/state.json)" = DISPATCH_PLANNER
-          cp state/requirements.json artifacts/task.json
-          cp state/contract.json artifacts/contract.json
           candidate_sha=$(jq -r .candidate_revision state/state.json)
           step=$(jq -r .step state/state.json)
           source_sha=$(jq -r .source_revision state/state.json)
           echo "$candidate_sha" > artifacts/candidate-sha.txt
           echo "$step" > artifacts/step.txt
           git init candidate
-          git -C candidate fetch --depth=1 https://github.com/${GITHUB_REPOSITORY}.git "$candidate_sha"
+          git -C candidate fetch --depth=1 "https://github.com/${GITHUB_REPOSITORY}.git" "$candidate_sha"
           git -C candidate checkout --detach "$candidate_sha"
-          git -C candidate fetch --depth=1 https://github.com/${GITHUB_REPOSITORY}.git "$source_sha"
+          git -C candidate fetch --depth=1 "https://github.com/${GITHUB_REPOSITORY}.git" "$source_sha"
           base_sha=$(git -C candidate rev-parse FETCH_HEAD)
           git -C candidate diff --no-ext-diff "$base_sha" "$candidate_sha" -- > artifacts/candidate.diff
           test "$(wc -c < artifacts/candidate.diff)" -le 524288
-          mkdir -p artifacts/prior-evidence
-          cp state/evidence/step-*.json artifacts/prior-evidence/ 2>/dev/null || true
           jq -n \
             --slurpfile state state/state.json \
             --slurpfile task artifacts/task.json \
@@ -259,21 +224,21 @@ jobs:
       step: ${{ steps.evaluation.outputs.step }}
 
   verify:
-    if: github.ref == 'refs/heads/main' && (inputs.action == 'start' || inputs.action == 'evaluate')
-    needs: infer
+    if: needs.resolve.outputs.proceed == 'true' && needs.resolve.outputs.action != 'approve'
+    needs: [resolve, infer]
     uses: ./.github/workflows/verify-candidate.yml
     with:
-      candidate_sha: ${{ inputs.action == 'start' && github.sha || needs.infer.outputs.candidate_sha }}
-      state_sha: ${{ inputs.action == 'start' && github.sha || inputs.expected_state_sha }}
+      candidate_sha: ${{ needs.resolve.outputs.action == 'start' && github.sha || needs.infer.outputs.candidate_sha }}
+      state_sha: ${{ needs.resolve.outputs.action == 'start' && github.sha || needs.resolve.outputs.state_sha }}
       check_ids: go-test,go-vet,module-tidy-check
-      task_id: ${{ inputs.action == 'start' && needs.infer.outputs.task_id || inputs.task_id }}
-      step: ${{ inputs.action == 'start' && '0' || needs.infer.outputs.step }}
+      task_id: ${{ needs.resolve.outputs.task_id }}
+      step: ${{ needs.resolve.outputs.action == 'start' && '0' || needs.infer.outputs.step }}
       evidence_name: baseline-evidence
       apply_proposal: false
 
-  persist-and-dispatch:
-    if: github.ref == 'refs/heads/main' && always() && (inputs.action == 'approve' || needs.verify.result == 'success')
-    needs: [infer, verify]
+  persist-and-signal:
+    if: always() && needs.resolve.outputs.proceed == 'true' && (needs.resolve.outputs.action == 'approve' || needs.verify.result == 'success')
+    needs: [resolve, infer, verify]
     runs-on: ubuntu-24.04
     environment: gossoon-persist
     timeout-minutes: 20
@@ -286,21 +251,21 @@ jobs:
           ref: main
           persist-credentials: false
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
-        if: inputs.action != 'approve'
+        if: needs.resolve.outputs.action != 'approve'
         with:
           name: proposal
           path: artifacts
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
-        if: inputs.action != 'approve'
+        if: needs.resolve.outputs.action != 'approve'
         with:
           name: baseline-evidence
           path: evidence
       - name: Prepare candidate for evaluation
-        if: inputs.action == 'evaluate'
+        if: needs.resolve.outputs.action == 'evaluate'
         run: |
           candidate_sha=$(cat artifacts/candidate-sha.txt)
           git init candidate
-          git -C candidate fetch --depth=1 https://github.com/${GITHUB_REPOSITORY}.git "$candidate_sha"
+          git -C candidate fetch --depth=1 "https://github.com/${GITHUB_REPOSITORY}.git" "$candidate_sha"
           git -C candidate checkout --detach "$candidate_sha"
       - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
         id: app-token
@@ -309,33 +274,27 @@ jobs:
           private-key: ${{ secrets.GOSSOON_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
-      - name: Persist trusted state and dispatch
+      - name: Persist state and signal issue
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           CONTROLLER_IMAGE: ${{ vars.GOSSOON_CONTROLLER_IMAGE }}
           MODEL_IMAGE: ${{ vars.GOSSOON_NEMOTRON_IMAGE }}
           RUNTIME_IMAGE: ${{ vars.GOSSOON_RUNTIME_IMAGE }}
           DOER_MODEL_IMAGE: ${{ vars.GOSSOON_QWEN_IMAGE }}
-          ACTION: ${{ inputs.action }}
-          IDEMPOTENCY_KEY: ${{ inputs.idempotency_key }}
-          JOB_GUID: ${{ inputs.action == 'start' && needs.infer.outputs.job_guid || inputs.job_guid }}
-          EXPECTED_STATE_SHA: ${{ inputs.expected_state_sha }}
+          ACTION: ${{ needs.resolve.outputs.action }}
+          JOB_GUID: ${{ needs.resolve.outputs.job_guid }}
+          EXPECTED_STATE_SHA: ${{ needs.resolve.outputs.state_sha }}
+          ISSUE_NUMBER: ${{ needs.resolve.outputs.issue_number }}
+          RUN_URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          if [ "$ACTION" = approve ]; then
-            test -n "$IDEMPOTENCY_KEY"
-          fi
           [[ "$CONTROLLER_IMAGE" =~ ^ghcr\.io/[a-z0-9._-]+(/[a-z0-9._-]+)+(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(@sha256:[0-9a-f]{64})?$ ]]
           [[ "$MODEL_IMAGE" =~ ^ghcr\.io/[a-z0-9._-]+(/[a-z0-9._-]+)+(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(@sha256:[0-9a-f]{64})?$ ]]
           [[ "$DOER_MODEL_IMAGE" =~ ^ghcr\.io/[a-z0-9._-]+(/[a-z0-9._-]+)+(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(@sha256:[0-9a-f]{64})?$ ]]
           [[ "$RUNTIME_IMAGE" =~ ^ghcr\.io/[a-z0-9._-]+(/[a-z0-9._-]+)+(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(@sha256:[0-9a-f]{64})?$ ]]
-          if [ "$ACTION" != start ]; then
-            test -n "$JOB_GUID"
-          fi
           docker pull "$CONTROLLER_IMAGE"
           if [ "$ACTION" = start ]; then
             docker run --rm \
-              --env GH_TOKEN --env GITHUB_REPOSITORY \
-              --env GITHUB_ACTOR \
+              --env GH_TOKEN --env GITHUB_REPOSITORY --env GITHUB_ACTOR \
               --volume "$GITHUB_WORKSPACE:/control:ro" \
               --volume "$GITHUB_WORKSPACE/artifacts:/artifacts:ro" \
               --volume "$GITHUB_WORKSPACE/evidence:/evidence:ro" \
@@ -346,22 +305,24 @@ jobs:
                 --contract /artifacts/contract.json \
                 --review /artifacts/review.json \
                 --evidence /evidence/evidence.json \
-                --source-sha "${{ github.sha }}" \
+                --source-sha "$GITHUB_SHA" \
                 --job-guid "$JOB_GUID" \
+                --issue-number "$ISSUE_NUMBER" \
                 --runtime-digest "$RUNTIME_IMAGE" \
                 --model-digest "$MODEL_IMAGE" \
                 --doer-model-digest "$DOER_MODEL_IMAGE" \
-                --controller-digest "$CONTROLLER_IMAGE"
+                --controller-digest "$CONTROLLER_IMAGE" \
+                --run-url "$RUN_URL"
           elif [ "$ACTION" = approve ]; then
             test -n "$EXPECTED_STATE_SHA"
             docker run --rm \
-              --env GH_TOKEN --env GITHUB_REPOSITORY \
-              --env GITHUB_ACTOR \
+              --env GH_TOKEN --env GITHUB_REPOSITORY --env GITHUB_ACTOR \
               --volume "$GITHUB_WORKSPACE:/control:ro" \
               "$CONTROLLER_IMAGE" persist-approval \
                 --root /control \
                 --job-guid "$JOB_GUID" \
-                --expected-state-sha "$EXPECTED_STATE_SHA"
+                --expected-state-sha "$EXPECTED_STATE_SHA" \
+                --run-url "$RUN_URL"
           else
             test -n "$EXPECTED_STATE_SHA"
             docker run --rm \
@@ -376,5 +337,6 @@ jobs:
                 --job-guid "$JOB_GUID" \
                 --expected-state-sha "$EXPECTED_STATE_SHA" \
                 --review /artifacts/review.json \
-                --evidence /evidence/evidence.json
+                --evidence /evidence/evidence.json \
+                --run-url "$RUN_URL"
           fi

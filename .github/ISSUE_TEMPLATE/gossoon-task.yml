@@ -1,0 +1,20 @@
+name: Gossoon task
+description: Submit one implementation job to the gossoon controller
+title: "[gossoon] "
+labels:
+  - gossoon
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Enter one requirement per line. A maintainer must start planning after reviewing the issue.
+  - type: textarea
+    id: requirements
+    attributes:
+      label: Requirements
+      description: One immutable requirement per line. Open a new issue to change requirements later.
+      placeholder: |
+        Add a command that reports the application version.
+        Preserve the existing output when no flag is provided.
+    validations:
+      required: true

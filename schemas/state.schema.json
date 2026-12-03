@@ -3,11 +3,12 @@
   "$id": "https://github.com/groovy-sky/gossoon/schemas/state.schema.json",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema_version", "task_id", "job_guid", "state_branch", "candidate_branch", "phase", "step", "cycle_count", "attempt_count", "history"],
+  "required": ["schema_version", "task_id", "job_guid", "issue_number", "state_branch", "candidate_branch", "phase", "step", "cycle_count", "attempt_count", "history"],
   "properties": {
-    "schema_version": {"const": 1},
+    "schema_version": {"const": 2},
     "task_id": {"type": "string"},
     "job_guid": {"type": "string", "pattern": "^[0-9a-fA-F-]{36}$"},
+    "issue_number": {"type": "integer", "minimum": 0},
     "state_branch": {"type": "string", "pattern": "^gossoon/state/"},
     "candidate_branch": {"type": "string", "pattern": "^agent/"},
     "phase": {"type": "string"},
@@ -34,7 +35,7 @@
       "additionalProperties": false,
       "required": ["target", "timestamp", "idempotency_key", "expected_state_sha"],
       "properties": {
-        "target": {"enum": ["agent-planner.yml", "agent-doer.yml"]},
+        "target": {"enum": ["gossoon:do", "gossoon:review"]},
         "timestamp": {"type": "string", "format": "date-time"},
         "idempotency_key": {"type": "string"},
         "expected_state_sha": {"type": "string"},

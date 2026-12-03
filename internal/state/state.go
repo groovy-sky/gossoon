@@ -33,6 +33,7 @@ type State struct {
 	SchemaVersion     int               `json:"schema_version"`
 	TaskID            string            `json:"task_id"`
 	JobGUID           string            `json:"job_guid"`
+	IssueNumber       int               `json:"issue_number"`
 	StateBranch       string            `json:"state_branch"`
 	CandidateBranch   string            `json:"candidate_branch"`
 	Phase             Phase             `json:"phase"`
@@ -84,6 +85,26 @@ var guidPattern = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[
 
 func TaskGUID(taskData []byte) string {
 	sum := sha256.Sum256(taskData)
+	return guidFromSum(sum)
+}
+
+func IssueTaskID(issueNumber int) (string, error) {
+	if issueNumber < 1 {
+		return "", fmt.Errorf("issue_number must be positive")
+	}
+	return fmt.Sprintf("issue-%d", issueNumber), nil
+}
+
+func IssueGUID(repository string, issueNumber int) (string, error) {
+	repository = strings.TrimSpace(repository)
+	parts := strings.Split(repository, "/")
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" || issueNumber < 1 {
+		return "", fmt.Errorf("invalid issue identity %q#%d", repository, issueNumber)
+	}
+	return TaskGUID([]byte(fmt.Sprintf("%s/%s#%d", parts[0], parts[1], issueNumber))), nil
+}
+
+func guidFromSum(sum [sha256.Size]byte) string {
 	value := sum[:16]
 	value[6] = (value[6] & 0x0f) | 0x50
 	value[8] = (value[8] & 0x3f) | 0x80
@@ -99,7 +120,7 @@ func New(taskID, jobGUID, sourceRevision string) (*State, error) {
 		return nil, fmt.Errorf("invalid task_id %q", taskID)
 	}
 	return &State{
-		SchemaVersion:   1,
+		SchemaVersion:   2,
 		TaskID:          taskID,
 		JobGUID:         jobGUID,
 		StateBranch:     "gossoon/state/" + jobGUID,
@@ -111,7 +132,7 @@ func New(taskID, jobGUID, sourceRevision string) (*State, error) {
 }
 
 func (s *State) Validate() error {
-	if s.SchemaVersion != 1 {
+	if s.SchemaVersion != 2 {
 		return fmt.Errorf("unsupported state schema %d", s.SchemaVersion)
 	}
 	if !guidPattern.MatchString(s.JobGUID) {
@@ -123,6 +144,13 @@ func (s *State) Validate() error {
 	if s.CandidateBranch != "agent/"+s.TaskID+"/"+s.JobGUID {
 		return fmt.Errorf("candidate_branch does not match task and job_guid")
 	}
+	issueTask := regexp.MustCompile(`^issue-([1-9][0-9]*)$`).FindStringSubmatch(s.TaskID)
+	if s.IssueNumber < 0 || (issueTask != nil && fmt.Sprint(s.IssueNumber) != issueTask[1]) {
+		return fmt.Errorf("issue_number does not match issue task_id")
+	}
+	if s.IssueNumber > 0 && issueTask == nil {
+		return fmt.Errorf("issue_number is set on a non-issue task")
+	}
 	switch s.Phase {
 	case Specifying, ContractReview, BaselineValidation, AwaitingApproval,
 		ContractReady, DispatchDoer, Implementing, Verifying, NeedsChanges,
@@ -130,6 +158,18 @@ func (s *State) Validate() error {
 		FinalVerification, Complete, Blocked:
 	default:
 		return fmt.Errorf("unknown phase %q", s.Phase)
+	}
+	if s.PendingDispatch != nil {
+		switch s.PendingDispatch.Target {
+		case "gossoon:do", "gossoon:review":
+		default:
+			return fmt.Errorf("invalid pending dispatch target %q", s.PendingDispatch.Target)
+		}
+		if (s.PendingDispatch.Target == "gossoon:do" && s.Phase != DispatchDoer) ||
+			(s.PendingDispatch.Target == "gossoon:review" && s.Phase != DispatchPlanner) {
+			return fmt.Errorf("pending dispatch target %q does not match phase %s",
+				s.PendingDispatch.Target, s.Phase)
+		}
 	}
 	return nil
 }

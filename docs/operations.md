@@ -10,9 +10,9 @@
    - secret `GOSSOON_APP_PRIVATE_KEY`.
 4. Add repository rulesets for `gossoon/state/**` and `agent/**` so only the App
    can push. Ensure the App cannot bypass `main`.
-5. Create the `gossoon-workflow-sync` Environment and separate maintenance
-   App described in [security.md](security.md). Restrict that App to reviewed
-   updates on `automation/task-menu/**`; it must not bypass `main`.
+5. Create the `gossoon` marker and all phase labels:
+   `gossoon:plan`, `gossoon:awaiting-approval`, `gossoon:approved`,
+   `gossoon:do`, `gossoon:review`, `gossoon:done`, and `gossoon:blocked`.
 6. Run `Build llama runtime` on protected `main`. Record the immutable image
    digest and make the GHCR package public.
 7. Run `Build Nemotron image` and `Build Qwen image` with an optional
@@ -62,39 +62,22 @@ Replace them in a reviewed lock update; never invent a digest.
 
 ## Start a job
 
-For an initial `start`, the controller derives the job UUID from the exact
-SHA-256 hash of the task file. Leave `job_guid` empty. For the built-in fixture,
-dispatch `Agent planner` with:
-
-- action: `start`;
-- task file: choose it from the generated dropdown;
-- no `job_guid`;
-- `idempotency_key` may be left empty.
-
-The `task_id` is read from the selected task file during `start`, so it can be
-left empty. After tasks change on `main`, `Sync task menu` discovers
-`workspace/**/task.json` and opens a PR updating only the generated options in
-`agent-planner.yml`. Review and merge that PR; the workflow never pushes
-directly to `main`.
+Create an issue with the Gossoon task form. Enter one requirement per line and
+add `gossoon:plan` after reviewing it. The Planner reads the issue event once,
+creates an immutable task snapshot, and derives `task_id = issue-<number>` and
+the job UUID from `<owner>/<repo>#<number>`. Editing the issue later does not
+change the snapshot.
 
 The planner freezes the contract/test sources after review and baseline
 verification, then records `AWAITING_APPROVAL` without dispatching the doer.
 
 ## Approve
 
-Read the state ref head and review `contract.json`, `acceptance/`, reviews, and
-baseline evidence. Resume `Agent planner` with:
-
-- action: `approve`;
-- the same task ID and job UUID;
-- `expected_state_sha` equal to the state ref head;
-- a new idempotency key.
-- a new idempotency key.
-
-The approved job UUID remains the deterministic identifier generated at start.
-Copy it from `state.json`; do not regenerate it. The persistence job advances
-the state and dispatches `Agent doer` on `ref:
-main`. Do not manually push either per-job ref.
+Read the issue status comment and state ref, then review `contract.json`,
+`acceptance/`, reviews, and baseline evidence. A user with `maintain` or
+`admin` repository permission adds `gossoon:approved`. Planner, Doer, and
+Planner reviews now continue by swapping labels. No workflow accepts task or
+job identity as an input. Do not manually push either per-job ref.
 
 ## Recovery
 
@@ -102,12 +85,15 @@ main`. Do not manually push either per-job ref.
 
 1. lists `gossoon/state/*`;
 2. loads `state.json` at each ref head;
-3. matches pending `idempotency_key` values to recent workflow run names;
+3. matches the exact issue/label run name to recent workflow runs;
 4. leaves active handoffs alone;
-5. CAS-updates and re-dispatches stale handoffs until the retry ceiling;
-6. records `BLOCKED` when the ceiling is exhausted or state is ambiguous.
+5. CAS-updates and removes/re-adds stale handoff labels until the retry
+   ceiling;
+6. records `BLOCKED` when the ceiling is exhausted, the issue is closed, or
+   state is ambiguous.
 
-Manual recovery uses the same workflow. Never delete or recreate a state ref
+Manual recovery can remove and re-add the current phase label. Never delete or
+recreate a state ref
 blindly; inspect the immutable event history and evidence first.
 
 ## Model or runtime updates

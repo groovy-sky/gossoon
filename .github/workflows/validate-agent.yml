@@ -26,8 +26,6 @@ jobs:
           cache: true
       - name: Validate control files
         run: go run ./cmd/gossoon validate --root .
-      - name: Discover and validate tasks
-        run: go run ./cmd/gossoon sync-task-menu --root .
       - name: Verify module tidiness
         run: |
           go mod tidy

@@ -91,7 +91,9 @@ func (a Assets) Validate() error {
 	}
 	if a.Limits.MaxCycles <= 0 || a.Limits.MaxAttemptsPerStep <= 0 ||
 		a.Limits.MaxContractRevisions < 0 || a.Limits.MaxInferenceInputBytes <= 0 ||
-		a.Limits.MaxInferenceOutputBytes <= 0 || a.Limits.CheckTimeoutSeconds <= 0 {
+		a.Limits.MaxInferenceOutputBytes <= 0 || a.Limits.CheckTimeoutSeconds <= 0 ||
+		a.Limits.MaxTaskRequirements <= 0 || a.Limits.MaxRequirementBytes <= 0 ||
+		a.Limits.MaxTaskBytes <= 0 {
 		return fmt.Errorf("execution limits must be positive")
 	}
 	for _, required := range []string{"read_files", "propose_edit", "request_checks"} {
@@ -228,7 +230,7 @@ func RequireControllerPaths(root string) error {
 		"prompts/doer.txt", "prompts/implementation-reviewer.txt",
 		"docs/architecture.md", "docs/operations.md", "docs/security.md",
 		"scripts/model-acceptance.sh",
-		".github/workflows/sync-task-menu.yml",
+		".github/ISSUE_TEMPLATE/gossoon-task.yml",
 	}
 	for _, path := range paths {
 		info, err := os.Stat(filepath.Join(root, path))

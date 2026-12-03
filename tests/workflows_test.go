@@ -391,39 +391,53 @@ func TestAgentWorkflowsPreservePrivilegeBoundaries(t *testing.T) {
 	for _, name := range []string{"agent-planner.yml", "agent-doer.yml"} {
 		data := read(t, filepath.Join(root, ".github", "workflows", name))
 		for _, required := range []string{
+			"issues:\n    types: [labeled]",
+			"resolve:",
+			"resolve-issue",
 			"concurrency:",
 			"environment: gossoon-persist",
 			"ref: main",
 			"persist-credentials: false",
+			"persist-and-signal:",
 		} {
 			if !strings.Contains(data, required) {
 				t.Errorf("%s missing %q", name, required)
 			}
 		}
-	}
-	planner := read(t, filepath.Join(root, ".github", "workflows", "agent-planner.yml"))
-	if !strings.Contains(planner, "group: gossoon-${{ inputs.action == 'start' && inputs.task_file || inputs.job_guid }}") {
-		t.Error("agent planner does not use task-file concurrency for starts")
-	}
-	optionalPlannerKey := regexp.MustCompile(`(?s)idempotency_key:\s*\n\s*description:[^\n]*\n\s*required: false\s*\n\s*type: string`)
-	if !optionalPlannerKey.MatchString(planner) {
-		t.Error("agent planner idempotency key must be optional for manual starts")
-	}
-	for _, required := range []string{
-		`if [ "$ACTION" != start ]; then`,
-		`if [ "$ACTION" = approve ]; then`,
-	} {
-		if !strings.Contains(planner, required) {
-			t.Errorf("agent planner missing conditional idempotency validation %q", required)
+		if strings.Contains(data, "workflow_dispatch:") {
+			t.Errorf("%s still accepts workflow dispatch", name)
+		}
+		if strings.Count(data, "actions/create-github-app-token@") != 1 {
+			t.Errorf("%s must mint the App token only in persistence", name)
+		}
+		resolveEnd := strings.Index(data, "\n  infer:")
+		resolve := data[:resolveEnd]
+		if strings.Contains(resolve, "GOSSOON_APP_PRIVATE_KEY") || strings.Contains(resolve, "actions/create-github-app-token@") {
+			t.Errorf("%s resolve job receives persistence credentials", name)
 		}
 	}
-	doer := read(t, filepath.Join(root, ".github", "workflows", "agent-doer.yml"))
-	if !strings.Contains(doer, "group: gossoon-${{ inputs.job_guid }}") {
-		t.Error("agent doer does not require authoritative job GUID")
+	planner := read(t, filepath.Join(root, ".github", "workflows", "agent-planner.yml"))
+	for _, label := range []string{"gossoon:plan", "gossoon:approved", "gossoon:review"} {
+		if !strings.Contains(planner, label) {
+			t.Errorf("agent planner missing %s trigger", label)
+		}
 	}
-	requiredDoerKey := regexp.MustCompile(`(?s)idempotency_key:\s*\n\s*required: true\s*\n\s*type: string`)
-	if !requiredDoerKey.MatchString(doer) {
-		t.Error("agent doer must keep the idempotency key required")
+	if !strings.Contains(planner, "format('gossoon-issue-{0}', github.event.issue.number)") {
+		t.Error("planner concurrency is not issue-scoped for its labels")
+	}
+	doer := read(t, filepath.Join(root, ".github", "workflows", "agent-doer.yml"))
+	if !strings.Contains(doer, "github.event.label.name == 'gossoon:do'") {
+		t.Error("doer is not gated by gossoon:do")
+	}
+	for _, data := range []string{planner, doer} {
+		for _, forbidden := range []string{
+			"inputs.task_id", "inputs.job_guid", "github.event.issue.body",
+			"github.event.issue.title", "workflow_dispatch:",
+		} {
+			if strings.Contains(data, forbidden) {
+				t.Errorf("agent workflow contains forbidden handoff input %q", forbidden)
+			}
+		}
 	}
 	verifier := read(t, filepath.Join(root, ".github", "workflows", "verify-candidate.yml"))
 	for _, required := range []string{
@@ -444,32 +458,24 @@ func TestAgentWorkflowsPreservePrivilegeBoundaries(t *testing.T) {
 	}
 }
 
-func TestTaskMenuIsGeneratedThroughReviewedWorkflow(t *testing.T) {
+func TestIssueTemplateUsesOnlyMarkerLabel(t *testing.T) {
 	root := repositoryRoot(t)
-	planner := read(t, filepath.Join(root, ".github", "workflows", "agent-planner.yml"))
-	for _, required := range []string{
-		"type: choice",
-		"# gossoon-task-options-begin",
-		"# gossoon-task-options-end",
-	} {
-		if !strings.Contains(planner, required) {
-			t.Errorf("agent-planner.yml missing %q", required)
+	form := read(t, filepath.Join(root, ".github", "ISSUE_TEMPLATE", "gossoon-task.yml"))
+	for _, required := range []string{"id: requirements", "label: Requirements", "required: true", "- gossoon"} {
+		if !strings.Contains(form, required) {
+			t.Errorf("issue form missing %q", required)
 		}
 	}
-	sync := read(t, filepath.Join(root, ".github", "workflows", "sync-task-menu.yml"))
-	for _, required := range []string{
-		"environment: gossoon-workflow-sync",
-		"gh pr create",
-		"--base main",
-		"actions/create-github-app-token@",
-		"sync-task-menu --root .",
+	for _, trigger := range []string{
+		"gossoon:plan", "gossoon:approved", "gossoon:do",
+		"gossoon:review", "gossoon:done", "gossoon:blocked",
 	} {
-		if !strings.Contains(sync, required) {
-			t.Errorf("sync-task-menu.yml missing %q", required)
+		if strings.Contains(form, trigger) {
+			t.Errorf("issue form must not apply trigger label %q", trigger)
 		}
 	}
-	if strings.Contains(sync, "git push origin main") {
-		t.Fatal("task menu workflow must not push directly to main")
+	if _, err := os.Stat(filepath.Join(root, ".github", "workflows", "sync-task-menu.yml")); !os.IsNotExist(err) {
+		t.Fatalf("sync task menu workflow still exists: %v", err)
 	}
 }
 

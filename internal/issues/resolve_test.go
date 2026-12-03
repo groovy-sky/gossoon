@@ -1,0 +1,169 @@
+package issues
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	gh "github.com/groovy-sky/gossoon/internal/github"
+	"github.com/groovy-sky/gossoon/internal/state"
+)
+
+func plannerEvent(label string) Event {
+	event := Event{
+		Action: "labeled",
+		Issue:  Issue{Number: 12, State: "open"},
+		Label:  Label{Name: label},
+		Sender: User{Login: "maintainer"},
+		Repository: struct {
+			FullName string `json:"full_name"`
+		}{FullName: "owner/repo"},
+	}
+	return event
+}
+
+func TestResolvePlanRequiresAuthorizedSender(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		switch r.URL.Path {
+		case "/repos/owner/repo/issues/12":
+			_ = json.NewEncoder(w).Encode(map[string]any{"number": 12, "state": "open"})
+		case "/repos/owner/repo/collaborators/maintainer/permission":
+			_ = json.NewEncoder(w).Encode(map[string]any{"permission": "triage"})
+		default:
+			t.Errorf("unexpected %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	result, err := Resolve(context.Background(), gh.Client{
+		Owner: "owner", Repository: "repo", Token: "token",
+		BaseURL: server.URL, HTTPClient: server.Client(),
+	}, plannerEvent("gossoon:plan"), "planner", []string{"maintain", "admin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Proceed || requests != 2 {
+		t.Fatalf("result = %+v requests=%d", result, requests)
+	}
+}
+
+func TestResolveApprovedRequiresMatchingState(t *testing.T) {
+	event := plannerEvent("gossoon:approved")
+	guid, _ := state.IssueGUID(event.Repository.FullName, event.Issue.Number)
+	checkpoint, _ := state.New("issue-12", guid, "main-sha")
+	checkpoint.IssueNumber = 12
+	checkpoint.Phase = state.AwaitingApproval
+	data, err := json.Marshal(checkpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/owner/repo/issues/12":
+			_ = json.NewEncoder(w).Encode(map[string]any{"number": 12, "state": "open"})
+		case "/repos/owner/repo/collaborators/maintainer/permission":
+			_ = json.NewEncoder(w).Encode(map[string]any{"permission": "maintain"})
+		case "/repos/owner/repo/git/ref/heads/gossoon/state/" + guid:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"object": map[string]any{"sha": "state-sha"},
+			})
+		case "/repos/owner/repo/contents/state.json":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"encoding": "base64",
+				"content":  base64.StdEncoding.EncodeToString(data),
+			})
+		default:
+			t.Errorf("unexpected %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	result, err := Resolve(context.Background(), gh.Client{
+		Owner: "owner", Repository: "repo", Token: "token",
+		BaseURL: server.URL, HTTPClient: server.Client(),
+	}, event, "planner", []string{"maintain", "admin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Proceed || result.Action != "approve" || result.StateSHA != "state-sha" {
+		t.Fatalf("result = %+v", result)
+	}
+}
+
+func TestResolveUnrelatedLabelIsNoOp(t *testing.T) {
+	result, err := Resolve(context.Background(), gh.Client{}, plannerEvent("enhancement"), "doer", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Proceed {
+		t.Fatal("unrelated label proceeded")
+	}
+}
+
+func TestResolveApprovedRejectsUnauthorizedSender(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		switch r.URL.Path {
+		case "/repos/owner/repo/issues/12":
+			_ = json.NewEncoder(w).Encode(map[string]any{"number": 12, "state": "open"})
+		case "/repos/owner/repo/collaborators/maintainer/permission":
+			_ = json.NewEncoder(w).Encode(map[string]any{"permission": "write"})
+		default:
+			t.Errorf("unexpected %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	result, err := Resolve(context.Background(), gh.Client{
+		Owner: "owner", Repository: "repo", Token: "token",
+		BaseURL: server.URL, HTTPClient: server.Client(),
+	}, plannerEvent("gossoon:approved"), "planner", []string{"maintain", "admin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Proceed || requests != 2 {
+		t.Fatalf("result = %+v requests=%d", result, requests)
+	}
+}
+
+func TestResolveOutOfOrderPhaseIsNoOp(t *testing.T) {
+	event := plannerEvent("gossoon:approved")
+	guid, _ := state.IssueGUID(event.Repository.FullName, event.Issue.Number)
+	checkpoint, _ := state.New("issue-12", guid, "main-sha")
+	checkpoint.IssueNumber = 12
+	checkpoint.Phase = state.DispatchPlanner
+	data, _ := json.Marshal(checkpoint)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/owner/repo/issues/12":
+			_ = json.NewEncoder(w).Encode(map[string]any{"number": 12, "state": "open"})
+		case "/repos/owner/repo/collaborators/maintainer/permission":
+			_ = json.NewEncoder(w).Encode(map[string]any{"permission": "admin"})
+		case "/repos/owner/repo/git/ref/heads/gossoon/state/" + guid:
+			_ = json.NewEncoder(w).Encode(map[string]any{"object": map[string]any{"sha": "sha"}})
+		case "/repos/owner/repo/contents/state.json":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"encoding": "base64",
+				"content":  base64.StdEncoding.EncodeToString(data),
+			})
+		default:
+			t.Errorf("unexpected %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	result, err := Resolve(context.Background(), gh.Client{
+		Owner: "owner", Repository: "repo", Token: "token",
+		BaseURL: server.URL, HTTPClient: server.Client(),
+	}, event, "planner", []string{"maintain", "admin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Proceed {
+		t.Fatal("out-of-order label proceeded")
+	}
+}

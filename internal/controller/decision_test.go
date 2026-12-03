@@ -204,7 +204,7 @@ func TestPersistEvaluationRecordsEvaluatedStepAndAttempt(t *testing.T) {
 
 	contract := contracts.Contract{
 		SchemaVersion: 1,
-		TaskID:        "fixture-greeter",
+		TaskID:        "issue-7",
 		Requirements:  []contracts.Requirement{{ID: "R1", Text: "req"}},
 		AcceptanceTests: []contracts.AcceptanceTest{
 			{ID: "T1", CommandID: "go-test", RequirementIDs: []string{"R1"}, Step: 1, Baseline: "fail"},
@@ -214,7 +214,6 @@ func TestPersistEvaluationRecordsEvaluatedStepAndAttempt(t *testing.T) {
 		},
 		Steps: []contracts.Step{
 			{ID: 1, Summary: "step 1", EditablePaths: []string{"workspace/fixture"}, CheckIDs: []string{"go-test"}},
-			{ID: 2, Summary: "step 2", EditablePaths: []string{"workspace/fixture"}, CheckIDs: []string{"go-test"}},
 		},
 	}
 	contractData, err := json.Marshal(contract)
@@ -223,23 +222,27 @@ func TestPersistEvaluationRecordsEvaluatedStepAndAttempt(t *testing.T) {
 	}
 	contractHash := evidence.HashBytes(contractData)
 
-	checkpoint, err := state.New("fixture-greeter", jobGUID, candidateSHA)
+	checkpoint, err := state.New("issue-7", jobGUID, candidateSHA)
 	if err != nil {
 		t.Fatal(err)
 	}
 	checkpoint.Phase = state.DispatchPlanner
 	checkpoint.Step = 1
-	checkpoint.TotalSteps = 2
+	checkpoint.TotalSteps = 1
 	checkpoint.AttemptCount = 2
 	checkpoint.ContractRevision = 1
 	checkpoint.ContractSHA256 = contractHash
 	checkpoint.CandidateRevision = candidateSHA
+	checkpoint.IssueNumber = 7
 	stateData, err := json.Marshal(checkpoint)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	var committedPaths []string
+	stateUpdated := false
+	lastIssueCall := ""
+	pullRequestCreated := false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/repos/owner/repo/git/ref/heads/gossoon/state/"+jobGUID:
@@ -278,8 +281,42 @@ func TestPersistEvaluationRecordsEvaluatedStepAndAttempt(t *testing.T) {
 		case r.Method == http.MethodPost && r.URL.Path == "/repos/owner/repo/git/commits":
 			_ = json.NewEncoder(w).Encode(map[string]any{"sha": newStateSHA})
 		case r.Method == http.MethodPatch && r.URL.Path == "/repos/owner/repo/git/refs/heads/gossoon/state/"+jobGUID:
+			stateUpdated = true
 			w.WriteHeader(http.StatusOK)
-		case r.Method == http.MethodPost && r.URL.Path == "/repos/owner/repo/actions/workflows/agent-doer.yml/dispatches":
+		case r.Method == http.MethodPost && r.URL.Path == "/repos/owner/repo/pulls":
+			if !stateUpdated {
+				t.Error("pull request was created before state commit")
+			}
+			pullRequestCreated = true
+			_ = json.NewEncoder(w).Encode(map[string]any{"number": 9})
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/owner/repo/issues/7":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"number": 7, "state": "open",
+				"labels": []any{map[string]any{"name": "gossoon:review"}},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/owner/repo/issues/7/comments":
+			_ = json.NewEncoder(w).Encode([]any{})
+		case r.Method == http.MethodPost && r.URL.Path == "/repos/owner/repo/issues/7/comments":
+			if !stateUpdated {
+				t.Error("status comment was written before state commit")
+			}
+			lastIssueCall = "comment"
+			w.WriteHeader(http.StatusCreated)
+		case r.Method == http.MethodDelete && r.URL.Path == "/repos/owner/repo/issues/7/labels/gossoon:review":
+			if !stateUpdated {
+				t.Error("label was removed before state commit")
+			}
+			lastIssueCall = "delete"
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPost && r.URL.Path == "/repos/owner/repo/issues/7/labels":
+			var body struct {
+				Labels []string `json:"labels"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if len(body.Labels) != 1 || body.Labels[0] != "gossoon:done" {
+				t.Errorf("completion labels = %v", body.Labels)
+			}
+			lastIssueCall = "label"
 			w.WriteHeader(http.StatusNoContent)
 		default:
 			t.Errorf("unexpected GitHub API call: %s %s", r.Method, r.URL.Path)
@@ -296,7 +333,7 @@ func TestPersistEvaluationRecordsEvaluatedStepAndAttempt(t *testing.T) {
 	evidencePath := filepath.Join(dir, "evidence.json")
 	reportData, err := json.Marshal(evidence.Report{
 		SchemaVersion:     1,
-		TaskID:            "fixture-greeter",
+		TaskID:            "issue-7",
 		Step:              1,
 		CandidateRevision: candidateSHA,
 		ContractSHA256:    contractHash,
@@ -329,6 +366,10 @@ func TestPersistEvaluationRecordsEvaluatedStepAndAttempt(t *testing.T) {
 	}
 	if gotSHA != newStateSHA {
 		t.Fatalf("got state SHA %q, want %q", gotSHA, newStateSHA)
+	}
+	if !stateUpdated || !pullRequestCreated || lastIssueCall != "label" {
+		t.Fatalf("stateUpdated=%t pullRequestCreated=%t last issue call=%q",
+			stateUpdated, pullRequestCreated, lastIssueCall)
 	}
 
 	committed := make(map[string]bool, len(committedPaths))

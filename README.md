@@ -15,14 +15,22 @@ change workflows, schemas, policy, prompts, model locks, or controller code.
 go run ./cmd/gossoon validate --root .
 go run ./cmd/gossoon start --task task.json --state state.json
 go run ./cmd/gossoon task-guid --task task.json
-go run ./cmd/gossoon sync-task-menu --root .
+go run ./cmd/gossoon task-from-issue --event event.json \
+  --source-revision "$(git rev-parse HEAD)" --out task.json
 go run ./cmd/gossoon verify --root . --checks go-test,go-vet \
   --candidate-sha "$(git rev-parse HEAD)" --out evidence.json
 ```
 
-`start` derives `job_guid` from the exact task-file SHA-256 when
-`--job-guid` is omitted. An initial Planner workflow uses the same derivation;
-approval and downstream handoffs pass the stored GUID explicitly.
+Local `start` derives `job_guid` from the exact task-file SHA-256 when
+`--job-guid` is omitted. Production jobs use issue-derived identity:
+`task_id` is `issue-<number>` and `job_guid` is the UUID derived from
+`<owner>/<repo>#<number>`.
+
+Create a task from the Gossoon issue form and add `gossoon:plan`. The Planner
+freezes a contract and switches the issue to `gossoon:awaiting-approval`.
+Maintainer labels then drive approval, Doer work, Planner evaluation, and
+completion. State on `gossoon/state/<job-guid>` remains authoritative; labels
+only wake workflows.
 
 Run local verification with:
 
@@ -45,8 +53,8 @@ go vet ./...
 - `workspace/`: the only candidate-editable tree
 - `docs/`: architecture, operations, and security documentation
 
-See [PLAN.md](PLAN.md) for the implementation roadmap and current external
-deployment prerequisites. See [docs/architecture.md](docs/architecture.md)
+See [PLAN.md](PLAN.md) for the roadmap and remaining live-repository cutover
+steps. See [docs/architecture.md](docs/architecture.md)
 for the control/state design, [docs/security.md](docs/security.md) for the
 required repository/App/ruleset setup, and [docs/operations.md](docs/operations.md)
 for image publication, approval, and recovery procedures.

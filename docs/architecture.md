@@ -7,11 +7,11 @@ evidence.
 
 ## Per-job refs
 
-Every initial task has one controller-generated UUID derived from the exact task
-file bytes. The first 128 bits of the SHA-256 digest are formatted as a UUID
-with RFC variant/version bits set. Changing the task file creates a new job
-identity; approvals and downstream handoffs carry the UUID stored in
-`state.json`.
+Every issue task has one controller-generated UUID derived from the immutable
+identity string `<owner>/<repo>#<issue-number>`. The first 128 bits of its
+SHA-256 digest are formatted as a UUID with RFC variant/version bits set.
+`task_id` is `issue-<number>`. Local fixture tasks continue to support
+file-hash identity for offline testing.
 
 - `gossoon/state/<job-guid>` is an orphan state-only branch containing the
   original `task-source.json`, revision-bound `requirements.json`, the frozen
@@ -26,24 +26,36 @@ branch must not contain authoritative `state.json` or frozen test files.
 ## State machine
 
 The Go controller owns all transitions. Models return schema-valid proposals
-only. `AWAITING_APPROVAL` is a durable terminal checkpoint until an authorized
-maintainer resumes the job. The state machine has cycle, attempt, and contract
-revision ceilings enforced by `policy/limits.json`.
+only. State schema 2 includes the source issue and uses labels as pending
+handoff targets. `AWAITING_APPROVAL` is a durable checkpoint until an
+authorized maintainer adds `gossoon:approved`. The state machine has cycle,
+attempt, task-size, and contract-revision ceilings enforced by policy.
+
+Issue labels only wake workflows. Each workflow resolves the label from the
+event, derives identity, reads `state.json`, checks the expected phase, and
+otherwise exits without changing state. `gossoon:plan` and
+`gossoon:approved` additionally require a sender role from
+`policy/approvals.json`.
 
 ## Privilege split
 
 Planner and Doer workflows each have:
 
-1. **infer**: read-only permissions, digest-pinned controller/model images,
+1. **resolve**: read-only issue/state access, no App secret, and an early
+   phase/authorization check.
+2. **infer**: read-only permissions, digest-pinned controller/model images,
    and bounded proposal artifacts.
-2. **verify**: `permissions: {}`, a disposable candidate copy, no network, no
+3. **verify**: `permissions: {}`, a disposable candidate copy, no network, no
    repository credentials, dropped Linux capabilities, and a read-only
    container filesystem except temporary scratch mounts.
-3. **persist-and-dispatch**: an Environment-scoped short-lived GitHub App
-   token, optimistic ref updates, and main-only dispatch as its final action.
+4. **persist-and-signal**: an Environment-scoped short-lived GitHub App
+   token, optimistic ref updates, a status comment, and the next phase label as
+   its final API call.
 
 GitHub App writes use compare-and-swap on the observed branch SHA. A moved ref
-or changed frozen hash aborts the handoff.
+or changed frozen hash aborts the handoff. On completion, the persistence
+controller opens a pull request whose body closes the source issue, then
+signals `gossoon:done`.
 
 ## Inference boundary
 

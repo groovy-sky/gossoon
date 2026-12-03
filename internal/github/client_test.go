@@ -8,28 +8,52 @@ import (
 	"testing"
 )
 
-func TestDispatchAlwaysUsesMainAndAllowedWorkflow(t *testing.T) {
-	var body map[string]any
+func TestSwapPhaseLabelRemovesOldSignalBeforeAddingNewOne(t *testing.T) {
+	var calls []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/repos/o/r/actions/workflows/agent-doer.yml/dispatches" {
-			t.Errorf("path = %s", r.URL.Path)
+		calls = append(calls, r.Method+" "+r.URL.Path)
+		switch {
+		case r.Method == http.MethodGet:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"number": 7,
+				"state":  "open",
+				"labels": []any{
+					map[string]any{"name": "gossoon:approved"},
+					map[string]any{"name": "gossoon:do"},
+					map[string]any{"name": "gossoon"},
+				},
+			})
+		case r.Method == http.MethodDelete:
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPost:
+			var body struct {
+				Labels []string `json:"labels"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if len(body.Labels) != 1 || body.Labels[0] != "gossoon:do" {
+				t.Errorf("labels = %v", body.Labels)
+			}
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.Error(w, "unexpected", http.StatusNotFound)
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			t.Fatal(err)
-		}
-		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer server.Close()
 	client := Client{Owner: "o", Repository: "r", Token: "token", BaseURL: server.URL, HTTPClient: server.Client()}
-	err := client.Dispatch(context.Background(), "agent-doer.yml", "task", "job", "sha", "key")
-	if err != nil {
+	if err := client.SwapPhaseLabel(context.Background(), 7, "gossoon:do"); err != nil {
 		t.Fatal(err)
 	}
-	if body["ref"] != "main" {
-		t.Fatalf("ref = %v", body["ref"])
+	if len(calls) < 4 {
+		t.Fatalf("calls = %v", calls)
 	}
-	if err := client.Dispatch(context.Background(), "candidate.yml", "task", "job", "sha", "key"); err == nil {
-		t.Fatal("expected disallowed workflow to fail")
+	if calls[len(calls)-1] != "POST /repos/o/r/issues/7/labels" {
+		t.Fatalf("label add was not final: %v", calls)
+	}
+	for _, call := range calls[1 : len(calls)-1] {
+		if call != "DELETE /repos/o/r/issues/7/labels/gossoon:approved" &&
+			call != "DELETE /repos/o/r/issues/7/labels/gossoon:do" {
+			t.Errorf("unexpected signal call %q", call)
+		}
 	}
 }
 

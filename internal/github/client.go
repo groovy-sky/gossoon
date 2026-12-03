@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,6 +16,21 @@ import (
 )
 
 const maxAPIResponse = 8 << 20
+
+type HTTPError struct {
+	StatusCode int
+	Status     string
+	Body       string
+}
+
+func (e *HTTPError) Error() string {
+	return fmt.Sprintf("GitHub returned %s: %s", e.Status, strings.TrimSpace(e.Body))
+}
+
+func IsNotFound(err error) bool {
+	var httpErr *HTTPError
+	return errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusNotFound
+}
 
 type Client struct {
 	Owner      string
@@ -45,6 +61,18 @@ type Commit struct {
 type File struct {
 	Path    string `json:"path"`
 	Content []byte `json:"-"`
+}
+
+const statusMarker = "<!-- gossoon-status -->"
+
+var PhaseLabels = []string{
+	"gossoon:plan",
+	"gossoon:awaiting-approval",
+	"gossoon:approved",
+	"gossoon:do",
+	"gossoon:review",
+	"gossoon:done",
+	"gossoon:blocked",
 }
 
 func (c Client) FileAtRef(ctx context.Context, ref, path string) ([]byte, error) {
@@ -200,29 +228,90 @@ func treeEntries(files []File) ([]map[string]any, error) {
 	return entries, nil
 }
 
-func (c Client) Dispatch(ctx context.Context, workflow, taskID, jobGUID, expectedStateSHA, idempotencyKey string) error {
-	switch workflow {
-	case "agent-planner.yml", "agent-doer.yml":
-	default:
-		return fmt.Errorf("workflow %q is not dispatchable", workflow)
+func (c Client) CollaboratorPermission(ctx context.Context, login string) (string, error) {
+	if !regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$`).MatchString(login) {
+		return "", fmt.Errorf("invalid collaborator login %q", login)
 	}
-	if taskID == "" || jobGUID == "" || expectedStateSHA == "" || idempotencyKey == "" {
-		return fmt.Errorf("task_id, job_guid, expected_state_sha, and idempotency_key are required")
+	var result struct {
+		Permission string `json:"permission"`
 	}
-	body := map[string]any{
-		"ref": "main",
-		"inputs": map[string]string{
-			"task_id":            taskID,
-			"job_guid":           jobGUID,
-			"expected_state_sha": expectedStateSHA,
-			"idempotency_key":    idempotencyKey,
-		},
+	if err := c.doJSON(ctx, http.MethodGet, "/collaborators/"+url.PathEscape(login)+"/permission", nil, &result); err != nil {
+		return "", err
 	}
-	if workflow == "agent-planner.yml" {
-		inputs := body["inputs"].(map[string]string)
-		inputs["action"] = "evaluate"
+	return result.Permission, nil
+}
+
+type Issue struct {
+	Number int    `json:"number"`
+	State  string `json:"state"`
+	Labels []struct {
+		Name string `json:"name"`
+	} `json:"labels"`
+}
+
+func (c Client) GetIssue(ctx context.Context, issueNumber int) (Issue, error) {
+	var issue Issue
+	if issueNumber < 1 {
+		return issue, fmt.Errorf("issue number must be positive")
 	}
-	return c.doJSON(ctx, http.MethodPost, "/actions/workflows/"+url.PathEscape(workflow)+"/dispatches", body, nil)
+	if err := c.doJSON(ctx, http.MethodGet, fmt.Sprintf("/issues/%d", issueNumber), nil, &issue); err != nil {
+		return issue, err
+	}
+	return issue, nil
+}
+
+func (c Client) UpsertStatusComment(ctx context.Context, issueNumber int, body string) error {
+	if issueNumber < 1 {
+		return fmt.Errorf("issue number must be positive")
+	}
+	const maxComment = 32 << 10
+	if len(body) > maxComment {
+		return fmt.Errorf("status comment exceeds %d bytes", maxComment)
+	}
+	if !strings.HasPrefix(body, statusMarker) {
+		body = statusMarker + "\n" + body
+	}
+	var comments []struct {
+		ID   int64  `json:"id"`
+		Body string `json:"body"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, fmt.Sprintf("/issues/%d/comments?per_page=100", issueNumber), nil, &comments); err != nil {
+		return err
+	}
+	for _, comment := range comments {
+		if strings.Contains(comment.Body, statusMarker) {
+			return c.doJSON(ctx, http.MethodPatch, fmt.Sprintf("/issues/comments/%d", comment.ID), map[string]string{"body": body}, nil)
+		}
+	}
+	return c.doJSON(ctx, http.MethodPost, fmt.Sprintf("/issues/%d/comments", issueNumber), map[string]string{"body": body}, nil)
+}
+
+func (c Client) SwapPhaseLabel(ctx context.Context, issueNumber int, target string) error {
+	allowed := map[string]bool{}
+	for _, label := range PhaseLabels {
+		allowed[label] = true
+	}
+	if !allowed[target] {
+		return fmt.Errorf("invalid phase label %q", target)
+	}
+	issue, err := c.GetIssue(ctx, issueNumber)
+	if err != nil {
+		return err
+	}
+	current := make(map[string]bool, len(issue.Labels))
+	for _, label := range issue.Labels {
+		current[label.Name] = true
+	}
+	for _, label := range PhaseLabels {
+		if current[label] {
+			if err := c.doJSON(ctx, http.MethodDelete,
+				fmt.Sprintf("/issues/%d/labels/%s", issueNumber, url.PathEscape(label)), nil, nil); err != nil {
+				return err
+			}
+		}
+	}
+	return c.doJSON(ctx, http.MethodPost, fmt.Sprintf("/issues/%d/labels", issueNumber),
+		map[string]any{"labels": []string{target}}, nil)
 }
 
 func (c Client) CreatePullRequest(ctx context.Context, branch, title, body string) (int, error) {
@@ -245,7 +334,7 @@ type WorkflowRun struct {
 	Conclusion string `json:"conclusion"`
 }
 
-func (c Client) FindWorkflowRun(ctx context.Context, idempotencyKey string) ([]WorkflowRun, error) {
+func (c Client) FindIssueWorkflowRun(ctx context.Context, issueNumber int, target string) ([]WorkflowRun, error) {
 	query := url.Values{}
 	query.Set("per_page", "100")
 	var result struct {
@@ -254,9 +343,17 @@ func (c Client) FindWorkflowRun(ctx context.Context, idempotencyKey string) ([]W
 	if err := c.doJSON(ctx, http.MethodGet, "/actions/runs?"+query.Encode(), nil, &result); err != nil {
 		return nil, err
 	}
+	names := map[string]string{
+		"gossoon:do":     fmt.Sprintf("Doer #%d (gossoon:do)", issueNumber),
+		"gossoon:review": fmt.Sprintf("Planner #%d (gossoon:review)", issueNumber),
+	}
+	expected, ok := names[target]
+	if !ok {
+		return nil, fmt.Errorf("target %q has no workflow run name", target)
+	}
 	var matches []WorkflowRun
 	for _, run := range result.WorkflowRuns {
-		if strings.Contains(run.Name, idempotencyKey) {
+		if run.Name == expected {
 			matches = append(matches, run)
 		}
 	}
@@ -317,7 +414,7 @@ func (c Client) doJSON(ctx context.Context, method, path string, body, dst any) 
 		return fmt.Errorf("GitHub response exceeds %d bytes", maxAPIResponse)
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return fmt.Errorf("GitHub returned %s: %s", response.Status, strings.TrimSpace(string(data)))
+		return &HTTPError{StatusCode: response.StatusCode, Status: response.Status, Body: string(data)}
 	}
 	if dst == nil || len(data) == 0 {
 		return nil

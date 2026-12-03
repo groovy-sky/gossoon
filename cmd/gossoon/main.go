@@ -17,8 +17,8 @@ import (
 	"github.com/groovy-sky/gossoon/internal/evidence"
 	gh "github.com/groovy-sky/gossoon/internal/github"
 	"github.com/groovy-sky/gossoon/internal/inference"
+	"github.com/groovy-sky/gossoon/internal/issues"
 	"github.com/groovy-sky/gossoon/internal/state"
-	"github.com/groovy-sky/gossoon/internal/taskmenu"
 	"github.com/groovy-sky/gossoon/internal/tools"
 	"github.com/groovy-sky/gossoon/internal/verification"
 )
@@ -32,7 +32,7 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: gossoon <validate|start|task-guid|sync-task-menu|transition|validate-contract|infer|apply-proposal|materialize-acceptance|hash-tree|verify|validate-evidence|persist-initial|persist-approval|persist-step|persist-evaluation|dispatch|watchdog|list-checks>")
+		return errors.New("usage: gossoon <validate|start|task-guid|task-from-issue|resolve-issue|transition|validate-contract|infer|apply-proposal|materialize-acceptance|hash-tree|verify|validate-evidence|persist-initial|persist-approval|persist-step|persist-evaluation|watchdog|list-checks>")
 	}
 	switch args[0] {
 	case "validate":
@@ -41,8 +41,10 @@ func run(args []string) error {
 		return runStart(args[1:])
 	case "task-guid":
 		return runTaskGUID(args[1:])
-	case "sync-task-menu":
-		return runSyncTaskMenu(args[1:])
+	case "task-from-issue":
+		return runTaskFromIssue(args[1:])
+	case "resolve-issue":
+		return runResolveIssue(args[1:])
 	case "transition":
 		return runTransition(args[1:])
 	case "validate-contract":
@@ -67,8 +69,6 @@ func run(args []string) error {
 		return runPersistStep(args[1:])
 	case "persist-evaluation":
 		return runPersistEvaluation(args[1:])
-	case "dispatch":
-		return runDispatch(args[1:])
 	case "watchdog":
 		return runWatchdog(args[1:])
 	case "list-checks":
@@ -113,6 +113,21 @@ func runValidate(args []string) error {
 			return fmt.Errorf("%s is not valid JSON", path)
 		}
 	}
+	if err := filepath.WalkDir(filepath.Join(*root, "workspace"), func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() || entry.Name() != "task.json" {
+			return nil
+		}
+		var task contracts.Task
+		if err := config.DecodeFile(path, &task); err != nil {
+			return err
+		}
+		return task.Validate()
+	}); err != nil {
+		return fmt.Errorf("validate workspace task fixtures: %w", err)
+	}
 	fmt.Printf("validated control plane: %d profiles, %d trusted checks\n", len(assets.Profiles), len(verification.Registry()))
 	return nil
 }
@@ -153,7 +168,6 @@ func runTaskGUID(args []string) error {
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-
 	taskData, err := os.ReadFile(*taskPath)
 	if err != nil {
 		return err
@@ -169,30 +183,72 @@ func runTaskGUID(args []string) error {
 	return err
 }
 
-func runSyncTaskMenu(args []string) error {
-	flags := flag.NewFlagSet("sync-task-menu", flag.ContinueOnError)
+func runTaskFromIssue(args []string) error {
+	flags := flag.NewFlagSet("task-from-issue", flag.ContinueOnError)
 	root := flags.String("root", ".", "repository root")
-	workflowPath := flags.String("workflow", ".github/workflows/agent-planner.yml", "workflow to update")
-	check := flags.Bool("check", false, "fail if the generated menu is stale")
+	eventPath := flags.String("event", os.Getenv("GITHUB_EVENT_PATH"), "GitHub event JSON")
+	sourceRevision := flags.String("source-revision", "", "main commit")
+	output := flags.String("out", "task.json", "task output")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	result, err := taskmenu.Sync(*root, *workflowPath, *check)
+	assets, err := controller.Load(*root)
 	if err != nil {
 		return err
 	}
-	status := "unchanged"
-	if result.Changed {
-		status = "updated"
-		if *check {
-			status = "stale"
-		}
+	event, err := issues.ReadEvent(*eventPath)
+	if err != nil {
+		return err
 	}
-	fmt.Fprintf(os.Stdout, "%s: %d task(s):\n", status, len(result.Tasks))
-	for _, task := range result.Tasks {
-		fmt.Fprintf(os.Stdout, "- %s (%s)\n", task.ID, task.Path)
+	_, data, err := issues.ParseTask(event, *sourceRevision, issues.Limits{
+		MaxRequirements:     assets.Limits.MaxTaskRequirements,
+		MaxRequirementBytes: assets.Limits.MaxRequirementBytes,
+		MaxTaskBytes:        assets.Limits.MaxTaskBytes,
+	})
+	if err != nil {
+		return err
 	}
-	return nil
+	return os.WriteFile(*output, data, 0o600)
+}
+
+func runResolveIssue(args []string) error {
+	flags := flag.NewFlagSet("resolve-issue", flag.ContinueOnError)
+	root := flags.String("root", ".", "repository root")
+	eventPath := flags.String("event", os.Getenv("GITHUB_EVENT_PATH"), "GitHub event JSON")
+	workflow := flags.String("workflow", "", "planner or doer")
+	output := flags.String("github-output", os.Getenv("GITHUB_OUTPUT"), "GitHub output path")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	assets, err := controller.Load(*root)
+	if err != nil {
+		return err
+	}
+	event, err := issues.ReadEvent(*eventPath)
+	if err != nil {
+		return err
+	}
+	owner, repository, err := githubRepository()
+	if err != nil {
+		return err
+	}
+	resolution, err := issues.Resolve(context.Background(), gh.Client{
+		Owner: owner, Repository: repository, Token: os.Getenv("GH_TOKEN"),
+	}, event, *workflow, assets.Approvals.AuthorizedApprovalRoles)
+	if err != nil {
+		return err
+	}
+	if *output == "" {
+		_, err = fmt.Fprint(os.Stdout, resolution.Outputs())
+		return err
+	}
+	file, err := os.OpenFile(*output, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	_, err = file.WriteString(resolution.Outputs())
+	return err
 }
 
 func runTransition(args []string) error {
@@ -587,24 +643,6 @@ func runValidateEvidence(args []string) error {
 	return controller.AcceptEvidence(report, *candidateSHA, contractHash, splitList(*checks), *reviewApproved, *protectedUnchanged)
 }
 
-func runDispatch(args []string) error {
-	flags := flag.NewFlagSet("dispatch", flag.ContinueOnError)
-	workflow := flags.String("workflow", "", "paired workflow name")
-	taskID := flags.String("task-id", "", "task ID")
-	jobGUID := flags.String("job-guid", "", "job UUID")
-	expectedSHA := flags.String("expected-state-sha", "", "state ref SHA")
-	idempotencyKey := flags.String("idempotency-key", "", "idempotency key")
-	if err := flags.Parse(args); err != nil {
-		return err
-	}
-	owner, repository, err := githubRepository()
-	if err != nil {
-		return err
-	}
-	client := gh.Client{Owner: owner, Repository: repository, Token: os.Getenv("GH_TOKEN")}
-	return client.Dispatch(context.Background(), *workflow, *taskID, *jobGUID, *expectedSHA, *idempotencyKey)
-}
-
 func runPersistInitial(args []string) error {
 	flags := flag.NewFlagSet("persist-initial", flag.ContinueOnError)
 	root := flags.String("root", ".", "trusted control root")
@@ -619,6 +657,8 @@ func runPersistInitial(args []string) error {
 	modelDigest := flags.String("model-digest", "", "model image digest")
 	doerModelDigest := flags.String("doer-model-digest", "", "executor model image digest")
 	controllerDigest := flags.String("controller-digest", "", "controller image digest")
+	issueNumber := flags.Int("issue-number", 0, "source issue number")
+	runURL := flags.String("run-url", "", "workflow run URL")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -634,6 +674,7 @@ func runPersistInitial(args []string) error {
 		SourceSHA: *sourceSHA, JobGUID: *jobGUID,
 		RuntimeDigest: *runtimeDigest, ModelDigest: *modelDigest,
 		DoerModelDigest: *doerModelDigest, ControllerDigest: *controllerDigest,
+		Repository: os.Getenv("GITHUB_REPOSITORY"), IssueNumber: *issueNumber, RunURL: *runURL,
 	})
 	if err != nil {
 		return err
@@ -647,6 +688,7 @@ func runPersistApproval(args []string) error {
 	root := flags.String("root", ".", "trusted control root")
 	jobGUID := flags.String("job-guid", "", "job GUID")
 	expectedSHA := flags.String("expected-state-sha", "", "state ref SHA")
+	runURL := flags.String("run-url", "", "workflow run URL")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -658,7 +700,7 @@ func runPersistApproval(args []string) error {
 		Owner: owner, Repository: repository, Token: os.Getenv("GH_TOKEN"),
 	}, controller.PersistApprovalOptions{
 		JobGUID: *jobGUID, ExpectedStateSHA: *expectedSHA, ControlRoot: *root,
-		Actor: os.Getenv("GITHUB_ACTOR"),
+		Actor: os.Getenv("GITHUB_ACTOR"), RunURL: *runURL,
 	})
 	if err != nil {
 		return err
@@ -675,6 +717,7 @@ func runPersistStep(args []string) error {
 	expectedSHA := flags.String("expected-state-sha", "", "state ref SHA")
 	proposalPath := flags.String("proposal", "", "doer result JSON")
 	evidencePath := flags.String("evidence", "", "verification evidence JSON")
+	runURL := flags.String("run-url", "", "workflow run URL")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -688,6 +731,7 @@ func runPersistStep(args []string) error {
 		ControlRoot: *controlRoot, CandidateRoot: *candidateRoot,
 		JobGUID: *jobGUID, ExpectedStateSHA: *expectedSHA,
 		ProposalPath: *proposalPath, EvidencePath: *evidencePath,
+		RunURL: *runURL,
 	})
 	if err != nil {
 		return err
@@ -704,6 +748,7 @@ func runPersistEvaluation(args []string) error {
 	expectedSHA := flags.String("expected-state-sha", "", "state ref SHA")
 	reviewPath := flags.String("review", "", "implementation review JSON")
 	evidencePath := flags.String("evidence", "", "verification evidence JSON")
+	runURL := flags.String("run-url", "", "workflow run URL")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -717,6 +762,7 @@ func runPersistEvaluation(args []string) error {
 		ControlRoot: *controlRoot, CandidateRoot: *candidateRoot,
 		JobGUID: *jobGUID, ExpectedStateSHA: *expectedSHA,
 		ReviewPath: *reviewPath, EvidencePath: *evidencePath,
+		RunURL: *runURL,
 	})
 	if err != nil {
 		return err
@@ -729,6 +775,7 @@ func runWatchdog(args []string) error {
 	flags := flag.NewFlagSet("watchdog", flag.ContinueOnError)
 	staleAfter := flags.Duration("stale-after", 20*time.Minute, "handoff staleness duration")
 	maxDispatches := flags.Int("max-dispatches", 3, "maximum handoff dispatch attempts")
+	runURL := flags.String("run-url", "", "workflow run URL")
 	apply := flags.Bool("apply", false, "persist retries and dispatch; default is dry-run")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -739,7 +786,7 @@ func runWatchdog(args []string) error {
 	}
 	client := gh.Client{Owner: owner, Repository: repository, Token: os.Getenv("GH_TOKEN")}
 	results, err := client.ReconcileWatchdog(context.Background(), gh.WatchdogOptions{
-		StaleAfter: *staleAfter, MaxDispatches: *maxDispatches, Apply: *apply,
+		StaleAfter: *staleAfter, MaxDispatches: *maxDispatches, Apply: *apply, RunURL: *runURL,
 	}, time.Now())
 	if err != nil {
 		return err

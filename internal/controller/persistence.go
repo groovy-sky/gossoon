@@ -30,6 +30,9 @@ type PersistInitialOptions struct {
 	ModelDigest      string
 	DoerModelDigest  string
 	ControllerDigest string
+	Repository       string
+	IssueNumber      int
+	RunURL           string
 }
 
 func PersistInitial(ctx context.Context, client gh.Client, options PersistInitialOptions) (string, error) {
@@ -61,6 +64,19 @@ func PersistInitial(ctx context.Context, client gh.Client, options PersistInitia
 		return "", fmt.Errorf("processed task changed content from the original task file")
 	}
 	derivedJobGUID := state.TaskGUID(originalTaskData)
+	if options.IssueNumber > 0 {
+		derivedJobGUID, err = state.IssueGUID(options.Repository, options.IssueNumber)
+		if err != nil {
+			return "", err
+		}
+		expectedTaskID, err := state.IssueTaskID(options.IssueNumber)
+		if err != nil {
+			return "", err
+		}
+		if task.TaskID != expectedTaskID {
+			return "", fmt.Errorf("task_id %q does not match issue %d", task.TaskID, options.IssueNumber)
+		}
+	}
 	if options.JobGUID != derivedJobGUID {
 		return "", fmt.Errorf("job_guid %q does not match task file hash-derived GUID %q", options.JobGUID, derivedJobGUID)
 	}
@@ -104,6 +120,7 @@ func PersistInitial(ctx context.Context, client gh.Client, options PersistInitia
 		return "", err
 	}
 	checkpoint.TotalSteps = len(contract.Steps)
+	checkpoint.IssueNumber = options.IssueNumber
 	checkpoint.ContractRevision = 1
 	checkpoint.ContractSHA256 = contractHash
 	checkpoint.AcceptanceSHA256 = AcceptanceHash(contract)
@@ -196,6 +213,12 @@ func PersistInitial(ctx context.Context, client gh.Client, options PersistInitia
 		return "", err
 	}
 
+	if checkpoint.IssueNumber > 0 {
+		if err := signalIssue(ctx, client, *checkpoint, commitSHA, options.RunURL,
+			"gossoon:awaiting-approval", &contract); err != nil {
+			return "", err
+		}
+	}
 	return commitSHA, nil
 }
 
@@ -216,6 +239,7 @@ type PersistApprovalOptions struct {
 	ExpectedStateSHA string
 	ControlRoot      string
 	Actor            string
+	RunURL           string
 }
 
 func PersistApproval(ctx context.Context, client gh.Client, options PersistApprovalOptions) (string, error) {
@@ -260,10 +284,10 @@ func PersistApproval(ctx context.Context, client gh.Client, options PersistAppro
 	}
 	key := fmt.Sprintf("%s:%s:%d:%d", checkpoint.JobGUID, "doer", checkpoint.Step, checkpoint.CycleCount)
 	checkpoint.PendingDispatch = &state.PendingDispatch{
-		Target: "agent-doer.yml", Timestamp: time.Now().UTC().Format(time.RFC3339),
+		Target: "gossoon:do", Timestamp: time.Now().UTC().Format(time.RFC3339),
 		IdempotencyKey: key, ExpectedStateSHA: options.ExpectedStateSHA, DispatchAttempts: 1,
 	}
-	checkpoint.NextAction = "dispatch assigned step"
+	checkpoint.NextAction = "signal assigned step"
 	stateData, err := json.MarshalIndent(checkpoint, "", "  ")
 	if err != nil {
 		return "", err
@@ -275,8 +299,8 @@ func PersistApproval(ctx context.Context, client gh.Client, options PersistAppro
 	if err != nil {
 		return "", err
 	}
-	if err := client.Dispatch(ctx, "agent-doer.yml", checkpoint.TaskID, checkpoint.JobGUID, newSHA, key); err != nil {
-		return "", fmt.Errorf("dispatch doer: %w", err)
+	if err := signalIssue(ctx, client, checkpoint, newSHA, options.RunURL, "gossoon:do", nil); err != nil {
+		return "", err
 	}
 	return newSHA, nil
 }
@@ -288,6 +312,7 @@ type PersistStepOptions struct {
 	ExpectedStateSHA string
 	ProposalPath     string
 	EvidencePath     string
+	RunURL           string
 }
 
 func PersistStep(ctx context.Context, client gh.Client, options PersistStepOptions) (string, error) {
@@ -405,7 +430,7 @@ func PersistStep(ctx context.Context, client gh.Client, options PersistStepOptio
 				return "", err
 			}
 		}
-		target = "agent-planner.yml"
+		target = "gossoon:review"
 	} else if checkpoint.AttemptCount < assets.Limits.MaxAttemptsPerStep {
 		if err := checkpoint.Advance("checks_failed", "", limits, time.Now()); err != nil {
 			return "", err
@@ -414,22 +439,22 @@ func PersistStep(ctx context.Context, client gh.Client, options PersistStepOptio
 		if err := checkpoint.Advance("schedule_doer", "", limits, time.Now()); err != nil {
 			return "", err
 		}
-		target = "agent-doer.yml"
+		target = "gossoon:do"
 	} else {
 		for _, event := range []string{"checks_failed", "schedule_planner"} {
 			if err := checkpoint.Advance(event, "", limits, time.Now()); err != nil {
 				return "", err
 			}
 		}
-		target = "agent-planner.yml"
+		target = "gossoon:review"
 	}
 	checkpoint.CandidateRevision = candidateSHA
-	key := fmt.Sprintf("%s:%s:%d:%d", checkpoint.JobGUID, strings.TrimSuffix(target, ".yml"), checkpoint.Step, checkpoint.CycleCount)
+	key := fmt.Sprintf("%s:%s:%d:%d", checkpoint.JobGUID, target, checkpoint.Step, checkpoint.CycleCount)
 	checkpoint.PendingDispatch = &state.PendingDispatch{
 		Target: target, Timestamp: time.Now().UTC().Format(time.RFC3339),
 		IdempotencyKey: key, ExpectedStateSHA: options.ExpectedStateSHA, DispatchAttempts: 1,
 	}
-	checkpoint.NextAction = "dispatch " + target
+	checkpoint.NextAction = "signal " + target
 	updatedState, err := json.MarshalIndent(checkpoint, "", "  ")
 	if err != nil {
 		return "", err
@@ -452,8 +477,8 @@ func PersistStep(ctx context.Context, client gh.Client, options PersistStepOptio
 	if err != nil {
 		return "", err
 	}
-	if err := client.Dispatch(ctx, target, checkpoint.TaskID, checkpoint.JobGUID, stateSHA, key); err != nil {
-		return "", fmt.Errorf("dispatch %s: %w", target, err)
+	if err := signalIssue(ctx, client, checkpoint, stateSHA, options.RunURL, target, nil); err != nil {
+		return "", err
 	}
 	return stateSHA, nil
 }
@@ -465,6 +490,7 @@ type PersistEvaluationOptions struct {
 	ExpectedStateSHA string
 	ReviewPath       string
 	EvidencePath     string
+	RunURL           string
 }
 
 func PersistEvaluation(ctx context.Context, client gh.Client, options PersistEvaluationOptions) (string, error) {
@@ -547,7 +573,7 @@ func PersistEvaluation(ctx context.Context, client gh.Client, options PersistEva
 			if err := checkpoint.Advance("schedule_doer", "", limits, time.Now()); err != nil {
 				return "", err
 			}
-			target = "agent-doer.yml"
+			target = "gossoon:do"
 		case state.FinalVerification:
 			if err := checkpoint.Advance("checks_passed", "evidence/final.json", limits, time.Now()); err != nil {
 				return "", err
@@ -568,7 +594,7 @@ func PersistEvaluation(ctx context.Context, client gh.Client, options PersistEva
 			if err := checkpoint.Advance("schedule_doer", "", limits, time.Now()); err != nil {
 				return "", err
 			}
-			target = "agent-doer.yml"
+			target = "gossoon:do"
 		}
 	case "contract_issue":
 		if err := checkpoint.Advance("contract_issue", "review/implementation.json", limits, time.Now()); err != nil {
@@ -579,15 +605,25 @@ func PersistEvaluation(ctx context.Context, client gh.Client, options PersistEva
 			return "", err
 		}
 	}
+	phaseLabel := ""
+	switch checkpoint.Phase {
+	case state.Complete:
+		phaseLabel = "gossoon:done"
+	case state.Blocked:
+		phaseLabel = "gossoon:blocked"
+	case state.AwaitingApproval:
+		phaseLabel = "gossoon:awaiting-approval"
+	}
 	checkpoint.NextAction = "task " + strings.ToLower(string(checkpoint.Phase))
 	key := ""
 	if target != "" {
-		key = fmt.Sprintf("%s:%s:%d:%d", checkpoint.JobGUID, strings.TrimSuffix(target, ".yml"), checkpoint.Step, checkpoint.CycleCount)
+		key = fmt.Sprintf("%s:%s:%d:%d", checkpoint.JobGUID, target, checkpoint.Step, checkpoint.CycleCount)
 		checkpoint.PendingDispatch = &state.PendingDispatch{
 			Target: target, Timestamp: time.Now().UTC().Format(time.RFC3339),
 			IdempotencyKey: key, ExpectedStateSHA: options.ExpectedStateSHA, DispatchAttempts: 1,
 		}
-		checkpoint.NextAction = "dispatch " + target
+		checkpoint.NextAction = "signal " + target
+		phaseLabel = target
 	} else {
 		checkpoint.PendingDispatch = nil
 	}
@@ -613,9 +649,17 @@ func PersistEvaluation(ctx context.Context, client gh.Client, options PersistEva
 	if err != nil {
 		return "", err
 	}
-	if target != "" {
-		if err := client.Dispatch(ctx, target, checkpoint.TaskID, checkpoint.JobGUID, stateSHA, key); err != nil {
-			return "", fmt.Errorf("dispatch %s: %w", target, err)
+	if checkpoint.Phase == state.Complete && checkpoint.IssueNumber > 0 {
+		_, err := client.CreatePullRequest(ctx, checkpoint.CandidateBranch,
+			"Gossoon: complete "+checkpoint.TaskID,
+			fmt.Sprintf("Closes #%d\n\nAutomated implementation for `%s`.", checkpoint.IssueNumber, checkpoint.TaskID))
+		if err != nil {
+			return "", fmt.Errorf("create completion pull request: %w", err)
+		}
+	}
+	if phaseLabel != "" {
+		if err := signalIssue(ctx, client, checkpoint, stateSHA, options.RunURL, phaseLabel, &contract); err != nil {
+			return "", err
 		}
 	}
 	return stateSHA, nil
@@ -790,4 +834,61 @@ Structured state in state.json is authoritative.
 `, checkpoint.TaskID, checkpoint.JobGUID, checkpoint.Phase, checkpoint.Step,
 		checkpoint.TotalSteps, checkpoint.ContractRevision, checkpoint.ContractSHA256,
 		checkpoint.CandidateRevision, checkpoint.NextAction)
+}
+
+func signalIssue(ctx context.Context, client gh.Client, checkpoint state.State, stateSHA, runURL, target string, contract *contracts.Contract) error {
+	if checkpoint.IssueNumber < 1 {
+		return nil
+	}
+	comment := renderStatusComment(checkpoint, stateSHA, runURL, contract)
+	if err := client.UpsertStatusComment(ctx, checkpoint.IssueNumber, comment); err != nil {
+		return fmt.Errorf("update issue status: %w", err)
+	}
+	if err := client.SwapPhaseLabel(ctx, checkpoint.IssueNumber, target); err != nil {
+		return fmt.Errorf("signal %s: %w", target, err)
+	}
+	return nil
+}
+
+func renderStatusComment(checkpoint state.State, stateSHA, runURL string, contract *contracts.Contract) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "## Gossoon status\n\n- Phase: `%s`\n- Step: `%d/%d` (attempt `%d`)\n- State: `%s` @ `%s`\n- Candidate: `%s`\n",
+		checkpoint.Phase, checkpoint.Step, checkpoint.TotalSteps, checkpoint.AttemptCount,
+		checkpoint.StateBranch, stateSHA, checkpoint.CandidateBranch)
+	if runURL != "" {
+		fmt.Fprintf(&b, "- Run: %s\n", runURL)
+	}
+	fmt.Fprintf(&b, "- Next action: %s\n", checkpoint.NextAction)
+	if checkpoint.Phase == state.AwaitingApproval && contract != nil {
+		b.WriteString("\n### Contract steps\n\n")
+		b.WriteString("```text\n")
+		for _, step := range contract.Steps {
+			fmt.Fprintf(&b, "Step %d: %s\n", step.ID, boundedInline(step.Summary))
+		}
+		b.WriteString("```\n\n### Acceptance test paths\n\n```text\n")
+		for _, test := range contract.TestFiles {
+			fmt.Fprintln(&b, test.Path)
+		}
+		b.WriteString("```\n")
+	}
+	const maxStatusBody = 30 << 10
+	body := b.String()
+	if len(body) <= maxStatusBody {
+		return body
+	}
+	runes := []rune(body)
+	for len([]byte(string(runes))) > maxStatusBody {
+		runes = runes[:len(runes)-1024]
+	}
+	return string(runes) + "\n... truncated ...\n"
+}
+
+func boundedInline(value string) string {
+	value = strings.Join(strings.Fields(value), " ")
+	value = strings.ReplaceAll(value, "`", "'")
+	const limit = 1000
+	if len(value) > limit {
+		value = value[:limit] + "..."
+	}
+	return value
 }
