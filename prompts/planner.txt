@@ -29,4 +29,7 @@ Strict controller rules (every violation fails validation):
 - Map every requirement ID ("R1".."Rn") in acceptance_tests[].requirement_ids.
   Set baseline to "fail" for tests verifying unimplemented behavior and "pass"
   only for checks expected to pass on the unmodified base tree.
+- When input includes previous_contract and review_feedback, preserve valid
+  parts of previous_contract and directly fix every error finding in
+  review_feedback.findings.
 - Never claim to have read a file or run a check without supplied evidence.

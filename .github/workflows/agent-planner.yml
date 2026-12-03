@@ -48,7 +48,7 @@ jobs:
     if: needs.resolve.outputs.proceed == 'true' && needs.resolve.outputs.action != 'approve'
     needs: resolve
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 120
     permissions:
       contents: read
     steps:
@@ -147,11 +147,38 @@ jobs:
                 --schema /control/schemas/review.schema.json \
                 --kind review --out /artifacts/review.json
             verdict=$(jq -er .verdict artifacts/review.json)
+            echo "::group::Contract review diagnostics (round $round/$max_rounds, verdict=$verdict)"
+            jq -r --slurpfile review artifacts/review.json '
+              ($review[0].findings // []) as $findings |
+              ([.requirements[].id]) as $req_ids |
+              "Steps planned (\(.steps | length)):",
+              (.steps[] | "  - step \(.id): \(.summary) [paths: \(.editable_paths | join(", "))]"),
+              "Test files planned (\(.test_files | length)):",
+              (.test_files[] | "  - \(.path) (step \(.step), \(.command_id), \(.content | length) bytes)"),
+              "Requirements status:",
+              (.requirements[] as $r |
+                ([.acceptance_tests[] | select(.requirement_ids | index($r.id)) | "\(.id)(step \(.step),\(.baseline))"]) as $tests |
+                ([$findings[] | select(.requirement_id == $r.id)]) as $rfindings |
+                if ($rfindings | length) == 0 then
+                  "  [OK] \($r.id): \($r.text) -> tests: \($tests | join(", "))"
+                else
+                  "  [FINDINGS] \($r.id): \($r.text) -> tests: \($tests | join(", "))",
+                  ($rfindings[] | "      - [\(.severity)] \(.summary)\(if (.file_path // "") != "" then " (\(.file_path))" else "" end)")
+                end
+              ),
+              ([$findings[] | select(.requirement_id as $id | ($req_ids | index($id)) == null)]) as $other |
+              if ($other | length) > 0 then
+                "Other findings:",
+                ($other[] | "  - [\(.severity)] \(.requirement_id): \(.summary)\(if (.file_path // "") != "" then " (\(.file_path))" else "" end)")
+              else empty end
+            ' artifacts/contract.json
+            echo "::endgroup::"
             if [ "$verdict" = approve ]; then
               approved=true
               break
             fi
             echo "::warning::Contract review round $round/$max_rounds returned verdict=$verdict"
+            cat artifacts/review.json >&2
             if [ "$verdict" != needs_changes ] || [ "$round" -ge "$max_rounds" ]; then
               break
             fi
@@ -163,7 +190,10 @@ jobs:
               > artifacts/revise-input.json
             planner_input=/artifacts/revise-input.json
           done
-          test "$approved" = true
+          if [ "$approved" != true ]; then
+            echo "::error::Contract was not approved after $round/$max_rounds round(s) (last verdict=${verdict:-unknown})" >&2
+            exit 1
+          fi
           printf '{"status":"baseline","summary":"planner baseline","edits":[],"check_ids":[]}\n' > artifacts/proposal.json
       - name: Review implemented candidate
         if: needs.resolve.outputs.action == 'evaluate'
@@ -208,6 +238,28 @@ jobs:
               --input /artifacts/review-input.json \
               --schema /control/schemas/review.schema.json \
               --kind review --out /artifacts/review.json
+          verdict=$(jq -er .verdict artifacts/review.json)
+          echo "::group::Implementation review diagnostics (step $step, verdict=$verdict)"
+          jq -r --slurpfile review artifacts/review.json '
+            ($review[0].findings // []) as $findings |
+            ([.requirements[].id]) as $req_ids |
+            "Requirements status:",
+            (.requirements[] as $r |
+              ([$findings[] | select(.requirement_id == $r.id)]) as $rfindings |
+              if ($rfindings | length) == 0 then
+                "  [OK] \($r.id): \($r.text)"
+              else
+                "  [FINDINGS] \($r.id): \($r.text)",
+                ($rfindings[] | "      - [\(.severity)] \(.summary)\(if (.file_path // "") != "" then " (\(.file_path))" else "" end)")
+              end
+            ),
+            ([$findings[] | select(.requirement_id as $id | ($req_ids | index($id)) == null)]) as $other |
+            if ($other | length) > 0 then
+              "Other findings:",
+              ($other[] | "  - [\(.severity)] \(.requirement_id): \(.summary)\(if (.file_path // "") != "" then " (\(.file_path))" else "" end)")
+            else empty end
+          ' artifacts/contract.json
+          echo "::endgroup::"
           {
             echo "candidate_sha=$candidate_sha"
             echo "step=$step"
@@ -217,6 +269,12 @@ jobs:
           name: proposal
           path: artifacts/
           if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: failure()
+        with:
+          name: proposal-debug
+          path: artifacts/
+          if-no-files-found: ignore
     outputs:
       job_guid: ${{ steps.identity.outputs.job_guid }}
       task_id: ${{ steps.identity.outputs.task_id }}
