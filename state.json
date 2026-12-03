@@ -1,0 +1,65 @@
+{
+  "schema_version": 2,
+  "task_id": "issue-1",
+  "job_guid": "030e280a-2286-5ff1-b402-01ae8cb68314",
+  "issue_number": 1,
+  "state_branch": "gossoon/state/030e280a-2286-5ff1-b402-01ae8cb68314",
+  "candidate_branch": "agent/issue-1/030e280a-2286-5ff1-b402-01ae8cb68314",
+  "phase": "AWAITING_APPROVAL",
+  "step": 0,
+  "total_steps": 5,
+  "cycle_count": 3,
+  "attempt_count": 0,
+  "contract_revision": 1,
+  "contract_sha256": "04292f08e5da0c4c65b983b110ebc3e057ba2a9568da58384c8490cd65551b38",
+  "acceptance_sha256": "fbe81305c08195afa8b3c3bd86782e309c4017ea07278f3850582fbf9d2a8602",
+  "source_revision": "f58df5c6c256748d8847d607a237b82be53bbacd",
+  "candidate_revision": "f58df5c6c256748d8847d607a237b82be53bbacd",
+  "prompt_revision": "42ed11418890d82159ae44ee3553afe9c96baf7e63e8b88b86614971020c49c7",
+  "profile_revision": "0d2108c5d1d644624f57f92e795fa174ac722a847ca116ef9ecdd82e52e7cb04",
+  "policy_revision": "f49e7918c29af36e4d34a5aa5ae50af0eb287cf1d0221d2f8a2dfc8bf7b21acf",
+  "runtime_digest": "ghcr.io/groovy-sky/gossoon-runtime:latest",
+  "model_digest": "ghcr.io/groovy-sky/gossoon-nemotron:latest",
+  "provenance": {
+    "contract_reviewer_profile": "c7e3d742520ea68d22e91d9bb306be32ecfeb665c97caecbd622ec5dc6c6a641",
+    "contract_reviewer_prompt": "c82a2a8693a928e2d3fffdcd01d058d64e795698c8c92dea5f44b4c895ffed58",
+    "controller_image": "ghcr.io/groovy-sky/gossoon-controller:latest",
+    "doer_model_image": "ghcr.io/groovy-sky/gossoon-qwen:latest",
+    "doer_profile": "92c7350d370e33b5f18ce83554abe31c830e1f4048c5775b51f83bf3d7937002",
+    "doer_prompt": "a882e0dee447fb9dd68ee011765fe07bdde3291142442d81abfda8c45dff1c6f",
+    "implementation_review_profile": "f39a4b10d1444057a9ce293244c7fd5f2f3fe631d63cc029fdb5a309924c239a",
+    "implementation_review_prompt": "d0a39481b8a12c8b3803c99ba223117974886ee514a3934d206292435b3bc19f",
+    "planner_model_image": "ghcr.io/groovy-sky/gossoon-nemotron:latest",
+    "planner_profile": "0d2108c5d1d644624f57f92e795fa174ac722a847ca116ef9ecdd82e52e7cb04",
+    "planner_prompt": "42ed11418890d82159ae44ee3553afe9c96baf7e63e8b88b86614971020c49c7",
+    "runtime_image": "ghcr.io/groovy-sky/gossoon-runtime:latest",
+    "task_file_sha256": "e7e93d80a1398a577900d4e5124493d7948e7f726b58c7c356cc04b1f6db8fd7"
+  },
+  "next_action": "await maintainer approval",
+  "history": [
+    {
+      "timestamp": "2026-12-03T21:36:48Z",
+      "from": "SPECIFYING",
+      "to": "CONTRACT_REVIEW",
+      "event": "contract_proposed",
+      "revision": 1,
+      "evidence_ref": "evidence/contract_proposed.json"
+    },
+    {
+      "timestamp": "2026-12-03T21:36:48Z",
+      "from": "CONTRACT_REVIEW",
+      "to": "BASELINE_VALIDATION",
+      "event": "review_approved",
+      "revision": 2,
+      "evidence_ref": "evidence/review_approved.json"
+    },
+    {
+      "timestamp": "2026-12-03T21:36:48Z",
+      "from": "BASELINE_VALIDATION",
+      "to": "AWAITING_APPROVAL",
+      "event": "baseline_valid",
+      "revision": 3,
+      "evidence_ref": "evidence/baseline_valid.json"
+    }
+  ]
+}
