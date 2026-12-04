@@ -1,14 +1,23 @@
 package tests
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
+
+	"github.com/groovy-sky/gossoon/internal/mcpproto"
+	"github.com/groovy-sky/gossoon/internal/mcpserver"
 )
 
 func TestWorkflowImageReferences(t *testing.T) {
@@ -37,7 +46,7 @@ func TestWorkflowImageReferences(t *testing.T) {
 	validation := regexp.MustCompile(`\[\[ "\$(\w+)" =~ (\S+) \]\]`)
 	for _, workflow := range []string{
 		"agent-planner.yml", "agent-doer.yml", "agent-watchdog.yml",
-		"verify-candidate.yml", "build-model.yml",
+		"verify-candidate.yml", "build-model.yml", "test-coreutils.yml",
 	} {
 		data := read(t, filepath.Join(root, ".github", "workflows", workflow))
 		matches := validation.FindAllStringSubmatch(data, -1)
@@ -161,6 +170,7 @@ func TestWorkflowsWaitForModelReadiness(t *testing.T) {
 		{".github/workflows/agent-planner.yml", `bash scripts/wait-for-model.sh "$model_container"`, 2},
 		{".github/workflows/agent-doer.yml", `bash control/scripts/wait-for-model.sh "$model_container"`, 1},
 		{"scripts/model-acceptance.sh", `bash "$(dirname "$0")/wait-for-model.sh" "$container"`, 1},
+		{"scripts/test-coreutils-mcp.sh", `bash "$(dirname "$0")/wait-for-model.sh" "$container"`, 1},
 	} {
 		if got := strings.Count(read(t, filepath.Join(root, tc.path)), tc.call); got != tc.count {
 			t.Errorf("%s readiness calls = %d, want %d", tc.path, got, tc.count)
@@ -492,10 +502,37 @@ func TestPublicContributionWorkflowIsReadOnly(t *testing.T) {
 func TestModelImagesUsePinnedSources(t *testing.T) {
 	root := repositoryRoot(t)
 	model := read(t, filepath.Join(root, "containers", "model.Dockerfile"))
-	for _, required := range []string{`"--ctx-size"`, `"16384"`} {
+	for _, required := range []string{
+		`"--ctx-size"`, `"16384"`,
+		`/usr/local/bin/coreutils-mcp`, `./cmd/coreutils-mcp`,
+		`"--mcp-servers-config"`, `"/etc/gossoon/mcp-servers.json"`,
+		`"--allow-unauthenticated-tools"`,
+	} {
 		if !strings.Contains(model, required) {
 			t.Errorf("model.Dockerfile does not configure %s", required)
 		}
+	}
+	if !regexp.MustCompile(`(?m)^FROM golang:[^\s]+@sha256:[0-9a-f]{64} AS coreutils-builder$`).MatchString(model) {
+		t.Error("model.Dockerfile coreutils-builder stage must use a digest-pinned golang base image")
+	}
+	var mcpConfig struct {
+		MCPServers map[string]struct {
+			Command string   `json:"command"`
+			Args    []string `json:"args"`
+		} `json:"mcpServers"`
+	}
+	if err := json.Unmarshal([]byte(read(t, filepath.Join(root, "containers", "mcp-servers.json"))), &mcpConfig); err != nil {
+		t.Fatalf("parse containers/mcp-servers.json: %v", err)
+	}
+	coreutilsServer, ok := mcpConfig.MCPServers["coreutils"]
+	if !ok {
+		t.Fatal("containers/mcp-servers.json missing coreutils MCP server entry")
+	}
+	if coreutilsServer.Command != "/usr/local/bin/coreutils-mcp" {
+		t.Errorf("coreutils MCP command = %q, want /usr/local/bin/coreutils-mcp", coreutilsServer.Command)
+	}
+	if strings.Join(coreutilsServer.Args, " ") != "--workspace /workspace --transport stdio" {
+		t.Errorf("coreutils MCP args = %v, want [--workspace /workspace --transport stdio]", coreutilsServer.Args)
 	}
 	for _, name := range []string{"runtime.Dockerfile", "controller.Dockerfile", "verifier.Dockerfile"} {
 		data := read(t, filepath.Join(root, "containers", name))
@@ -511,5 +548,187 @@ func TestModelImagesUsePinnedSources(t *testing.T) {
 		if !regexp.MustCompile(`"chat_template_sha256": "[0-9a-f]{64}"`).MatchString(data) {
 			t.Errorf("%s has no chat template checksum", name)
 		}
+	}
+}
+
+func TestCoreutilsMCPTestScript(t *testing.T) {
+	root := repositoryRoot(t)
+	workspace := t.TempDir()
+	mcpSrv, err := mcpserver.New(workspace, mcpserver.DefaultLimits(), log.New(io.Discard, "", 0))
+	if err != nil {
+		t.Fatalf("mcpserver.New: %v", err)
+	}
+	mcpHTTP := httptest.NewServer(mcpSrv.HTTPHandler(mcpserver.HTTPOptions{}))
+	t.Cleanup(mcpHTTP.Close)
+
+	callMCP := func(body string) mcpproto.Message {
+		req, err := http.NewRequest(http.MethodPost, mcpHTTP.URL+mcpserver.DefaultHTTPPath, strings.NewReader(body))
+		if err != nil {
+			t.Fatalf("new mcp request: %v", err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("do mcp request: %v", err)
+		}
+		defer resp.Body.Close()
+		var msg mcpproto.Message
+		if err := json.NewDecoder(resp.Body).Decode(&msg); err != nil {
+			t.Fatalf("decode mcp response: %v", err)
+		}
+		return msg
+	}
+
+	var turn atomic.Int32
+	fakeLlama := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/tools":
+			msg := callMCP(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+			var listed mcpproto.ListToolsResult
+			if err := json.Unmarshal(msg.Result, &listed); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			out := make([]map[string]any, 0, len(listed.Tools))
+			for _, tool := range listed.Tools {
+				out = append(out, map[string]any{
+					"tool": "coreutils_" + tool.Name,
+					"definition": map[string]any{
+						"type": "function",
+						"function": map[string]any{
+							"name":        "coreutils_" + tool.Name,
+							"description": tool.Description,
+							"parameters":  tool.InputSchema,
+						},
+					},
+				})
+			}
+			_ = json.NewEncoder(w).Encode(out)
+
+		case r.Method == http.MethodPost && r.URL.Path == "/tools":
+			var req struct {
+				Tool   string          `json:"tool"`
+				Params json.RawMessage `json:"params"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			toolName := strings.TrimPrefix(req.Tool, "coreutils_")
+			rpcReq, _ := json.Marshal(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      2,
+				"method":  "tools/call",
+				"params": map[string]any{
+					"name":      toolName,
+					"arguments": req.Params,
+				},
+			})
+			msg := callMCP(string(rpcReq))
+			var result mcpproto.CallToolResult
+			_ = json.Unmarshal(msg.Result, &result)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"plain_text_response": result.Text(),
+			})
+
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/chat/completions":
+			n := turn.Add(1)
+			var resp map[string]any
+			switch n {
+			case 1:
+				resp = map[string]any{
+					"choices": []map[string]any{{
+						"finish_reason": "tool_calls",
+						"message": map[string]any{
+							"role": "assistant",
+							"tool_calls": []map[string]any{
+								{
+									"id":   "call_1",
+									"type": "function",
+									"function": map[string]any{
+										"name":      "coreutils_grep",
+										"arguments": `{"path":"src/secret.txt","pattern":"TOKEN="}`,
+									},
+								},
+								{
+									"id":   "call_2",
+									"type": "function",
+									"function": map[string]any{
+										"name":      "coreutils_cat",
+										"arguments": `{"path":"items.txt"}`,
+									},
+								},
+							},
+						},
+					}},
+				}
+			case 2:
+				resp = map[string]any{
+					"choices": []map[string]any{{
+						"finish_reason": "tool_calls",
+						"message": map[string]any{
+							"role": "assistant",
+							"tool_calls": []map[string]any{{
+								"id":   "call_3",
+								"type": "function",
+								"function": map[string]any{
+									"name":      "coreutils_coreutils_run",
+									"arguments": `{"command":"sort","stdin":"cherry\napple\nbanana\n"}`,
+								},
+							}},
+						},
+					}},
+				}
+			case 3:
+				resp = map[string]any{
+					"choices": []map[string]any{{
+						"finish_reason": "tool_calls",
+						"message": map[string]any{
+							"role": "assistant",
+							"tool_calls": []map[string]any{{
+								"id":   "call_4",
+								"type": "function",
+								"function": map[string]any{
+									"name":      "coreutils_write_file",
+									"arguments": `{"path":"result.txt","content":"TOKEN=GOS-4242\napple\nbanana\ncherry\n","overwrite":true}`,
+								},
+							}},
+						},
+					}},
+				}
+			default:
+				resp = map[string]any{
+					"choices": []map[string]any{{
+						"finish_reason": "stop",
+						"message": map[string]any{
+							"role":    "assistant",
+							"content": "Wrote result.txt with the token and sorted items.",
+						},
+					}},
+				}
+			}
+			var buf bytes.Buffer
+			_ = json.NewEncoder(&buf).Encode(resp)
+			_, _ = w.Write(buf.Bytes())
+
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(fakeLlama.Close)
+
+	script := filepath.Join(root, "scripts", "test-coreutils-mcp.sh")
+	cmd := exec.Command("bash", script, "ghcr.io/groovy-sky/gossoon-qwen:latest", "qwen")
+	cmd.Env = append(os.Environ(),
+		"GOSSOON_TEST_ENDPOINT="+fakeLlama.URL,
+		"GOSSOON_TEST_WORKSPACE="+workspace,
+	)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("test-coreutils-mcp.sh failed: %v\n%s", err, output)
+	}
+	if !strings.Contains(string(output), "All coreutils MCP functional and confinement evaluations passed.") {
+		t.Fatalf("unexpected script output:\n%s", output)
 	}
 }

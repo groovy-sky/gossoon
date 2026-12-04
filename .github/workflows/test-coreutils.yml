@@ -1,0 +1,54 @@
+name: Test coreutils MCP
+
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: "Model image to test"
+        required: true
+        type: choice
+        default: qwen
+        options:
+          - qwen
+          - nemotron
+      model_image:
+        description: "Optional GHCR model image override (blank uses repo variable or :latest)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  test-coreutils:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Resolve and validate model image
+        id: image
+        env:
+          MODEL: ${{ inputs.model }}
+          OVERRIDE_IMAGE: ${{ inputs.model_image }}
+          QWEN_IMAGE: ${{ vars.GOSSOON_QWEN_IMAGE }}
+          NEMOTRON_IMAGE: ${{ vars.GOSSOON_NEMOTRON_IMAGE }}
+        run: |
+          case "$MODEL" in
+            qwen) MODEL_IMAGE="${OVERRIDE_IMAGE:-${QWEN_IMAGE:-ghcr.io/${GITHUB_REPOSITORY_OWNER}/gossoon-qwen:latest}}" ;;
+            nemotron) MODEL_IMAGE="${OVERRIDE_IMAGE:-${NEMOTRON_IMAGE:-ghcr.io/${GITHUB_REPOSITORY_OWNER}/gossoon-nemotron:latest}}" ;;
+            *) echo "::error::unsupported model: $MODEL" >&2; exit 1 ;;
+          esac
+          [[ "$MODEL_IMAGE" =~ ^ghcr\.io/[a-z0-9._-]+(/[a-z0-9._-]+)+(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(@sha256:[0-9a-f]{64})?$ ]]
+          echo "model_image=$MODEL_IMAGE" >> "$GITHUB_OUTPUT"
+      - name: Pull model image
+        env:
+          MODEL_IMAGE: ${{ steps.image.outputs.model_image }}
+        run: docker pull "$MODEL_IMAGE"
+      - name: Ask model to use coreutils MCP tools and evaluate with bash
+        env:
+          MODEL_IMAGE: ${{ steps.image.outputs.model_image }}
+          MODEL: ${{ inputs.model }}
+        run: bash scripts/test-coreutils-mcp.sh "$MODEL_IMAGE" "$MODEL"

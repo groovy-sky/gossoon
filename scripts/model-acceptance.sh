@@ -109,3 +109,19 @@ jq -e '
   .choices[0].message.tool_calls[0].function.name == "record_value" and
   (.choices[0].message.tool_calls[0].function.arguments | fromjson | .value == 7)
 ' <<<"$tool_completion" >/dev/null
+
+mcp_tools=$(curl --fail --silent --show-error http://127.0.0.1:8080/tools)
+jq -e '
+  [.[ ] | (.tool // .definition.function.name // "")] as $names |
+  ($names | index("coreutils_pwd")) != null and
+  ($names | index("coreutils_coreutils_run")) != null
+' <<<"$mcp_tools" >/dev/null
+
+mcp_call=$(curl --fail --silent --show-error \
+  -H 'Content-Type: application/json' \
+  -d '{"tool":"coreutils_coreutils_run","params":{"command":"sort","stdin":"b\na\n"}}' \
+  http://127.0.0.1:8080/tools)
+jq -e '
+  (has("error") | not) and
+  ([.. | strings | select(contains("a\nb\n") or contains("a\\nb\\n"))] | length > 0)
+' <<<"$mcp_call" >/dev/null

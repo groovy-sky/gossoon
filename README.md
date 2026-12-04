@@ -42,8 +42,10 @@ go vet ./...
 ## Layout
 
 - `cmd/gossoon`: trusted command-line controller
-- `internal/`: state, contract, inference, tool, evidence, verification, and
-  GitHub orchestration
+- `cmd/coreutils-mcp`: standalone bounded coreutils MCP server binary bundled in
+  model images at `/usr/local/bin/coreutils-mcp`
+- `internal/`: state, contract, inference, tool, coreutils MCP, evidence,
+  verification, and GitHub orchestration
 - `schemas/`: strict controller data schemas
 - `policy/`: non-overridable execution and approval limits
 - `profiles/`, `prompts/`: versioned role configuration

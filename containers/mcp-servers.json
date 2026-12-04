@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "coreutils": {
+      "command": "/usr/local/bin/coreutils-mcp",
+      "args": [
+        "--workspace",
+        "/workspace",
+        "--transport",
+        "stdio"
+      ]
+    }
+  }
+}
