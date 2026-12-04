@@ -95,12 +95,12 @@ jq -e '
 echo "::endgroup::"
 
 system_prompt="You are a concise tool-using assistant. You have access to coreutils_* workspace tools confined to /workspace. Always use the provided tools to inspect files, transform text, and write files. Do not guess file contents."
-user_prompt="Perform these steps in the workspace using your coreutils_* tools:
-1. Search src/secret.txt for the line starting with TOKEN= using coreutils_grep (or read it with coreutils_cat).
-2. Read items.txt and sort its lines alphabetically (you may use coreutils_coreutils_run with command \"sort\").
+user_prompt="Perform these steps in order in the workspace using your coreutils_* tools:
+1. Search src/secret.txt for the line starting with TOKEN= using coreutils_grep.
+2. Read the contents of items.txt using coreutils_cat. Then sort those file contents alphabetically using coreutils_coreutils_run with command \"sort\" and passing the file's text contents (NOT the filename \"items.txt\") in stdin.
 3. Write result.txt using coreutils_write_file (set overwrite: true if needed) containing:
    - First line: the exact TOKEN=... line found in src/secret.txt
-   - Following lines: the sorted lines from items.txt, one per line.
+   - Following lines: the sorted lines from items.txt, one per line, ending with a newline.
 After writing result.txt, reply briefly confirming completion."
 
 messages=$(jq -n \
@@ -228,6 +228,7 @@ fi
 
 echo "Contents of result.txt:"
 cat "$result_file"
+echo ""
 
 if ! grep -qx 'TOKEN=GOS-4242' "$result_file"; then
   echo "::error::result.txt is missing expected line TOKEN=GOS-4242" >&2
