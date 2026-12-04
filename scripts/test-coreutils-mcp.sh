@@ -97,7 +97,7 @@ echo "::endgroup::"
 system_prompt="You are a concise tool-using assistant. You have access to coreutils_* workspace tools confined to /workspace. Always use the provided tools to inspect files, transform text, and write files. Do not guess file contents."
 user_prompt="Perform these steps in order in the workspace using your coreutils_* tools:
 1. Search src/secret.txt for the line starting with TOKEN= using coreutils_grep.
-2. Read the contents of items.txt using coreutils_cat. Then sort those file contents alphabetically using coreutils_coreutils_run with command \"sort\" and passing the file's text contents (NOT the filename \"items.txt\") in stdin.
+2. Read the contents of items.txt using coreutils_cat. Then sort those lines alphabetically using coreutils_coreutils_run with command \"sort\", passing the file's text contents (NOT the filename \"items.txt\") in stdin with real newline characters separating each item (do not double-escape newlines).
 3. Write result.txt using coreutils_write_file (set overwrite: true if needed) containing:
    - First line: the exact TOKEN=... line found in src/secret.txt
    - Following lines: the sorted lines from items.txt, one per line, ending with a newline.
@@ -111,7 +111,10 @@ messages=$(jq -n \
     {role: "user", content: $usr}
   ]')
 
-thinking=false
+thinking=true
+if [ "$model" = qwen ]; then
+  thinking=false
+fi
 tool_calls_made=()
 final_content=""
 completed=false
@@ -129,7 +132,7 @@ for turn in $(seq 1 "$max_turns"); do
       tool_choice: "auto",
       temperature: 0.1,
       top_p: 0.95,
-      max_tokens: 1024,
+      max_tokens: 2048,
       stream: false,
       chat_template_kwargs: {enable_thinking: $thinking}
     }')
