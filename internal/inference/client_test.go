@@ -92,3 +92,97 @@ func TestCountChatTokensUsesRenderedPrompt(t *testing.T) {
 		t.Fatalf("count = %d", count)
 	}
 }
+
+func TestRunToolLoopDiscoversAndExecutesCoreutilsTools(t *testing.T) {
+	toolExecuted := false
+	turn := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/tools":
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{
+					"tool": "coreutils_ls",
+					"definition": map[string]any{
+						"type": "function",
+						"function": map[string]any{
+							"name":        "coreutils_ls",
+							"description": "List directory",
+							"parameters":  map[string]any{"type": "object", "properties": map[string]any{}},
+						},
+					},
+				},
+				{
+					"tool": "unrelated_tool",
+					"definition": map[string]any{
+						"type": "function",
+						"function": map[string]any{
+							"name": "unrelated_tool",
+						},
+					},
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/tools":
+			var req struct {
+				Tool string `json:"tool"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Errorf("decode tool exec: %v", err)
+			}
+			if req.Tool != "coreutils_ls" {
+				t.Errorf("unexpected tool call %q", req.Tool)
+			}
+			toolExecuted = true
+			_ = json.NewEncoder(w).Encode(map[string]any{"plain_text_response": `{"success":true,"output":"README.md\n"}`})
+		case r.URL.Path == "/apply-template":
+			_ = json.NewEncoder(w).Encode(map[string]any{"prompt": "rendered"})
+		case r.URL.Path == "/tokenize":
+			_ = json.NewEncoder(w).Encode(map[string]any{"tokens": []int{1, 2, 3}})
+		case r.URL.Path == "/v1/chat/completions":
+			turn++
+			if turn == 1 {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"choices": []any{map[string]any{
+						"finish_reason": "tool_calls",
+						"message": map[string]any{
+							"role": "assistant",
+							"tool_calls": []any{map[string]any{
+								"id":   "call_1",
+								"type": "function",
+								"function": map[string]any{
+									"name":      "coreutils_ls",
+									"arguments": `{}`,
+								},
+							}},
+						},
+					}},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []any{map[string]any{
+					"finish_reason": "stop",
+					"message":       map[string]any{"role": "assistant", "content": "Done inspecting."},
+				}},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	client := Client{Endpoint: server.URL, MaxInput: 100000, MaxOutput: 100000, SafetyTokens: 64}
+	profile := config.Profile{MaxOutputTokens: 256, ContextTokens: 4096, TimeoutSeconds: 5, RepeatPenalty: 1}
+	msgs, calls, err := client.RunToolLoop(context.Background(), profile, []Message{
+		{Role: "system", Content: "sys"},
+		{Role: "user", Content: "inspect"},
+	}, ToolLoopOptions{Prefix: "coreutils_", MaxRounds: 4, MaxToolCalls: 8})
+	if err != nil {
+		t.Fatalf("RunToolLoop failed: %v", err)
+	}
+	if !toolExecuted || calls != 1 {
+		t.Fatalf("expected 1 tool call executed, got executed=%v calls=%d", toolExecuted, calls)
+	}
+	if len(msgs) != 5 {
+		t.Fatalf("expected 5 conversation messages (sys, user, assistant+tool_call, tool, assistant), got %d", len(msgs))
+	}
+}

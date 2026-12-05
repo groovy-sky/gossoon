@@ -186,7 +186,7 @@ func TestHostReadContainerOutputsUseRunnerIdentity(t *testing.T) {
 		count int
 	}{
 		{"agent-planner.yml", 3},
-		{"agent-doer.yml", 1},
+		{"agent-doer.yml", 2},
 		{"verify-candidate.yml", 1},
 	} {
 		if got := strings.Count(read(t, filepath.Join(root, ".github", "workflows", tc.name)), user); got != tc.count {
@@ -504,7 +504,7 @@ func TestModelImagesUsePinnedSources(t *testing.T) {
 	model := read(t, filepath.Join(root, "containers", "model.Dockerfile"))
 	for _, required := range []string{
 		`"--ctx-size"`, `"16384"`,
-		`/usr/local/bin/coreutils-mcp`, `./cmd/coreutils-mcp`,
+		`/usr/local/bin/coreutils-mcp`,
 		`"--mcp-servers-config"`, `"/etc/gossoon/mcp-servers.json"`,
 		`"--allow-unauthenticated-tools"`,
 	} {
@@ -512,8 +512,14 @@ func TestModelImagesUsePinnedSources(t *testing.T) {
 			t.Errorf("model.Dockerfile does not configure %s", required)
 		}
 	}
-	if !regexp.MustCompile(`(?m)^FROM golang:[^\s]+@sha256:[0-9a-f]{64} AS coreutils-builder$`).MatchString(model) {
-		t.Error("model.Dockerfile coreutils-builder stage must use a digest-pinned golang base image")
+	runtime := read(t, filepath.Join(root, "containers", "runtime.Dockerfile"))
+	for _, required := range []string{`/usr/local/bin/coreutils-mcp`, `./cmd/coreutils-mcp`, `/etc/gossoon/mcp-servers.json`} {
+		if !strings.Contains(runtime, required) {
+			t.Errorf("runtime.Dockerfile does not configure %s", required)
+		}
+	}
+	if !regexp.MustCompile(`(?m)^FROM golang:[^\s]+@sha256:[0-9a-f]{64} AS coreutils-builder$`).MatchString(runtime) {
+		t.Error("runtime.Dockerfile coreutils-builder stage must use a digest-pinned golang base image")
 	}
 	var mcpConfig struct {
 		MCPServers map[string]struct {

@@ -6,6 +6,12 @@ on:
     branches: [main]
     paths:
       - containers/runtime.Dockerfile
+      - containers/mcp-servers.json
+      - cmd/coreutils-mcp/**
+      - internal/coreutils/**
+      - internal/jsonschema/**
+      - internal/mcpproto/**
+      - internal/mcpserver/**
       - models/runtime.lock.json
       - .github/workflows/build-runtime.yml
 

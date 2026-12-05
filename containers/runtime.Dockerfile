@@ -1,3 +1,16 @@
+FROM golang:1.24-bookworm@sha256:1a6d4452c65dea36aac2e2d606b01b4a029ec90cc1ae53890540ce6173ea77ac AS coreutils-builder
+WORKDIR /src
+ARG TARGETOS=linux
+ARG TARGETARCH=amd64
+COPY go.mod ./
+COPY cmd/coreutils-mcp ./cmd/coreutils-mcp
+COPY internal/coreutils ./internal/coreutils
+COPY internal/jsonschema ./internal/jsonschema
+COPY internal/mcpproto ./internal/mcpproto
+COPY internal/mcpserver ./internal/mcpserver
+RUN CGO_ENABLED=0 GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" GOTOOLCHAIN=local \
+    go build -trimpath -ldflags='-s -w' -o /out/coreutils-mcp ./cmd/coreutils-mcp
+
 FROM ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b AS build
 
 ARG LLAMA_COMMIT=caea914e9d05153aa32b96a846dca543e7cb16be
@@ -32,7 +45,16 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=build /src/build/bin/llama-server /usr/local/bin/llama-server
+COPY --from=coreutils-builder /out/coreutils-mcp /usr/local/bin/coreutils-mcp
+COPY containers/mcp-servers.json /etc/gossoon/mcp-servers.json
+RUN mkdir -p /workspace \
+    && chmod 0444 /etc/gossoon/mcp-servers.json \
+    && test -x /usr/local/bin/coreutils-mcp \
+    && printf '{"jsonrpc":"2.0","id":1,"method":"initialize"}\n' \
+       | /usr/local/bin/coreutils-mcp --workspace /workspace \
+       | grep -q '"coreutils-mcp"'
 
+VOLUME ["/workspace"]
 LABEL org.opencontainers.image.source="https://github.com/groovy-sky/gossoon"
-LABEL org.opencontainers.image.description="Pinned CPU-only llama.cpp server runtime"
+LABEL org.opencontainers.image.description="Pinned CPU-only llama.cpp server runtime with coreutils MCP"
 ENTRYPOINT ["/usr/local/bin/llama-server"]

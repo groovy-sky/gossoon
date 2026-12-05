@@ -1,13 +1,20 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"go/parser"
+	"go/token"
+	"io"
+	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -18,6 +25,7 @@ import (
 	gh "github.com/groovy-sky/gossoon/internal/github"
 	"github.com/groovy-sky/gossoon/internal/inference"
 	"github.com/groovy-sky/gossoon/internal/issues"
+	"github.com/groovy-sky/gossoon/internal/mcpserver"
 	"github.com/groovy-sky/gossoon/internal/state"
 	"github.com/groovy-sky/gossoon/internal/tools"
 	"github.com/groovy-sky/gossoon/internal/verification"
@@ -298,10 +306,16 @@ func runInfer(args []string) error {
 	promptPath := flags.String("prompt", "", "system prompt")
 	inputPath := flags.String("input", "", "untrusted input JSON")
 	taskPath := flags.String("task", "", "authoritative task JSON for contract validation (defaults to --input when --kind=contract)")
+	contractPath := flags.String("contract", "", "optional approved contract JSON (used to exclude untouched frozen test files when synthesizing workspace edits)")
 	schemaPath := flags.String("schema", "", "response schema JSON")
 	output := flags.String("out", "", "structured output")
 	kind := flags.String("kind", "", "contract, doer-result, or review")
 	maxAttempts := flags.Int("max-attempts", 3, "maximum validation-repair inference attempts")
+	useMCPTools := flags.Bool("use-mcp-tools", false, "run an MCP coreutils_* tool-calling phase before final structured JSON output")
+	mcpTools := flags.String("mcp-tools", "", "optional comma-separated list of coreutils tool names to expose (defaults to a compact per-role subset)")
+	workspaceDir := flags.String("workspace-dir", "", "optional local workspace/ directory (executes coreutils_* tools in-process when --use-mcp-tools is set)")
+	baseWorkspaceDir := flags.String("base-workspace-dir", "", "optional unmodified baseline workspace/ directory for synthesizing doer edits")
+	baseRevision := flags.String("base-revision", "", "candidate revision SHA for synthesized workspace edits")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -357,6 +371,17 @@ func runInfer(args []string) error {
 		baseUserContent = appendAuthoritativeTaskSummary(baseUserContent, task)
 	}
 
+	frozenTestContents := map[string]string{}
+	if *contractPath != "" {
+		var approved contracts.Contract
+		if err := config.DecodeFile(*contractPath, &approved); err != nil {
+			return fmt.Errorf("load contract %s: %w", *contractPath, err)
+		}
+		for _, tf := range approved.TestFiles {
+			frozenTestContents[tf.Path] = tf.Content
+		}
+	}
+
 	client := inference.Client{
 		Endpoint:     *endpoint,
 		MaxInput:     assets.Limits.MaxInferenceInputBytes,
@@ -364,7 +389,43 @@ func runInfer(args []string) error {
 		SafetyTokens: 512,
 	}
 
-	userContent := baseUserContent
+	conversation := []inference.Message{
+		{Role: "system", Content: string(prompt)},
+		{Role: "user", Content: baseUserContent},
+	}
+	if *useMCPTools {
+		allowedTools := splitList(*mcpTools)
+		if len(allowedTools) == 0 {
+			allowedTools = defaultRoleMCPTools(*role)
+		}
+		var localExec inference.ToolExecutor
+		if *workspaceDir != "" {
+			srv, srvErr := mcpserver.New(*workspaceDir, mcpserver.DefaultLimits(), log.New(io.Discard, "", 0))
+			if srvErr != nil {
+				return fmt.Errorf("init in-process coreutils server: %w", srvErr)
+			}
+			localExec = &localMCPExecutor{server: srv}
+		}
+		toolMessages, toolCalls, err := client.RunToolLoop(context.Background(), profile, conversation, inference.ToolLoopOptions{
+			Prefix:        "coreutils_",
+			AllowedTools:  allowedTools,
+			MaxRounds:     assets.Limits.MaxModelRounds,
+			MaxToolCalls:  assets.Limits.MaxToolCalls,
+			LocalExecutor: localExec,
+		})
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(os.Stderr, "gossoon: MCP tool phase completed (%d tool call(s), in-process=%t)\n", toolCalls, localExec != nil)
+		conversation = toolMessages
+		if toolCalls > 0 || len(conversation) > 2 {
+			conversation = append(conversation, inference.Message{
+				Role:    "user",
+				Content: "Now return only the final JSON object matching the required schema.",
+			})
+		}
+	}
+
 	var lastErr error
 	for attempt := 1; attempt <= attempts; attempt++ {
 		var destination any
@@ -379,11 +440,21 @@ func runInfer(args []string) error {
 			return fmt.Errorf("unknown result kind %q", *kind)
 		}
 
-		messages := []inference.Message{
-			{Role: "system", Content: string(prompt)},
-			{Role: "user", Content: userContent},
+		attemptMessages := append([]inference.Message(nil), conversation...)
+		if attempt > 1 && lastErr != nil {
+			feedback := fmt.Sprintf("Previous output failed controller validation (attempt %d/%d):\n%s\nFix every validation error and return one valid JSON object.",
+				attempt-1, attempts, lastErr.Error())
+			if len(attemptMessages) > 0 && attemptMessages[len(attemptMessages)-1].Role == "user" {
+				attemptMessages[len(attemptMessages)-1].Content = attemptMessages[len(attemptMessages)-1].Content + "\n\n" + feedback
+			} else {
+				attemptMessages = append(attemptMessages, inference.Message{
+					Role:    "user",
+					Content: feedback,
+				})
+			}
 		}
-		result, err := client.CompleteStructuredMessages(context.Background(), profile, messages, effectiveSchema, destination)
+
+		result, err := client.CompleteStructuredMessages(context.Background(), profile, attemptMessages, effectiveSchema, destination)
 		if err != nil {
 			if !errors.Is(err, inference.ErrInvalidModelOutput) {
 				return err
@@ -393,7 +464,14 @@ func runInfer(args []string) error {
 			outputBytes := result.Raw
 			switch value := destination.(type) {
 			case *contracts.Contract:
+				changed := false
+				if *workspaceDir != "" && hydrateContractTestsFromWorkspace(value, *workspaceDir) {
+					changed = true
+				}
 				if value.Normalize(task) {
+					changed = true
+				}
+				if changed {
 					encoded, marshalErr := json.MarshalIndent(value, "", "  ")
 					if marshalErr != nil {
 						return marshalErr
@@ -402,7 +480,21 @@ func runInfer(args []string) error {
 				}
 				lastErr = value.Validate(task, knownChecks)
 			case *contracts.DoerResult:
+				changed := false
+				if *workspaceDir != "" && *baseWorkspaceDir != "" && *baseRevision != "" && len(value.Edits) == 0 && value.Status == "ready_for_verification" {
+					synthesized, synthErr := synthesizeWorkspaceEdits(*baseWorkspaceDir, *workspaceDir, *baseRevision, frozenTestContents)
+					if synthErr != nil {
+						return synthErr
+					}
+					if len(synthesized) > 0 {
+						value.Edits = synthesized
+						changed = true
+					}
+				}
 				if value.Normalize() {
+					changed = true
+				}
+				if changed {
 					encoded, marshalErr := json.MarshalIndent(value, "", "  ")
 					if marshalErr != nil {
 						return marshalErr
@@ -419,12 +511,151 @@ func runInfer(args []string) error {
 		}
 
 		fmt.Fprintf(os.Stderr, "gossoon: infer attempt %d/%d failed validation: %v\n", attempt, attempts, lastErr)
-		if attempt < attempts {
-			userContent = fmt.Sprintf("%s\n\nPrevious output failed controller validation (attempt %d/%d):\n%s\nFix every validation error and return one valid JSON object.",
-				baseUserContent, attempt, attempts, lastErr.Error())
-		}
 	}
 	return fmt.Errorf("inference failed validation after %d attempt(s): %w", attempts, lastErr)
+}
+
+func defaultRoleMCPTools(role string) []string {
+	switch role {
+	case "planner":
+		return []string{"ls", "find", "cat", "grep", "mkdir", "write_file"}
+	case "executor":
+		return []string{"ls", "find", "cat", "grep", "mkdir", "write_file", "rm"}
+	default:
+		return []string{"ls", "find", "cat", "grep"}
+	}
+}
+
+type localMCPExecutor struct {
+	server *mcpserver.Server
+}
+
+func (e *localMCPExecutor) DiscoverTools(_ context.Context, prefix string, allowed []string) ([]any, error) {
+	allowedSet := make(map[string]bool, len(allowed))
+	for _, name := range allowed {
+		if trimmed := strings.TrimSpace(name); trimmed != "" {
+			allowedSet[trimmed] = true
+		}
+	}
+	listed := e.server.ListTools()
+	result := make([]any, 0, len(listed.Tools))
+	for _, tool := range listed.Tools {
+		exposed := prefix + tool.Name
+		if len(allowedSet) > 0 && !allowedSet[tool.Name] && !allowedSet[exposed] {
+			continue
+		}
+		var params map[string]any
+		if err := json.Unmarshal(tool.InputSchema, &params); err != nil {
+			params = map[string]any{"type": "object", "properties": map[string]any{}}
+		}
+		result = append(result, map[string]any{
+			"type": "function",
+			"function": map[string]any{
+				"name":        exposed,
+				"description": tool.Description,
+				"parameters":  params,
+			},
+		})
+	}
+	return result, nil
+}
+
+func (e *localMCPExecutor) ExecuteTool(ctx context.Context, name, rawArgs string) (string, error) {
+	toolName := strings.TrimPrefix(name, "coreutils_")
+	params := json.RawMessage("{}")
+	if trimmed := strings.TrimSpace(rawArgs); trimmed != "" && json.Valid([]byte(trimmed)) {
+		params = json.RawMessage(trimmed)
+	}
+	res := e.server.CallTool(ctx, toolName, params)
+	return res.Text(), nil
+}
+
+func hydrateContractTestsFromWorkspace(contract *contracts.Contract, workspaceDir string) bool {
+	changed := false
+	for i := range contract.TestFiles {
+		tf := &contract.TestFiles[i]
+		rel, ok := strings.CutPrefix(tf.Path, "workspace/")
+		if !ok || rel == "" {
+			continue
+		}
+		diskPath := filepath.Join(workspaceDir, filepath.FromSlash(rel))
+		diskBytes, err := os.ReadFile(diskPath)
+		if err != nil || len(bytes.TrimSpace(diskBytes)) == 0 {
+			continue
+		}
+		diskContent := string(diskBytes)
+		if strings.HasSuffix(tf.Path, ".go") {
+			fset := token.NewFileSet()
+			_, jsonErr := parser.ParseFile(fset, tf.Path, tf.Content, 0)
+			if jsonErr == nil {
+				continue
+			}
+			fsetDisk := token.NewFileSet()
+			if _, diskErr := parser.ParseFile(fsetDisk, tf.Path, diskContent, 0); diskErr == nil {
+				tf.Content = diskContent
+				changed = true
+			}
+		} else if strings.TrimSpace(tf.Content) == "" {
+			tf.Content = diskContent
+			changed = true
+		}
+	}
+	return changed
+}
+
+func synthesizeWorkspaceEdits(baseDir, workDir, baseRevision string, frozenTestContents map[string]string) ([]contracts.Edit, error) {
+	var relPaths []string
+	err := filepath.WalkDir(workDir, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		rel, err := filepath.Rel(workDir, p)
+		if err != nil {
+			return err
+		}
+		relPaths = append(relPaths, filepath.ToSlash(rel))
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("walk workspace %s: %w", workDir, err)
+	}
+	sort.Strings(relPaths)
+
+	var edits []contracts.Edit
+	for _, rel := range relPaths {
+		repoPath := "workspace/" + rel
+		workBytes, err := os.ReadFile(filepath.Join(workDir, filepath.FromSlash(rel)))
+		if err != nil {
+			return nil, fmt.Errorf("read workspace file %s: %w", rel, err)
+		}
+		if frozen, ok := frozenTestContents[repoPath]; ok && string(workBytes) == frozen {
+			continue
+		}
+		baseBytes, err := os.ReadFile(filepath.Join(baseDir, filepath.FromSlash(rel)))
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			edits = append(edits, contracts.Edit{
+				FilePath:     repoPath,
+				BaseRevision: baseRevision,
+				Replacements: []contracts.Replacement{{Old: "", New: string(workBytes)}},
+			})
+		case err != nil:
+			return nil, fmt.Errorf("read base workspace file %s: %w", rel, err)
+		case !bytes.Equal(baseBytes, workBytes):
+			edits = append(edits, contracts.Edit{
+				FilePath:     repoPath,
+				BaseRevision: baseRevision,
+				Replacements: []contracts.Replacement{{Old: string(baseBytes), New: string(workBytes)}},
+			})
+		}
+	}
+	return edits, nil
 }
 
 func specializeContractSchema(baseSchema []byte, task contracts.Task) ([]byte, error) {

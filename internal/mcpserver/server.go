@@ -171,6 +171,23 @@ func (s *Server) dispatch(ctx context.Context, output io.Writer, request mcpprot
 	}
 }
 
+// ListTools returns the MCP tool definitions exposed by this server.
+func (s *Server) ListTools() mcpproto.ListToolsResult {
+	return s.listTools()
+}
+
+// CallTool executes a named tool in-process with the supplied JSON arguments.
+func (s *Server) CallTool(ctx context.Context, name string, rawArgs json.RawMessage) mcpproto.CallToolResult {
+	raw, err := json.Marshal(mcpproto.CallToolParams{
+		Name:      name,
+		Arguments: rawArgs,
+	})
+	if err != nil {
+		return errorResult(mcpproto.ErrorInvalidArguments, "tool call parameters could not be encoded")
+	}
+	return s.callTool(ctx, raw)
+}
+
 func (s *Server) listTools() mcpproto.ListToolsResult {
 	names := s.ToolNames()
 	tools := make([]mcpproto.Tool, 0, len(names))
