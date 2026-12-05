@@ -2,16 +2,16 @@
   "schema_version": 1,
   "model_id": "Qwen3-4B-Instruct-2507",
   "gguf_repository": "Xylolabs/Qwen3-4B-Instruct-2507-GGUF",
-  "gguf_revision": "e255f408554c7935bb22aee3f21d1ed4f5e1d232",
+  "gguf_revision": "a7091bbf378abe30be04f64d25db05e89c3508c0",
   "filename": "Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
   "sha256": "0875a6bd5aa87c977f956637abde4d095f411a7d6847f92393029487f37a52ef",
   "size_bytes": 2497279520,
   "quantization": "Q4_K_M",
   "runtime_source_revision": "caea914e9d05153aa32b96a846dca543e7cb16be",
   "runtime_digest": "deployment-generated",
-  "chat_template_revision": "e255f408554c7935bb22aee3f21d1ed4f5e1d232",
+  "chat_template_revision": "a7091bbf378abe30be04f64d25db05e89c3508c0",
   "chat_template_sha256": "64f85b198065d0fba2a81f37e10ed68161ce2c19a754c7100e67e0ca2ee9c326",
   "license": "Apache-2.0",
-  "license_url": "https://huggingface.co/Xylolabs/Qwen3-4B-Instruct-2507-GGUF/resolve/e255f408554c7935bb22aee3f21d1ed4f5e1d232/LICENSE",
-  "provenance_url": "https://huggingface.co/Xylolabs/Qwen3-4B-Instruct-2507-GGUF/tree/e255f408554c7935bb22aee3f21d1ed4f5e1d232"
+  "license_url": "https://huggingface.co/Xylolabs/Qwen3-4B-Instruct-2507-GGUF/resolve/a7091bbf378abe30be04f64d25db05e89c3508c0/LICENSE",
+  "provenance_url": "https://huggingface.co/Xylolabs/Qwen3-4B-Instruct-2507-GGUF/tree/a7091bbf378abe30be04f64d25db05e89c3508c0"
 }
