@@ -183,7 +183,7 @@ func TestRunInferRejectsPersistentlyInvalidContract(t *testing.T) {
 	}
 }
 
-func TestRunInferSpecializesSchemaAndNormalizesContract(t *testing.T) {
+func TestRunInferParsesPlainTextContractWithoutJSONSchema(t *testing.T) {
 	repoRoot := filepath.Clean(filepath.Join("..", ".."))
 	dir := t.TempDir()
 	taskPath := filepath.Join(dir, "task.json")
@@ -198,26 +198,28 @@ func TestRunInferSpecializesSchemaAndNormalizesContract(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Simulate model punctuation drift + double-escaped Go newlines in test_files.
-	modelOutput := `{
-  "schema_version": 1,
-  "task_id": "golang-cli-tetris",
-  "requirements": [
-    {"id": "R1", "text": "First requirement,"},
-    {"id": "R2", "text": "Second requirement,"}
-  ],
-  "acceptance_tests": [
-    {"id": "T1", "command_id": "go-test", "requirement_ids": ["R1", "R2"], "step": 1, "baseline": "fail"}
-  ],
-  "test_files": [
-    {"path": "workspace/tetris/game_test.go", "content": "package tetris\\n\\nimport \"testing\"\\n\\nfunc TestGame(t *testing.T) {}\\n", "command_id": "go-test", "step": 1}
-  ],
-  "steps": [
-    {"id": 1, "summary": "Implement", "editable_paths": ["workspace/tetris"], "check_ids": ["go-test"]}
-  ]
-}`
+	modelOutput := `## STEP 1
+summary: Implement core game
+editable_paths: workspace/tetris
+check_ids: go-test
 
-	var sentSchema map[string]any
+## TEST T1
+step: 1
+command_id: go-test
+baseline: fail
+requirements: R1, R2
+
+## FILE workspace/tetris/game_test.go
+step: 1
+command_id: go-test
+` + "```go\n" + `package tetris
+
+import "testing"
+
+func TestGame(t *testing.T) {}
+` + "```\n"
+
+	var sawResponseFormat bool
 	calls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -227,17 +229,13 @@ func TestRunInferSpecializesSchemaAndNormalizesContract(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"tokens": []int{1, 2, 3}})
 		case "/v1/chat/completions":
 			calls++
-			var req struct {
-				ResponseFormat struct {
-					JSONSchema struct {
-						Schema map[string]any `json:"schema"`
-					} `json:"json_schema"`
-				} `json:"response_format"`
-			}
+			var req map[string]any
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				t.Errorf("decode completion request: %v", err)
 			}
-			sentSchema = req.ResponseFormat.JSONSchema.Schema
+			if _, hasRF := req["response_format"]; hasRF {
+				sawResponseFormat = true
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"choices": []any{map[string]any{
 					"message":       map[string]any{"role": "assistant", "content": modelOutput},
@@ -263,15 +261,13 @@ func TestRunInferSpecializesSchemaAndNormalizesContract(t *testing.T) {
 		"--out", outPath,
 	})
 	if err != nil {
-		t.Fatalf("runInfer should normalize punctuation drift and double-escaped Go on first attempt: %v", err)
+		t.Fatalf("runInfer should parse plain-text contract on first attempt: %v", err)
 	}
 	if calls != 1 {
 		t.Fatalf("expected 1 inference call, got %d", calls)
 	}
-	props := sentSchema["properties"].(map[string]any)
-	reqs := props["requirements"].(map[string]any)
-	if reqs["minItems"] != float64(2) || reqs["maxItems"] != float64(2) {
-		t.Errorf("expected specialized schema to enforce minItems=maxItems=2, got %v/%v", reqs["minItems"], reqs["maxItems"])
+	if sawResponseFormat {
+		t.Errorf("contract inference must not send response_format JSON schema to the model")
 	}
 	if err := runValidateContract([]string{"--task", taskPath, "--contract", outPath}); err != nil {
 		t.Fatalf("written contract failed validate-contract: %v", err)

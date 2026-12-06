@@ -106,6 +106,31 @@ func (c Client) CompleteStructured(ctx context.Context, profile config.Profile, 
 }
 
 func (c Client) CompleteStructuredMessages(ctx context.Context, profile config.Profile, messages []Message, schema json.RawMessage, dst any) (StructuredResult, error) {
+	responseFormat := map[string]any{
+		"type": "json_schema",
+		"json_schema": map[string]any{
+			"name":   "gossoon_result",
+			"strict": true,
+			"schema": json.RawMessage(schema),
+		},
+	}
+	result, err := c.completeMessages(ctx, profile, messages, responseFormat)
+	if err != nil {
+		return StructuredResult{}, err
+	}
+	if err := config.Decode(result.Raw, dst); err != nil {
+		return StructuredResult{}, fmt.Errorf("%w: %v", ErrInvalidModelOutput, err)
+	}
+	return result, nil
+}
+
+// CompleteTextMessages executes a plain-text completion without JSON-schema
+// response_format constraints, while preserving token budget and truncation checks.
+func (c Client) CompleteTextMessages(ctx context.Context, profile config.Profile, messages []Message) (StructuredResult, error) {
+	return c.completeMessages(ctx, profile, messages, nil)
+}
+
+func (c Client) completeMessages(ctx context.Context, profile config.Profile, messages []Message, responseFormat any) (StructuredResult, error) {
 	if c.MaxInput <= 0 || c.MaxOutput <= 0 {
 		return StructuredResult{}, fmt.Errorf("positive input and output limits are required")
 	}
@@ -123,23 +148,16 @@ func (c Client) CompleteStructuredMessages(ctx context.Context, profile config.P
 		return StructuredResult{}, fmt.Errorf("profile output and context token limits are required")
 	}
 	request := Request{
-		Messages:      messages,
-		Temperature:   profile.Temperature,
-		TopP:          profile.TopP,
-		MinP:          profile.MinP,
-		RepeatPenalty: profile.RepeatPenalty,
-		MaxTokens:     profile.MaxOutputTokens,
-		Stream:        false,
+		Messages:       messages,
+		Temperature:    profile.Temperature,
+		TopP:           profile.TopP,
+		MinP:           profile.MinP,
+		RepeatPenalty:  profile.RepeatPenalty,
+		MaxTokens:      profile.MaxOutputTokens,
+		Stream:         false,
+		ResponseFormat: responseFormat,
 		ChatTemplateKwargs: map[string]any{
 			"enable_thinking": profile.EnableThinking,
-		},
-		ResponseFormat: map[string]any{
-			"type": "json_schema",
-			"json_schema": map[string]any{
-				"name":   "gossoon_result",
-				"strict": true,
-				"schema": json.RawMessage(schema),
-			},
 		},
 	}
 	promptTokens, err := c.CountChatTokens(ctx, request.Messages)
@@ -209,12 +227,8 @@ func (c Client) CompleteStructuredMessages(ctx context.Context, profile config.P
 		return StructuredResult{}, fmt.Errorf("inference token budget exceeded: prompt=%d output=%d context=%d safety=%d",
 			completion.Usage.PromptTokens, profile.MaxOutputTokens, profile.ContextTokens, c.SafetyTokens)
 	}
-	raw := []byte(choice.Message.Content)
-	if err := config.Decode(raw, dst); err != nil {
-		return StructuredResult{}, fmt.Errorf("%w: %v", ErrInvalidModelOutput, err)
-	}
 	return StructuredResult{
-		Raw:              raw,
+		Raw:              []byte(choice.Message.Content),
 		PromptTokens:     completion.Usage.PromptTokens,
 		CompletionTokens: completion.Usage.CompletionTokens,
 		FinishReason:     choice.FinishReason,

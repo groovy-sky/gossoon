@@ -335,9 +335,12 @@ func runInfer(args []string) error {
 	if err != nil {
 		return err
 	}
-	schema, err := os.ReadFile(*schemaPath)
-	if err != nil {
-		return err
+	var schema []byte
+	if *kind != "contract" || *schemaPath != "" {
+		schema, err = os.ReadFile(*schemaPath)
+		if err != nil {
+			return err
+		}
 	}
 	attempts := *maxAttempts
 	if attempts < 1 {
@@ -350,7 +353,6 @@ func runInfer(args []string) error {
 	var task contracts.Task
 	var authoritativeTask *contracts.Task
 	knownChecks := make(map[string]struct{})
-	effectiveSchema := schema
 	if *kind == "contract" {
 		effectiveTaskPath := *taskPath
 		if effectiveTaskPath == "" {
@@ -365,9 +367,6 @@ func runInfer(args []string) error {
 		authoritativeTask = &task
 		for _, check := range verification.Registry() {
 			knownChecks[check.ID] = struct{}{}
-		}
-		if specialized, err := specializeContractSchema(schema, task); err == nil {
-			effectiveSchema = specialized
 		}
 	}
 	baseUserContent := inference.SanitizePromptInput(*kind, input, authoritativeTask)
@@ -420,31 +419,27 @@ func runInfer(args []string) error {
 		fmt.Fprintf(os.Stderr, "gossoon: MCP tool phase completed (%d tool call(s), in-process=%t)\n", toolCalls, localExec != nil)
 		conversation = toolMessages
 		if toolCalls > 0 || len(conversation) > 2 {
+			finalPrompt := "Now return only the final JSON object matching the required schema."
+			if *kind == "contract" {
+				finalPrompt = "Now return the complete contract plan using the required ## STEP, ## TEST, and ## FILE plain-text sections (do not output JSON)."
+			}
 			conversation = append(conversation, inference.Message{
 				Role:    "user",
-				Content: "Now return only the final JSON object matching the required schema.",
+				Content: finalPrompt,
 			})
 		}
 	}
 
 	var lastErr error
 	for attempt := 1; attempt <= attempts; attempt++ {
-		var destination any
-		switch *kind {
-		case "contract":
-			destination = &contracts.Contract{}
-		case "doer-result":
-			destination = &contracts.DoerResult{}
-		case "review":
-			destination = &contracts.Review{}
-		default:
-			return fmt.Errorf("unknown result kind %q", *kind)
-		}
-
 		attemptMessages := append([]inference.Message(nil), conversation...)
 		if attempt > 1 && lastErr != nil {
 			feedback := fmt.Sprintf("Previous output failed controller validation (attempt %d/%d):\n%s\nFix every validation error and return one valid JSON object.",
 				attempt-1, attempts, lastErr.Error())
+			if *kind == "contract" {
+				feedback = fmt.Sprintf("Previous output failed controller validation (attempt %d/%d):\n%s\nFix every validation error and return the complete plain-text plan with ## STEP, ## TEST, and ## FILE sections (do not output JSON).",
+					attempt-1, attempts, lastErr.Error())
+			}
 			if len(attemptMessages) > 0 && attemptMessages[len(attemptMessages)-1].Role == "user" {
 				attemptMessages[len(attemptMessages)-1].Content = attemptMessages[len(attemptMessages)-1].Content + "\n\n" + feedback
 			} else {
@@ -455,7 +450,43 @@ func runInfer(args []string) error {
 			}
 		}
 
-		result, err := client.CompleteStructuredMessages(context.Background(), profile, attemptMessages, effectiveSchema, destination)
+		if *kind == "contract" {
+			result, err := client.CompleteTextMessages(context.Background(), profile, attemptMessages)
+			if err != nil {
+				return err
+			}
+			contract, parseErr := contracts.ParseContractText(string(result.Raw), task)
+			if parseErr != nil {
+				lastErr = parseErr
+			} else {
+				if *workspaceDir != "" {
+					hydrateContractTestsFromWorkspace(&contract, *workspaceDir)
+				}
+				contract.Normalize(task)
+				lastErr = contract.Validate(task, knownChecks)
+				if lastErr == nil {
+					encoded, marshalErr := json.MarshalIndent(contract, "", "  ")
+					if marshalErr != nil {
+						return marshalErr
+					}
+					return os.WriteFile(*output, append(encoded, '\n'), 0o600)
+				}
+			}
+			fmt.Fprintf(os.Stderr, "gossoon: infer attempt %d/%d failed validation: %v\n", attempt, attempts, lastErr)
+			continue
+		}
+
+		var destination any
+		switch *kind {
+		case "doer-result":
+			destination = &contracts.DoerResult{}
+		case "review":
+			destination = &contracts.Review{}
+		default:
+			return fmt.Errorf("unknown result kind %q", *kind)
+		}
+
+		result, err := client.CompleteStructuredMessages(context.Background(), profile, attemptMessages, schema, destination)
 		if err != nil {
 			if !errors.Is(err, inference.ErrInvalidModelOutput) {
 				return err
@@ -464,22 +495,6 @@ func runInfer(args []string) error {
 		} else {
 			outputBytes := result.Raw
 			switch value := destination.(type) {
-			case *contracts.Contract:
-				changed := false
-				if *workspaceDir != "" && hydrateContractTestsFromWorkspace(value, *workspaceDir) {
-					changed = true
-				}
-				if value.Normalize(task) {
-					changed = true
-				}
-				if changed {
-					encoded, marshalErr := json.MarshalIndent(value, "", "  ")
-					if marshalErr != nil {
-						return marshalErr
-					}
-					outputBytes = encoded
-				}
-				lastErr = value.Validate(task, knownChecks)
 			case *contracts.DoerResult:
 				changed := false
 				if *workspaceDir != "" && *baseWorkspaceDir != "" && *baseRevision != "" && len(value.Edits) == 0 && value.Status == "ready_for_verification" {
@@ -657,45 +672,6 @@ func synthesizeWorkspaceEdits(baseDir, workDir, baseRevision string, frozenTestC
 		}
 	}
 	return edits, nil
-}
-
-func specializeContractSchema(baseSchema []byte, task contracts.Task) ([]byte, error) {
-	var root map[string]any
-	if err := json.Unmarshal(baseSchema, &root); err != nil {
-		return nil, err
-	}
-	props, ok := root["properties"].(map[string]any)
-	if !ok {
-		return baseSchema, nil
-	}
-	if task.TaskID != "" {
-		props["task_id"] = map[string]any{"const": task.TaskID}
-	}
-	if len(task.Requirements) > 0 {
-		reqIDs := make([]string, len(task.Requirements))
-		for i := range task.Requirements {
-			reqIDs[i] = fmt.Sprintf("R%d", i+1)
-		}
-		if reqs, ok := props["requirements"].(map[string]any); ok {
-			reqs["minItems"] = len(task.Requirements)
-			reqs["maxItems"] = len(task.Requirements)
-			if items, ok := reqs["items"].(map[string]any); ok {
-				if itemProps, ok := items["properties"].(map[string]any); ok {
-					itemProps["id"] = map[string]any{"enum": reqIDs}
-				}
-			}
-		}
-		if tests, ok := props["acceptance_tests"].(map[string]any); ok {
-			if items, ok := tests["items"].(map[string]any); ok {
-				if itemProps, ok := items["properties"].(map[string]any); ok {
-					if reqIDProp, ok := itemProps["requirement_ids"].(map[string]any); ok {
-						reqIDProp["items"] = map[string]any{"enum": reqIDs}
-					}
-				}
-			}
-		}
-	}
-	return json.Marshal(root)
 }
 
 func runApplyProposal(args []string) error {
