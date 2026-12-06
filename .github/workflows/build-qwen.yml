@@ -7,14 +7,30 @@ on:
         description: "Runtime image tag only (blank uses latest)"
         required: false
         type: string
+  push:
+    branches: [main]
+    paths:
+      - containers/model.Dockerfile
+      - models/qwen.lock.json
+      - scripts/model-acceptance.sh
+      - .github/workflows/build-model.yml
+      - .github/workflows/build-qwen.yml
+  workflow_run:
+    workflows: ["Build llama runtime"]
+    types: [completed]
+    branches: [main]
 
 permissions:
   contents: read
   packages: write
 
+concurrency:
+  group: build-qwen
+  cancel-in-progress: false
+
 jobs:
   runtime:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-24.04
     outputs:
       image: ${{ steps.reference.outputs.image }}
@@ -31,7 +47,7 @@ jobs:
           echo "image=ghcr.io/$GITHUB_REPOSITORY_OWNER/gossoon-runtime:$RUNTIME_TAG" >> "$GITHUB_OUTPUT"
 
   build:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
     needs: runtime
     uses: ./.github/workflows/build-model.yml
     with:

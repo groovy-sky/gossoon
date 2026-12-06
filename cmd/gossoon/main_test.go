@@ -105,6 +105,12 @@ func TestRunInferValidatesAndRepairsContract(t *testing.T) {
 	if !strings.Contains(secondUserPrompt, "test_files/go_test_greeter.go") {
 		t.Errorf("expected repair feedback to include invalid path error, got: %s", secondUserPrompt)
 	}
+	if !strings.Contains(secondUserPrompt, "task_id: fixture-greeter") || !strings.Contains(secondUserPrompt, "- R1: Return a greeting.") {
+		t.Errorf("expected normalized plain-text task prompt, got: %s", secondUserPrompt)
+	}
+	if strings.Contains(secondUserPrompt, "source_revision") {
+		t.Errorf("expected source_revision to be filtered out of LLM prompt, got: %s", secondUserPrompt)
+	}
 	data, err := os.ReadFile(outPath)
 	if err != nil {
 		t.Fatalf("read output contract: %v", err)

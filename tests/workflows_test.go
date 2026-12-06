@@ -246,6 +246,38 @@ func TestModelRuntimeTags(t *testing.T) {
 	}
 }
 
+func TestModelWorkflowsChainAfterRuntimeBuild(t *testing.T) {
+	root := repositoryRoot(t)
+	runtime := read(t, filepath.Join(root, ".github", "workflows", "build-runtime.yml"))
+	if !strings.Contains(runtime, "name: Build llama runtime") {
+		t.Fatal("build-runtime.yml name changed; update workflow_run triggers in model workflows")
+	}
+	for _, tc := range []struct {
+		file string
+		lock string
+	}{
+		{"build-nemotron.yml", "models/nemotron.lock.json"},
+		{"build-qwen.yml", "models/qwen.lock.json"},
+	} {
+		t.Run(tc.file, func(t *testing.T) {
+			wf := read(t, filepath.Join(root, ".github", "workflows", tc.file))
+			for _, required := range []string{
+				"workflow_run:",
+				`workflows: ["Build llama runtime"]`,
+				"types: [completed]",
+				"branches: [main]",
+				"github.event.workflow_run.conclusion == 'success'",
+				"containers/model.Dockerfile",
+				tc.lock,
+			} {
+				if !strings.Contains(wf, required) {
+					t.Errorf("%s missing %q", tc.file, required)
+				}
+			}
+		})
+	}
+}
+
 func testRuntimeTag(t *testing.T, name string) {
 	workflow := read(t, filepath.Join(repositoryRoot(t), ".github", "workflows", name))
 	for _, required := range []string{

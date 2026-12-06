@@ -348,9 +348,9 @@ func runInfer(args []string) error {
 	}
 
 	var task contracts.Task
+	var authoritativeTask *contracts.Task
 	knownChecks := make(map[string]struct{})
 	effectiveSchema := schema
-	baseUserContent := string(input)
 	if *kind == "contract" {
 		effectiveTaskPath := *taskPath
 		if effectiveTaskPath == "" {
@@ -362,14 +362,15 @@ func runInfer(args []string) error {
 		if err := task.Validate(); err != nil {
 			return fmt.Errorf("invalid authoritative task: %w", err)
 		}
+		authoritativeTask = &task
 		for _, check := range verification.Registry() {
 			knownChecks[check.ID] = struct{}{}
 		}
 		if specialized, err := specializeContractSchema(schema, task); err == nil {
 			effectiveSchema = specialized
 		}
-		baseUserContent = appendAuthoritativeTaskSummary(baseUserContent, task)
 	}
+	baseUserContent := inference.SanitizePromptInput(*kind, input, authoritativeTask)
 
 	frozenTestContents := map[string]string{}
 	if *contractPath != "" {
@@ -695,18 +696,6 @@ func specializeContractSchema(baseSchema []byte, task contracts.Task) ([]byte, e
 		}
 	}
 	return json.Marshal(root)
-}
-
-func appendAuthoritativeTaskSummary(base string, task contracts.Task) string {
-	var b strings.Builder
-	b.WriteString(strings.TrimRight(base, "\n"))
-	b.WriteString("\n\nAuthoritative task contract keys (copy exactly):\n")
-	fmt.Fprintf(&b, "- task_id: %q\n", task.TaskID)
-	fmt.Fprintf(&b, "- requirement_count: %d\n", len(task.Requirements))
-	for i, text := range task.Requirements {
-		fmt.Fprintf(&b, "- R%d: %q\n", i+1, text)
-	}
-	return b.String()
 }
 
 func runApplyProposal(args []string) error {
