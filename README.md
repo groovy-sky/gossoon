@@ -49,9 +49,9 @@ go vet ./...
 - `schemas/`: strict controller data schemas
 - `policy/`: non-overridable execution and approval limits
 - `profiles/`, `prompts/`: versioned role configuration
-- `models/`: checksum-pinned model and runtime inputs
-- `containers/`, `.github/workflows/`: reproducible images and Actions control
-  plane
+- `models/`: locked runtime inputs and model source configuration; Qwen follows
+  the latest upstream `main`, while Nemotron remains checksum-pinned
+- `containers/`, `.github/workflows/`: accepted images and Actions control plane
 - `workspace/`: the only candidate-editable tree
 - `docs/`: architecture, operations, and security documentation
 

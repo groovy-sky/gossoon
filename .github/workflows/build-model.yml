@@ -25,7 +25,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Validate GHCR runtime reference and pinned model inputs
+      - name: Validate GHCR runtime reference and model inputs
         env:
           LOCK: ${{ inputs.lock }}
           RUNTIME: ${{ inputs.runtime_image }}
@@ -34,7 +34,21 @@ jobs:
           case "$MODEL" in nemotron|qwen) ;; *) exit 1 ;; esac
           test "$LOCK" = "models/$MODEL.lock.json"
           [[ "$RUNTIME" =~ ^ghcr\.io/[a-z0-9._-]+(/[a-z0-9._-]+)+(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(@sha256:[0-9a-f]{64})?$ ]]
-          jq -e '.schema_version == 1 and (.sha256 | test("^[0-9a-f]{64}$")) and (.gguf_revision | length == 40)' "$LOCK"
+          jq -e --arg model "$MODEL" '
+            .schema_version == 1 and
+            ((.gguf_revision == "main") or (.gguf_revision | test("^[0-9a-f]{40}$"))) and
+            (.chat_template_revision == .gguf_revision) and
+            (
+              (
+                ($model == "qwen") and
+                ((.sha256 // "") == "") and
+                ((.chat_template_sha256 // "") == "")
+              ) or (
+                (.sha256 | try test("^[0-9a-f]{64}$") catch false) and
+                (.chat_template_sha256 | try test("^[0-9a-f]{64}$") catch false)
+              )
+            )
+          ' "$LOCK"
       - name: Disk hygiene
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android
@@ -59,7 +73,7 @@ jobs:
             echo "repository=$(jq -r .gguf_repository "$LOCK")"
             echo "revision=$(jq -r .gguf_revision "$LOCK")"
             echo "filename=$(jq -r .filename "$LOCK")"
-            echo "sha256=$(jq -r .sha256 "$LOCK")"
+            echo "sha256=$(jq -r '.sha256 // ""' "$LOCK")"
             echo "tag=$tag"
           } >> "$GITHUB_OUTPUT"
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc

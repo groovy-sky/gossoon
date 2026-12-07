@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/groovy-sky/gossoon/internal/controller"
 	"github.com/groovy-sky/gossoon/internal/mcpproto"
 	"github.com/groovy-sky/gossoon/internal/mcpserver"
 )
@@ -333,17 +334,18 @@ func TestModelLockTagOutput(t *testing.T) {
 		t.Fatal("model lock script not found")
 	}
 	for _, tc := range []struct {
-		name string
-		lock string
-		tag  string
+		name   string
+		lock   string
+		tag    string
+		sha256 string
 	}{
-		{"nemotron", read(t, filepath.Join(root, "models", "nemotron.lock.json")), "q4-k-m"},
-		{"qwen", read(t, filepath.Join(root, "models", "qwen.lock.json")), "q4-k-m"},
-		{"missing-quantization", `{}`, ""},
-		{"empty-quantization", `{"quantization":""}`, ""},
-		{"invalid-quantization", `{"quantization":"Q4/K/M"}`, ""},
-		{"oversized-quantization", `{"quantization":"` + strings.Repeat("a", 88) + `"}`, ""},
-		{"malformed-json", `{`, ""},
+		{"nemotron", read(t, filepath.Join(root, "models", "nemotron.lock.json")), "q4-k-m", "be5d9a656a51922f24f1f09a759cebb694e1f5d9728bf0ef9f8c972c5a0b5ef2"},
+		{"qwen", read(t, filepath.Join(root, "models", "qwen.lock.json")), "q4-k-m", ""},
+		{"missing-quantization", `{}`, "", ""},
+		{"empty-quantization", `{"quantization":""}`, "", ""},
+		{"invalid-quantization", `{"quantization":"Q4/K/M"}`, "", ""},
+		{"oversized-quantization", `{"quantization":"` + strings.Repeat("a", 88) + `"}`, "", ""},
+		{"malformed-json", `{`, "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -370,6 +372,55 @@ func TestModelLockTagOutput(t *testing.T) {
 			got := read(t, outputPath)
 			if !strings.Contains("\n"+got, "\ntag="+tc.tag+"\n") {
 				t.Errorf("missing expected tag %q in outputs: %s", tc.tag, got)
+			}
+			if !strings.Contains("\n"+got, "\nsha256="+tc.sha256+"\n") {
+				t.Errorf("unexpected checksum output for %s: %s", tc.name, got)
+			}
+		})
+	}
+}
+
+func TestModelLockInputValidation(t *testing.T) {
+	root := repositoryRoot(t)
+	workflow := read(t, filepath.Join(root, ".github", "workflows", "build-model.yml"))
+	match := regexp.MustCompile(`(?s)- name: Validate GHCR runtime reference and model inputs.*?        run: \|\n(.*?)\n      - name: Disk hygiene`).FindStringSubmatch(workflow)
+	if match == nil {
+		t.Fatal("model input validation script not found")
+	}
+	assets, err := controller.Load(root)
+	if err != nil {
+		t.Fatalf("load repository assets: %v", err)
+	}
+	if got := assets.ModelLocks["qwen"].GGUFRevision; got != "main" {
+		t.Fatalf("qwen GGUF revision = %q, want main", got)
+	}
+	if got := assets.ModelLocks["qwen"].ChatTemplateRevision; got != "main" {
+		t.Fatalf("qwen chat template revision = %q, want main", got)
+	}
+	if got := assets.ModelLocks["qwen"].SHA256; got != "" {
+		t.Fatalf("qwen GGUF checksum = %q, want empty", got)
+	}
+	if got := assets.ModelLocks["qwen"].ChatTemplateSHA256; got != "" {
+		t.Fatalf("qwen chat template checksum = %q, want empty", got)
+	}
+	if got := assets.ModelLocks["nemotron"].SHA256; !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(got) {
+		t.Fatalf("nemotron GGUF checksum = %q, want valid checksum", got)
+	}
+	if got := assets.ModelLocks["nemotron"].ChatTemplateSHA256; !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(got) {
+		t.Fatalf("nemotron chat template checksum = %q, want valid checksum", got)
+	}
+
+	for _, model := range []string{"nemotron", "qwen"} {
+		t.Run(model, func(t *testing.T) {
+			cmd := exec.Command("bash", "-e", "-c", match[1])
+			cmd.Dir = root
+			cmd.Env = append(os.Environ(),
+				"LOCK=models/"+model+".lock.json",
+				"RUNTIME=ghcr.io/groovy-sky/gossoon-runtime:latest",
+				"MODEL="+model,
+			)
+			if output, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("model validation failed: %v: %s", err, output)
 			}
 		})
 	}
@@ -531,7 +582,7 @@ func TestPublicContributionWorkflowIsReadOnly(t *testing.T) {
 	}
 }
 
-func TestModelImagesUsePinnedSources(t *testing.T) {
+func TestModelImageSourcePolicy(t *testing.T) {
 	root := repositoryRoot(t)
 	model := read(t, filepath.Join(root, "containers", "model.Dockerfile"))
 	for _, required := range []string{
@@ -543,6 +594,12 @@ func TestModelImagesUsePinnedSources(t *testing.T) {
 		if !strings.Contains(model, required) {
 			t.Errorf("model.Dockerfile does not configure %s", required)
 		}
+	}
+	if strings.Contains(model, `test -n "${MODEL_SHA256}"`) {
+		t.Error("model.Dockerfile must allow an unpinned latest model")
+	}
+	if !strings.Contains(model, `{ test -z "${MODEL_SHA256}" || echo "${MODEL_SHA256}  /models/model.gguf" | sha256sum --check -; }`) {
+		t.Error("model.Dockerfile must verify a checksum only when one is configured")
 	}
 	runtime := read(t, filepath.Join(root, "containers", "runtime.Dockerfile"))
 	for _, required := range []string{`/usr/local/bin/coreutils-mcp`, `./cmd/coreutils-mcp`, `/etc/gossoon/mcp-servers.json`} {
@@ -578,14 +635,16 @@ func TestModelImagesUsePinnedSources(t *testing.T) {
 			t.Errorf("%s has an unpinned FROM", name)
 		}
 	}
-	for _, name := range []string{"nemotron.lock.json", "qwen.lock.json"} {
-		data := read(t, filepath.Join(root, "models", name))
-		if !regexp.MustCompile(`"sha256": "[0-9a-f]{64}"`).MatchString(data) {
-			t.Errorf("%s has no model checksum", name)
-		}
-		if !regexp.MustCompile(`"chat_template_sha256": "[0-9a-f]{64}"`).MatchString(data) {
-			t.Errorf("%s has no chat template checksum", name)
-		}
+	nemotron := read(t, filepath.Join(root, "models", "nemotron.lock.json"))
+	if !regexp.MustCompile(`"sha256": "[0-9a-f]{64}"`).MatchString(nemotron) {
+		t.Error("nemotron.lock.json has no model checksum")
+	}
+	if !regexp.MustCompile(`"chat_template_sha256": "[0-9a-f]{64}"`).MatchString(nemotron) {
+		t.Error("nemotron.lock.json has no chat template checksum")
+	}
+	qwen := read(t, filepath.Join(root, "models", "qwen.lock.json"))
+	if strings.Contains(qwen, `"sha256"`) || strings.Contains(qwen, `"chat_template_sha256"`) {
+		t.Error("qwen.lock.json must not pin latest model contents")
 	}
 }
 

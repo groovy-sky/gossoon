@@ -65,9 +65,12 @@ output and safety capacity, and rejects a request before generation when the
 context budget would overflow. Final responses use grammar/JSON-schema
 constrained decoding and strict Go decoding.
 
-Model and chat-template revisions plus GGUF SHA-256 checksums are frozen in
-`models/*.lock.json`. Runtime and model image digests are recorded only after
-the corresponding GHCR build has produced them.
+Model and chat-template references are recorded in `models/*.lock.json`.
+Nemotron also has immutable revisions and GGUF SHA-256 checksums. Qwen
+intentionally follows upstream `main` without model or chat-template checksums,
+so each build downloads the latest file and relies on compatibility acceptance
+to validate it. Runtime and model image digests are recorded only after the
+corresponding GHCR build has produced them.
 
 ## Verification evidence
 
