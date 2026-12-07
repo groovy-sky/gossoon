@@ -13,7 +13,6 @@ RUN test -n "${RUNTIME_IMAGE}" \
     && test -n "${MODEL_REPOSITORY}" \
     && test -n "${MODEL_REVISION}" \
     && test -n "${MODEL_FILENAME}" \
-    && test -n "${MODEL_SHA256}" \
     && apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends curl \
     && rm -rf /var/lib/apt/lists/* \
@@ -21,7 +20,7 @@ RUN test -n "${RUNTIME_IMAGE}" \
     && curl --fail --location --retry 3 \
        "https://huggingface.co/${MODEL_REPOSITORY}/resolve/${MODEL_REVISION}/${MODEL_FILENAME}?download=true" \
        --output /models/model.gguf \
-    && echo "${MODEL_SHA256}  /models/model.gguf" | sha256sum --check - \
+    && { test -z "${MODEL_SHA256}" || echo "${MODEL_SHA256}  /models/model.gguf" | sha256sum --check -; } \
     && curl --fail --location --retry 3 \
        "https://huggingface.co/${MODEL_REPOSITORY}/resolve/${MODEL_REVISION}/README.md?download=true" \
        --output /models/MODEL_CARD.md \
@@ -34,5 +33,5 @@ COPY ${MODEL_LOCK} /models/model.lock.json
 ENV MODEL_PATH=/models/model.gguf
 VOLUME ["/workspace"]
 LABEL org.opencontainers.image.source="https://github.com/groovy-sky/gossoon"
-LABEL org.opencontainers.image.description="Checksum-pinned ${MODEL_NAME} GGUF model"
+LABEL org.opencontainers.image.description="${MODEL_NAME} GGUF model"
 ENTRYPOINT ["/usr/local/bin/llama-server", "--model", "/models/model.gguf", "--host", "0.0.0.0", "--port", "8080", "--ctx-size", "16384", "--jinja", "--threads", "4", "--parallel", "1", "--mcp-servers-config", "/etc/gossoon/mcp-servers.json", "--allow-unauthenticated-tools"]

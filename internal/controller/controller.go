@@ -111,14 +111,20 @@ func (a Assets) Validate() error {
 		return fmt.Errorf("runtime base image must be digest pinned")
 	}
 	for name, lock := range a.ModelLocks {
-		if !regexp.MustCompile(`^[0-9a-f]{40}$`).MatchString(lock.GGUFRevision) {
-			return fmt.Errorf("%s GGUF revision is not immutable", name)
+		if lock.GGUFRevision != "main" && !regexp.MustCompile(`^[0-9a-f]{40}$`).MatchString(lock.GGUFRevision) {
+			return fmt.Errorf("%s GGUF revision reference is invalid", name)
 		}
-		if !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(lock.SHA256) {
-			return fmt.Errorf("%s GGUF checksum is invalid", name)
+		if lock.ChatTemplateRevision != lock.GGUFRevision {
+			return fmt.Errorf("%s chat template revision differs from GGUF revision", name)
 		}
-		if !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(lock.ChatTemplateSHA256) {
-			return fmt.Errorf("%s chat template checksum is invalid", name)
+		latestQwen := name == "qwen" && lock.SHA256 == "" && lock.ChatTemplateSHA256 == ""
+		if !latestQwen {
+			if !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(lock.SHA256) {
+				return fmt.Errorf("%s GGUF checksum is invalid", name)
+			}
+			if !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(lock.ChatTemplateSHA256) {
+				return fmt.Errorf("%s chat template checksum is invalid", name)
+			}
 		}
 		if lock.SizeBytes <= 0 || lock.License == "" || lock.ProvenanceURL == "" {
 			return fmt.Errorf("%s lock is incomplete", name)

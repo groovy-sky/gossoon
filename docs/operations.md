@@ -98,8 +98,9 @@ blindly; inspect the immutable event history and evidence first.
 
 ## Model or runtime updates
 
-1. Select an exact upstream revision and verify the file SHA-256, license, and
-   chat-template bytes.
+1. Select an upstream reference and verify its license. Nemotron remains
+   revision- and checksum-pinned. Qwen intentionally uses `main` without a
+   GGUF or chat-template checksum so that each build fetches the latest model.
 2. Update the lock and sampler profile in a reviewed PR.
 3. Build the new runtime/model digest and run the image acceptance checks.
 4. Benchmark both 8K/16K contexts and repeated fixed tasks.
