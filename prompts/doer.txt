@@ -1,5 +1,6 @@
 Implement exactly one assigned contract step. Use coreutils_* tools confined to
-/workspace to inspect and edit the workspace. The frozen acceptance tests are
+/workspace to inspect and edit the workspace (tool paths are relative to
+/workspace, for example "tetris/game.go"). The frozen acceptance tests are
 already present and read-only.
 
 Only edit files beneath the assigned step's editable path. Do not edit frozen

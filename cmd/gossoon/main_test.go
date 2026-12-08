@@ -1,7 +1,10 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +15,7 @@ import (
 
 	"github.com/groovy-sky/gossoon/internal/config"
 	"github.com/groovy-sky/gossoon/internal/contracts"
+	"github.com/groovy-sky/gossoon/internal/mcpserver"
 )
 
 func TestRunPlanWritesTestFileAndAssemblesContract(t *testing.T) {
@@ -366,6 +370,42 @@ func TestAppendFeedbackBoundsModelVisibleDiagnostics(t *testing.T) {
 	appendFeedback(&b, strings.Repeat("x", maxFeedbackBytes*2))
 	if b.Len() > maxFeedbackBytes {
 		t.Fatalf("feedback length = %d, max %d", b.Len(), maxFeedbackBytes)
+	}
+}
+
+func TestLocalMCPExecutorNormalizesWorkspacePrefixAndCreatesParents(t *testing.T) {
+	workspace := t.TempDir()
+	srv, err := mcpserver.New(workspace, mcpserver.DefaultLimits(), log.New(io.Discard, "", 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec := &localMCPExecutor{server: srv, workspaceDir: workspace}
+
+	args, _ := json.Marshal(map[string]any{
+		"path":    "workspace/tetris/cmd/tetris/main_test.go",
+		"content": "package main\n\nimport \"testing\"\n\nfunc TestMain(t *testing.T) { t.Helper() }\n",
+	})
+	out, err := exec.ExecuteTool(context.Background(), "coreutils_write_file", string(args))
+	if err != nil {
+		t.Fatalf("ExecuteTool failed: %v", err)
+	}
+	if strings.Contains(out, `"success":false`) {
+		t.Fatalf("expected normalized write_file to succeed, got %s", out)
+	}
+	if _, err := os.Stat(filepath.Join(workspace, "tetris", "cmd", "tetris", "main_test.go")); err != nil {
+		t.Fatalf("expected file to be written under workspace: %v", err)
+	}
+
+	escapeArgs, _ := json.Marshal(map[string]any{
+		"path":    "workspace/../escape.go",
+		"content": "package escape\n",
+	})
+	escapeOut, err := exec.ExecuteTool(context.Background(), "coreutils_write_file", string(escapeArgs))
+	if err != nil {
+		t.Fatalf("ExecuteTool error: %v", err)
+	}
+	if !strings.Contains(escapeOut, "workspace_violation") && !strings.Contains(escapeOut, "escapes") {
+		t.Fatalf("expected traversal to be rejected, got %s", escapeOut)
 	}
 }
 

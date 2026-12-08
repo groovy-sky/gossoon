@@ -302,7 +302,8 @@ func defaultRoleMCPTools(role string) []string {
 }
 
 type localMCPExecutor struct {
-	server *mcpserver.Server
+	server       *mcpserver.Server
+	workspaceDir string
 }
 
 func (e *localMCPExecutor) DiscoverTools(_ context.Context, prefix string, allowed []string) ([]any, error) {
@@ -343,8 +344,70 @@ func (e *localMCPExecutor) ExecuteTool(ctx context.Context, name, rawArgs string
 	} else if trimmed != "" {
 		params = json.RawMessage(trimmed)
 	}
-	res := e.server.CallTool(ctx, toolName, params)
+	normalizedParams, loggedPath := normalizeMCPToolParams(toolName, params, e.workspaceDir)
+	res := e.server.CallTool(ctx, toolName, normalizedParams)
+	if res.IsError {
+		fmt.Fprintf(os.Stderr, "gossoon: tool %s path=%q error=%s\n", toolName, loggedPath, strings.TrimSpace(res.Text()))
+	} else {
+		fmt.Fprintf(os.Stderr, "gossoon: tool %s path=%q ok\n", toolName, loggedPath)
+	}
 	return res.Text(), nil
+}
+
+func normalizeMCPToolParams(toolName string, raw json.RawMessage, workspaceDir string) (json.RawMessage, string) {
+	var args map[string]any
+	if err := json.Unmarshal(raw, &args); err != nil || args == nil {
+		return raw, ""
+	}
+	changed := false
+	loggedPath := ""
+	for _, key := range []string{"path", "source", "destination"} {
+		val, ok := args[key].(string)
+		if !ok {
+			continue
+		}
+		trimmed := strings.TrimSpace(val)
+		rewritten := stripWorkspacePrefix(trimmed)
+		if rewritten != val {
+			args[key] = rewritten
+			changed = true
+		}
+		if key == "path" || loggedPath == "" {
+			loggedPath = rewritten
+		}
+	}
+	if toolName == "write_file" && workspaceDir != "" {
+		if target, ok := args["path"].(string); ok && target != "" {
+			clean := filepath.ToSlash(filepath.Clean(target))
+			if !strings.HasPrefix(clean, "/") && clean != ".." && !strings.HasPrefix(clean, "../") {
+				parent := filepath.ToSlash(filepath.Dir(clean))
+				if parent != "." && parent != "" {
+					_ = ensureWorkspaceDir(workspaceDir, "workspace/"+parent)
+				}
+			}
+		}
+	}
+	if !changed {
+		return raw, loggedPath
+	}
+	encoded, err := json.Marshal(args)
+	if err != nil {
+		return raw, loggedPath
+	}
+	return encoded, loggedPath
+}
+
+func stripWorkspacePrefix(p string) string {
+	switch {
+	case p == "/workspace" || p == "/workspace/" || p == "workspace" || p == "workspace/":
+		return "."
+	case strings.HasPrefix(p, "/workspace/"):
+		return strings.TrimPrefix(p, "/workspace/")
+	case strings.HasPrefix(p, "workspace/"):
+		return strings.TrimPrefix(p, "workspace/")
+	default:
+		return p
+	}
 }
 
 func synthesizeWorkspaceEdits(baseDir, workDir, baseRevision string, frozenTestContents map[string]string) ([]contracts.Edit, error) {

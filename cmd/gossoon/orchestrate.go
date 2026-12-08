@@ -127,8 +127,9 @@ func runPlan(args []string) error {
 		if err != nil {
 			return err
 		}
-		assignment := fmt.Sprintf("%s\n\n## Approved Draft\n%s\n\n## Assigned Step\nnumber: %d\nsummary: %s\neditable_path: %s\nrequirements: %s",
-			taskText, draftText, stepNumber, step.Summary, step.EditablePath,
+		toolDir := stripWorkspacePrefix(step.EditablePath)
+		assignment := fmt.Sprintf("%s\n\n## Approved Draft\n%s\n\n## Assigned Step\nnumber: %d\nsummary: %s\neditable_path: %s\ntool_directory: %s\nrequirements: %s",
+			taskText, draftText, stepNumber, step.Summary, step.EditablePath, toolDir,
 			strings.Join(step.RequirementIDs, ", "))
 		conversation, err := startToolConversation(
 			ctx, &client, profile, string(testPrompt), assignment, *workspaceDir,
@@ -422,15 +423,17 @@ func runToolLoop(ctx context.Context, client *inference.Client, profile config.P
 	if err != nil {
 		return nil, err
 	}
-	messages, _, err := client.RunToolLoop(ctx, profile, conversation, inference.ToolLoopOptions{
+	messages, toolCalls, err := client.RunToolLoop(ctx, profile, conversation, inference.ToolLoopOptions{
 		Prefix:       "coreutils_",
 		AllowedTools: allowed,
 		MaxRounds:    limits.MaxModelRounds,
 		MaxToolCalls: limits.MaxToolCalls,
 		LocalExecutor: &localMCPExecutor{
-			server: server,
+			server:       server,
+			workspaceDir: workspaceDir,
 		},
 	})
+	fmt.Fprintf(os.Stderr, "gossoon: MCP tool phase finished (%d tool call(s))\n", toolCalls)
 	return messages, err
 }
 
