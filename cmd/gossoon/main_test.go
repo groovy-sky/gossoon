@@ -60,8 +60,6 @@ func TestRunPlanWritesTestFileAndAssemblesContract(t *testing.T) {
 				}))
 			case 4:
 				_ = json.NewEncoder(w).Encode(modelResponse("test written", "stop", nil))
-			case 5:
-				_ = json.NewEncoder(w).Encode(modelResponse(`{"status":"ready","summary":"tests greeting","path":"workspace/greeter/greeter_test.go"}`, "stop", nil))
 			default:
 				t.Errorf("unexpected completion call %d", calls)
 				http.Error(w, "unexpected completion", http.StatusInternalServerError)
@@ -99,8 +97,8 @@ func TestRunPlanWritesTestFileAndAssemblesContract(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(workspace, "greeter", "greeter_test.go")); err != nil {
 		t.Fatal(err)
 	}
-	if calls != 5 {
-		t.Fatalf("completion calls = %d, want 5", calls)
+	if calls != 4 {
+		t.Fatalf("completion calls = %d, want 4", calls)
 	}
 }
 
@@ -406,6 +404,20 @@ func TestLocalMCPExecutorNormalizesWorkspacePrefixAndCreatesParents(t *testing.T
 	}
 	if !strings.Contains(escapeOut, "workspace_violation") && !strings.Contains(escapeOut, "escapes") {
 		t.Fatalf("expected traversal to be rejected, got %s", escapeOut)
+	}
+
+	scoped := &localMCPExecutor{
+		server:          srv,
+		workspaceDir:    workspace,
+		allowedWriteDir: "tetris/src/game",
+		suggestedFile:   "tetris/src/game/step_01_test.go",
+	}
+	outsideArgs, _ := json.Marshal(map[string]any{
+		"path":    "tetris/src/game_test.go",
+		"content": "package src\n",
+	})
+	if _, err := scoped.ExecuteTool(context.Background(), "coreutils_write_file", string(outsideArgs)); err == nil || !strings.Contains(err.Error(), "tetris/src/game/step_01_test.go") {
+		t.Fatalf("expected out-of-scope write_file to be rejected with hint, got err=%v", err)
 	}
 }
 

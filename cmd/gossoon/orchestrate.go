@@ -63,10 +63,6 @@ func runPlan(args []string) error {
 	if err != nil {
 		return err
 	}
-	testSchema, err := os.ReadFile(filepath.Join(*root, "schemas", "step-test-result.schema.json"))
-	if err != nil {
-		return err
-	}
 	client := newInferenceClient(assets, *endpoint)
 	profile := assets.Profiles["planner"]
 	taskText := inference.SanitizePromptInput("contract", taskData, &task)
@@ -106,11 +102,6 @@ func runPlan(args []string) error {
 	}
 	fmt.Fprintf(os.Stderr, "gossoon: draft validated (%d step(s))\n", len(draft.Steps))
 
-	statusProfile := profile
-	if statusProfile.MaxOutputTokens > 512 {
-		statusProfile.MaxOutputTokens = 512
-	}
-
 	draftData, err := json.Marshal(draft)
 	if err != nil {
 		return err
@@ -128,26 +119,28 @@ func runPlan(args []string) error {
 			return err
 		}
 		toolDir := stripWorkspacePrefix(step.EditablePath)
-		assignment := fmt.Sprintf("%s\n\n## Approved Draft\n%s\n\n## Assigned Step\nnumber: %d\nsummary: %s\neditable_path: %s\ntool_directory: %s\nrequirements: %s",
-			taskText, draftText, stepNumber, step.Summary, step.EditablePath, toolDir,
+		targetRepoPath := step.EditablePath + fmt.Sprintf("/step_%02d_test.go", stepNumber)
+		targetToolPath := stripWorkspacePrefix(targetRepoPath)
+		assignment := fmt.Sprintf("%s\n\n## Approved Draft\n%s\n\n## Assigned Step\nnumber: %d\nsummary: %s\neditable_path: %s\ntool_directory: %s\ntarget_test_file: %s\nrequirements: %s",
+			taskText, draftText, stepNumber, step.Summary, step.EditablePath, toolDir, targetToolPath,
 			strings.Join(step.RequirementIDs, ", "))
-		conversation, err := startToolConversation(
-			ctx, &client, profile, string(testPrompt), assignment, *workspaceDir,
-			defaultRoleMCPTools("planner"), assets.Limits)
-		if err != nil {
-			return fmt.Errorf("test session for step %d: %w", stepNumber, err)
+		conversation := []inference.Message{
+			{Role: "system", Content: string(testPrompt)},
+			{Role: "user", Content: assignment},
 		}
 		for attempt := 1; attempt <= assets.Limits.MaxAttemptsPerStep; attempt++ {
-			result, completeErr := client.CompleteStructuredMessages(
-				ctx, statusProfile, withFinalInstruction(conversation,
-					"Return only the JSON result naming the one Go test file you wrote."), testSchema, &results[i])
-			if completeErr == nil {
-				completeErr = validateStepTestResult(results[i], step, *workspaceDir, usedPaths, workspaceBefore)
+			conversation, err = runToolLoopScoped(ctx, &client, profile, conversation,
+				*workspaceDir, defaultRoleMCPTools("planner"), assets.Limits, toolDir, targetToolPath)
+			if err != nil {
+				return fmt.Errorf("test session for step %d: %w", stepNumber, err)
 			}
-			if err := writeAttemptArtifact(*outputDir, fmt.Sprintf("step-%02d-test", stepNumber), attempt, result.Raw, completeErr); err != nil {
+			stepResult, completeErr := detectWrittenStepTest(*workspaceDir, step, usedPaths, workspaceBefore, targetToolPath)
+			rawResult, _ := json.Marshal(stepResult)
+			if err := writeAttemptArtifact(*outputDir, fmt.Sprintf("step-%02d-test", stepNumber), attempt, rawResult, completeErr); err != nil {
 				return err
 			}
 			if completeErr == nil {
+				results[i] = stepResult
 				fmt.Fprintf(os.Stderr, "gossoon: step %d/%d test accepted (%s)\n", stepNumber, len(draft.Steps), results[i].Path)
 				usedPaths[results[i].Path] = true
 				relative := strings.TrimPrefix(results[i].Path, "workspace/")
@@ -162,16 +155,11 @@ func runPlan(args []string) error {
 			}
 			fmt.Fprintf(os.Stderr, "gossoon: step %d/%d test attempt %d/%d failed: %v\n",
 				stepNumber, len(draft.Steps), attempt, assets.Limits.MaxAttemptsPerStep, completeErr)
-			conversation = append(conversation,
-				inference.Message{Role: "assistant", Content: sanitizeAttempt(result.Raw)},
-				inference.Message{Role: "user", Content: "Repair the test file for this step. Controller errors:\n" +
-					sanitizeAttempt([]byte(completeErr.Error()))},
-			)
-			conversation, err = runToolLoop(ctx, &client, profile, conversation,
-				*workspaceDir, defaultRoleMCPTools("planner"), assets.Limits)
-			if err != nil {
-				return err
-			}
+			conversation = append(conversation, inference.Message{
+				Role: "user",
+				Content: fmt.Sprintf("Repair the test file for this step. Controller errors:\n%s\nCall coreutils_write_file now with path %q (set overwrite: true if updating it) and complete runnable Go test code.",
+					sanitizeAttempt([]byte(completeErr.Error())), targetToolPath),
+			})
 		}
 	}
 	contract, err := contracts.BuildContract(task, draft, results, *workspaceDir, verification.IDs())
@@ -419,6 +407,12 @@ func startToolConversation(ctx context.Context, client *inference.Client, profil
 
 func runToolLoop(ctx context.Context, client *inference.Client, profile config.Profile,
 	conversation []inference.Message, workspaceDir string, allowed []string, limits config.Limits) ([]inference.Message, error) {
+	return runToolLoopScoped(ctx, client, profile, conversation, workspaceDir, allowed, limits, "", "")
+}
+
+func runToolLoopScoped(ctx context.Context, client *inference.Client, profile config.Profile,
+	conversation []inference.Message, workspaceDir string, allowed []string, limits config.Limits,
+	allowedWriteDir, suggestedFile string) ([]inference.Message, error) {
 	server, err := mcpserver.New(workspaceDir, mcpserver.DefaultLimits(), log.New(io.Discard, "", 0))
 	if err != nil {
 		return nil, err
@@ -429,12 +423,44 @@ func runToolLoop(ctx context.Context, client *inference.Client, profile config.P
 		MaxRounds:    limits.MaxModelRounds,
 		MaxToolCalls: limits.MaxToolCalls,
 		LocalExecutor: &localMCPExecutor{
-			server:       server,
-			workspaceDir: workspaceDir,
+			server:          server,
+			workspaceDir:    workspaceDir,
+			allowedWriteDir: allowedWriteDir,
+			suggestedFile:   suggestedFile,
 		},
 	})
 	fmt.Fprintf(os.Stderr, "gossoon: MCP tool phase finished (%d tool call(s))\n", toolCalls)
 	return messages, err
+}
+
+func detectWrittenStepTest(workspaceRoot string, step contracts.DraftStep,
+	used map[string]bool, before map[string]string, targetToolPath string) (contracts.StepTestResult, error) {
+	after, err := snapshotWorkspace(workspaceRoot)
+	if err != nil {
+		return contracts.StepTestResult{}, err
+	}
+	var changed []string
+	for path, digest := range after {
+		if before[path] != digest {
+			changed = append(changed, path)
+		}
+	}
+	sort.Strings(changed)
+	if len(changed) == 0 {
+		return contracts.StepTestResult{}, fmt.Errorf("no test file was written; call coreutils_write_file with path %q and runnable Go test code", targetToolPath)
+	}
+	if len(changed) != 1 {
+		return contracts.StepTestResult{}, fmt.Errorf("planner session wrote %d files (%s); expected exactly one *_test.go file", len(changed), strings.Join(changed, ", "))
+	}
+	result := contracts.StepTestResult{
+		Status:  "ready",
+		Summary: step.Summary,
+		Path:    changed[0],
+	}
+	if err := validateStepTestResult(result, step, workspaceRoot, used, before); err != nil {
+		return result, err
+	}
+	return result, nil
 }
 
 func withFinalInstruction(messages []inference.Message, instruction string) []inference.Message {

@@ -293,7 +293,7 @@ func runValidateContract(args []string) error {
 func defaultRoleMCPTools(role string) []string {
 	switch role {
 	case "planner":
-		return []string{"ls", "find", "cat", "grep", "mkdir", "write_file"}
+		return []string{"ls", "find", "cat", "grep", "write_file"}
 	case "executor":
 		return []string{"ls", "find", "cat", "grep", "mkdir", "write_file"}
 	default:
@@ -302,8 +302,10 @@ func defaultRoleMCPTools(role string) []string {
 }
 
 type localMCPExecutor struct {
-	server       *mcpserver.Server
-	workspaceDir string
+	server          *mcpserver.Server
+	workspaceDir    string
+	allowedWriteDir string
+	suggestedFile   string
 }
 
 func (e *localMCPExecutor) DiscoverTools(_ context.Context, prefix string, allowed []string) ([]any, error) {
@@ -344,7 +346,11 @@ func (e *localMCPExecutor) ExecuteTool(ctx context.Context, name, rawArgs string
 	} else if trimmed != "" {
 		params = json.RawMessage(trimmed)
 	}
-	normalizedParams, loggedPath := normalizeMCPToolParams(toolName, params, e.workspaceDir)
+	normalizedParams, loggedPath, scopeErr := normalizeMCPToolParams(toolName, params, e.workspaceDir, e.allowedWriteDir, e.suggestedFile)
+	if scopeErr != nil {
+		fmt.Fprintf(os.Stderr, "gossoon: tool %s path=%q rejected=%s\n", toolName, loggedPath, scopeErr.Error())
+		return "", scopeErr
+	}
 	res := e.server.CallTool(ctx, toolName, normalizedParams)
 	if res.IsError {
 		fmt.Fprintf(os.Stderr, "gossoon: tool %s path=%q error=%s\n", toolName, loggedPath, strings.TrimSpace(res.Text()))
@@ -354,10 +360,10 @@ func (e *localMCPExecutor) ExecuteTool(ctx context.Context, name, rawArgs string
 	return res.Text(), nil
 }
 
-func normalizeMCPToolParams(toolName string, raw json.RawMessage, workspaceDir string) (json.RawMessage, string) {
+func normalizeMCPToolParams(toolName string, raw json.RawMessage, workspaceDir, allowedWriteDir, suggestedFile string) (json.RawMessage, string, error) {
 	var args map[string]any
 	if err := json.Unmarshal(raw, &args); err != nil || args == nil {
-		return raw, ""
+		return raw, "", nil
 	}
 	changed := false
 	loggedPath := ""
@@ -376,10 +382,20 @@ func normalizeMCPToolParams(toolName string, raw json.RawMessage, workspaceDir s
 			loggedPath = rewritten
 		}
 	}
-	if toolName == "write_file" && workspaceDir != "" {
+	if toolName == "write_file" {
 		if target, ok := args["path"].(string); ok && target != "" {
 			clean := filepath.ToSlash(filepath.Clean(target))
-			if !strings.HasPrefix(clean, "/") && clean != ".." && !strings.HasPrefix(clean, "../") {
+			if allowedWriteDir != "" && allowedWriteDir != "." {
+				prefix := strings.TrimSuffix(allowedWriteDir, "/") + "/"
+				if !strings.HasPrefix(clean, prefix) {
+					hint := ""
+					if suggestedFile != "" {
+						hint = fmt.Sprintf(" (for example %q)", suggestedFile)
+					}
+					return raw, loggedPath, fmt.Errorf("write_file path %q must be inside %q%s", target, allowedWriteDir, hint)
+				}
+			}
+			if workspaceDir != "" && !strings.HasPrefix(clean, "/") && clean != ".." && !strings.HasPrefix(clean, "../") {
 				parent := filepath.ToSlash(filepath.Dir(clean))
 				if parent != "." && parent != "" {
 					_ = ensureWorkspaceDir(workspaceDir, "workspace/"+parent)
@@ -388,13 +404,13 @@ func normalizeMCPToolParams(toolName string, raw json.RawMessage, workspaceDir s
 		}
 	}
 	if !changed {
-		return raw, loggedPath
+		return raw, loggedPath, nil
 	}
 	encoded, err := json.Marshal(args)
 	if err != nil {
-		return raw, loggedPath
+		return raw, loggedPath, nil
 	}
-	return encoded, loggedPath
+	return encoded, loggedPath, nil
 }
 
 func stripWorkspacePrefix(p string) string {
