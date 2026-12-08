@@ -2,7 +2,7 @@
   "schema_version": 1,
   "max_cycles": 64,
   "max_attempts_per_step": 3,
-  "max_contract_revisions": 8,
+  "max_contract_revisions": 2,
   "max_model_rounds": 8,
   "max_tool_calls": 32,
   "max_inference_input_bytes": 1048576,
@@ -12,6 +12,7 @@
   "workflow_timeout_minutes": 120,
   "max_artifact_bytes": 268435456,
   "max_task_requirements": 32,
+  "max_plan_steps": 8,
   "max_requirement_bytes": 8192,
   "max_task_bytes": 262144
 }

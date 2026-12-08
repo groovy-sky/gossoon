@@ -6,9 +6,6 @@ on:
       candidate_sha:
         required: true
         type: string
-      state_sha:
-        required: true
-        type: string
       check_ids:
         required: true
         type: string

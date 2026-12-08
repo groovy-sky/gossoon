@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/groovy-sky/gossoon/schemas/work-result.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["status", "summary"],
+  "properties": {
+    "status": {"const": "ready_for_verification"},
+    "summary": {"type": "string", "minLength": 1}
+  }
+}

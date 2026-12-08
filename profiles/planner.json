@@ -1,13 +1,13 @@
 {
   "role": "planner",
-  "model": "nemotron",
-  "temperature": 0.6,
-  "top_p": 0.95,
-  "top_k": -1,
+  "model": "qwen",
+  "temperature": 0.2,
+  "top_p": 0.9,
+  "top_k": 20,
   "min_p": 0.0,
   "repeat_penalty": 1.0,
-  "max_output_tokens": 8192,
+  "max_output_tokens": 4096,
   "context_tokens": 16384,
-  "enable_thinking": true,
-  "timeout_seconds": 1500
+  "enable_thinking": false,
+  "timeout_seconds": 900
 }

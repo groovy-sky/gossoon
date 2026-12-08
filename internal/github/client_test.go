@@ -19,7 +19,7 @@ func TestSwapPhaseLabelRemovesOldSignalBeforeAddingNewOne(t *testing.T) {
 				"state":  "open",
 				"labels": []any{
 					map[string]any{"name": "gossoon:approved"},
-					map[string]any{"name": "gossoon:do"},
+					map[string]any{"name": "gossoon:done"},
 					map[string]any{"name": "gossoon"},
 				},
 			})
@@ -30,7 +30,7 @@ func TestSwapPhaseLabelRemovesOldSignalBeforeAddingNewOne(t *testing.T) {
 				Labels []string `json:"labels"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&body)
-			if len(body.Labels) != 1 || body.Labels[0] != "gossoon:do" {
+			if len(body.Labels) != 1 || body.Labels[0] != "gossoon:awaiting-approval" {
 				t.Errorf("labels = %v", body.Labels)
 			}
 			w.WriteHeader(http.StatusNoContent)
@@ -40,7 +40,7 @@ func TestSwapPhaseLabelRemovesOldSignalBeforeAddingNewOne(t *testing.T) {
 	}))
 	defer server.Close()
 	client := Client{Owner: "o", Repository: "r", Token: "token", BaseURL: server.URL, HTTPClient: server.Client()}
-	if err := client.SwapPhaseLabel(context.Background(), 7, "gossoon:do"); err != nil {
+	if err := client.SwapPhaseLabel(context.Background(), 7, "gossoon:awaiting-approval"); err != nil {
 		t.Fatal(err)
 	}
 	if len(calls) < 4 {
@@ -51,7 +51,7 @@ func TestSwapPhaseLabelRemovesOldSignalBeforeAddingNewOne(t *testing.T) {
 	}
 	for _, call := range calls[1 : len(calls)-1] {
 		if call != "DELETE /repos/o/r/issues/7/labels/gossoon:approved" &&
-			call != "DELETE /repos/o/r/issues/7/labels/gossoon:do" {
+			call != "DELETE /repos/o/r/issues/7/labels/gossoon:done" {
 			t.Errorf("unexpected signal call %q", call)
 		}
 	}

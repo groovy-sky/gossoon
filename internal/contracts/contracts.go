@@ -1,8 +1,8 @@
 package contracts
 
 import (
-	"encoding/json"
 	"fmt"
+	"go/ast"
 	"go/parser"
 	"go/token"
 	"path"
@@ -53,7 +53,6 @@ type AcceptanceTest struct {
 	CommandID      string   `json:"command_id"`
 	RequirementIDs []string `json:"requirement_ids"`
 	Step           int      `json:"step"`
-	Baseline       string   `json:"baseline"`
 }
 
 type TestFile struct {
@@ -71,7 +70,7 @@ type Step struct {
 }
 
 func (c Contract) Validate(task Task, knownChecks map[string]struct{}) error {
-	if c.SchemaVersion != 1 {
+	if c.SchemaVersion != 2 {
 		return fmt.Errorf("unsupported schema_version %d", c.SchemaVersion)
 	}
 	if c.TaskID != task.TaskID {
@@ -148,9 +147,6 @@ func (c Contract) Validate(task Task, knownChecks map[string]struct{}) error {
 		if len(test.RequirementIDs) == 0 {
 			return fmt.Errorf("test %q maps no requirements", test.ID)
 		}
-		if test.Baseline != "pass" && test.Baseline != "fail" {
-			return fmt.Errorf("test %q baseline must be pass or fail", test.ID)
-		}
 		for _, requirementID := range test.RequirementIDs {
 			if _, ok := requirements[requirementID]; !ok {
 				return fmt.Errorf("test %q maps unknown requirement %q", test.ID, requirementID)
@@ -180,21 +176,42 @@ func (c Contract) Validate(task Task, knownChecks map[string]struct{}) error {
 			return fmt.Errorf("test file %q uses unknown check %q", file.Path, file.CommandID)
 		}
 		if strings.HasSuffix(clean, ".go") {
-			fset := token.NewFileSet()
-			if _, err := parser.ParseFile(fset, clean, file.Content, 0); err != nil {
-				return fmt.Errorf("test file %q is not valid Go source: %w", file.Path, err)
+			if err := ValidateGoTest(clean, file.Content); err != nil {
+				return fmt.Errorf("test file %q: %w", file.Path, err)
 			}
 		}
 	}
 	return nil
 }
 
-// Normalize canonicalizes authoritative task metadata on a decoded contract and
-// repairs double-escaped Go test file sources when unescaping yields valid Go.
+func hasRunnableGoTest(file *ast.File) bool {
+	for _, declaration := range file.Decls {
+		function, ok := declaration.(*ast.FuncDecl)
+		if ok && function.Recv == nil && strings.HasPrefix(function.Name.Name, "Test") &&
+			len(function.Type.Params.List) > 0 && function.Body != nil && len(function.Body.List) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func ValidateGoTest(filename, content string) error {
+	fset := token.NewFileSet()
+	parsed, err := parser.ParseFile(fset, filename, content, 0)
+	if err != nil {
+		return fmt.Errorf("invalid Go source: %w", err)
+	}
+	if strings.HasSuffix(filename, "_test.go") && !hasRunnableGoTest(parsed) {
+		return fmt.Errorf("contains no runnable Go test")
+	}
+	return nil
+}
+
+// Normalize canonicalizes authoritative task metadata on a decoded contract.
 func (c *Contract) Normalize(task Task) bool {
 	changed := false
-	if c.SchemaVersion != 1 {
-		c.SchemaVersion = 1
+	if c.SchemaVersion != 2 {
+		c.SchemaVersion = 2
 		changed = true
 	}
 	if task.TaskID != "" && c.TaskID != task.TaskID {
@@ -237,189 +254,7 @@ func (c *Contract) Normalize(task Task) bool {
 			}
 		}
 	}
-	for i := range c.TestFiles {
-		clean := path.Clean(c.TestFiles[i].Path)
-		if strings.HasSuffix(clean, ".go") {
-			if repaired, ok := RepairDoubleEscapedGo(clean, c.TestFiles[i].Content); ok {
-				c.TestFiles[i].Content = repaired
-				changed = true
-			}
-		}
-	}
 	return changed
-}
-
-// Normalize repairs double-escaped whole-file Go creations in a decoded doer result.
-func (r *DoerResult) Normalize() bool {
-	changed := false
-	for i := range r.Edits {
-		clean := path.Clean(r.Edits[i].FilePath)
-		if !strings.HasSuffix(clean, ".go") || len(r.Edits[i].Replacements) != 1 || r.Edits[i].Replacements[0].Old != "" {
-			continue
-		}
-		if repaired, ok := RepairDoubleEscapedGo(clean, r.Edits[i].Replacements[0].New); ok {
-			r.Edits[i].Replacements[0].New = repaired
-			changed = true
-		}
-	}
-	return changed
-}
-
-// RepairDoubleEscapedGo unescapes Go source code that a model double-escaped
-// inside a JSON string (e.g. literal `\n` / `\t` / `\"`). It only returns a
-// modified string when the original fails go/parser and the repaired source
-// parses cleanly as valid Go.
-func RepairDoubleEscapedGo(filename, content string) (string, bool) {
-	if isValidGoSource(filename, content) {
-		return content, false
-	}
-	if !strings.Contains(content, `\n`) {
-		return content, false
-	}
-	var unescaped string
-	if err := json.Unmarshal([]byte(`"`+strings.TrimSpace(content)+`"`), &unescaped); err == nil {
-		if isValidGoSource(filename, unescaped) {
-			return unescaped, true
-		}
-	}
-	candidate := unescapeOutsideGoLiterals(content)
-	if candidate != content && isValidGoSource(filename, candidate) {
-		return candidate, true
-	}
-	return content, false
-}
-
-func isValidGoSource(filename, content string) bool {
-	if strings.TrimSpace(content) == "" {
-		return false
-	}
-	fset := token.NewFileSet()
-	_, err := parser.ParseFile(fset, filename, content, 0)
-	return err == nil
-}
-
-func unescapeOutsideGoLiterals(s string) string {
-	const (
-		stateCode = iota
-		stateDoubleQuote
-		stateRawQuote
-		stateRune
-		stateLineComment
-		stateBlockComment
-	)
-	var out strings.Builder
-	out.Grow(len(s))
-	state := stateCode
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		switch state {
-		case stateCode:
-			if c == '\\' && i+1 < len(s) {
-				switch s[i+1] {
-				case 'n':
-					out.WriteByte('\n')
-					i++
-					continue
-				case 'r':
-					out.WriteByte('\r')
-					i++
-					continue
-				case 't':
-					out.WriteByte('\t')
-					i++
-					continue
-				}
-			}
-			if c == '/' && i+1 < len(s) {
-				if s[i+1] == '/' {
-					out.WriteString("//")
-					i++
-					state = stateLineComment
-					continue
-				}
-				if s[i+1] == '*' {
-					out.WriteString("/*")
-					i++
-					state = stateBlockComment
-					continue
-				}
-			}
-			switch c {
-			case '"':
-				state = stateDoubleQuote
-			case '`':
-				state = stateRawQuote
-			case '\'':
-				state = stateRune
-			}
-			out.WriteByte(c)
-		case stateDoubleQuote:
-			if c == '\\' && i+1 < len(s) {
-				out.WriteByte(c)
-				out.WriteByte(s[i+1])
-				i++
-				continue
-			}
-			if c == '"' {
-				state = stateCode
-			}
-			out.WriteByte(c)
-		case stateRune:
-			if c == '\\' && i+1 < len(s) {
-				out.WriteByte(c)
-				out.WriteByte(s[i+1])
-				i++
-				continue
-			}
-			if c == '\'' {
-				state = stateCode
-			}
-			out.WriteByte(c)
-		case stateRawQuote:
-			if c == '`' {
-				state = stateCode
-			}
-			out.WriteByte(c)
-		case stateLineComment:
-			if c == '\n' {
-				out.WriteByte('\n')
-				state = stateCode
-				continue
-			}
-			if c == '\\' && i+1 < len(s) && s[i+1] == 'n' {
-				out.WriteByte('\n')
-				i++
-				state = stateCode
-				continue
-			}
-			out.WriteByte(c)
-		case stateBlockComment:
-			if c == '*' && i+1 < len(s) && s[i+1] == '/' {
-				out.WriteString("*/")
-				i++
-				state = stateCode
-				continue
-			}
-			if c == '\\' && i+1 < len(s) {
-				switch s[i+1] {
-				case 'n':
-					out.WriteByte('\n')
-					i++
-					continue
-				case 'r':
-					out.WriteByte('\r')
-					i++
-					continue
-				case 't':
-					out.WriteByte('\t')
-					i++
-					continue
-				}
-			}
-			out.WriteByte(c)
-		}
-	}
-	return out.String()
 }
 
 type DoerResult struct {
@@ -451,37 +286,6 @@ func (r DoerResult) Validate() error {
 	}
 	if r.Status == "ready_for_verification" && (len(r.Edits) == 0 || len(r.CheckIDs) == 0) {
 		return fmt.Errorf("ready doer result requires edits and checks")
-	}
-	return nil
-}
-
-type Review struct {
-	Verdict  string    `json:"verdict"`
-	Findings []Finding `json:"findings"`
-}
-
-type Finding struct {
-	RequirementID string `json:"requirement_id"`
-	Severity      string `json:"severity"`
-	Summary       string `json:"summary"`
-	FilePath      string `json:"file_path,omitempty"`
-}
-
-func (r Review) Validate() error {
-	switch r.Verdict {
-	case "approve", "needs_changes", "contract_issue", "blocked":
-	default:
-		return fmt.Errorf("unsupported review verdict %q", r.Verdict)
-	}
-	for _, finding := range r.Findings {
-		switch finding.Severity {
-		case "error", "warning", "info":
-		default:
-			return fmt.Errorf("unsupported finding severity %q", finding.Severity)
-		}
-		if finding.RequirementID == "" || finding.Summary == "" {
-			return fmt.Errorf("finding requirement_id and summary are required")
-		}
 	}
 	return nil
 }

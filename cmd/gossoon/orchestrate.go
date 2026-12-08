@@ -1,0 +1,777 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"io/fs"
+	"log"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/groovy-sky/gossoon/internal/config"
+	"github.com/groovy-sky/gossoon/internal/contracts"
+	"github.com/groovy-sky/gossoon/internal/controller"
+	"github.com/groovy-sky/gossoon/internal/evidence"
+	"github.com/groovy-sky/gossoon/internal/inference"
+	"github.com/groovy-sky/gossoon/internal/mcpserver"
+	"github.com/groovy-sky/gossoon/internal/verification"
+)
+
+func runPlan(args []string) error {
+	flags := flag.NewFlagSet("plan", flag.ContinueOnError)
+	root := flags.String("root", ".", "trusted repository root")
+	endpoint := flags.String("endpoint", "http://127.0.0.1:8080", "model endpoint")
+	taskPath := flags.String("task", "", "authoritative task JSON")
+	workspaceDir := flags.String("workspace-dir", "", "writable copy of repository workspace/")
+	outputDir := flags.String("artifacts", "artifacts", "artifact output directory")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	assets, err := controller.Load(*root)
+	if err != nil {
+		return err
+	}
+	ctx, cancel, err := orchestrationContext(assets.Limits)
+	if err != nil {
+		return err
+	}
+	defer cancel()
+	task, taskData, err := loadTask(*taskPath)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(*outputDir, 0o755); err != nil {
+		return err
+	}
+	draftPrompt, err := os.ReadFile(filepath.Join(*root, "prompts", "planner.txt"))
+	if err != nil {
+		return err
+	}
+	testPrompt, err := os.ReadFile(filepath.Join(*root, "prompts", "planner-test.txt"))
+	if err != nil {
+		return err
+	}
+	draftSchema, err := os.ReadFile(filepath.Join(*root, "schemas", "plan-draft.schema.json"))
+	if err != nil {
+		return err
+	}
+	testSchema, err := os.ReadFile(filepath.Join(*root, "schemas", "step-test-result.schema.json"))
+	if err != nil {
+		return err
+	}
+	client := newInferenceClient(assets, *endpoint)
+	profile := assets.Profiles["planner"]
+	taskText := inference.SanitizePromptInput("contract", taskData, &task)
+
+	var draft contracts.Draft
+	draftConversation, err := startToolConversation(
+		ctx, &client, profile, string(draftPrompt), taskText, *workspaceDir,
+		[]string{"ls", "find", "cat", "grep"}, assets.Limits)
+	if err != nil {
+		return fmt.Errorf("inspect workspace for draft: %w", err)
+	}
+	draftAttempts := min(max(1, assets.Limits.MaxContractRevisions), 3)
+	for attempt := 1; attempt <= draftAttempts; attempt++ {
+		result, completeErr := client.CompleteStructuredMessages(
+			ctx, profile, withFinalInstruction(draftConversation,
+				"Return only the schema-valid draft JSON. Do not emit source code, tests, or IDs."), draftSchema, &draft)
+		if completeErr == nil {
+			completeErr = draft.Validate(task, assets.Limits.MaxPlanSteps)
+		}
+		if err := writeAttemptArtifact(*outputDir, "draft", attempt, result.Raw, completeErr); err != nil {
+			return err
+		}
+		if completeErr == nil {
+			break
+		}
+		if attempt == draftAttempts {
+			return fmt.Errorf("draft failed validation after %d attempts: %w", attempt, completeErr)
+		}
+		draftConversation = append(draftConversation,
+			inference.Message{Role: "assistant", Content: sanitizeAttempt(result.Raw)},
+			inference.Message{Role: "user", Content: "Repair the previous draft. Controller errors:\n" + sanitizeAttempt([]byte(completeErr.Error()))},
+		)
+	}
+	if err := writeJSONFile(filepath.Join(*outputDir, "draft.json"), draft); err != nil {
+		return err
+	}
+
+	draftData, err := json.Marshal(draft)
+	if err != nil {
+		return err
+	}
+	draftText := inference.SanitizePromptInput("", draftData, nil)
+	results := make([]contracts.StepTestResult, len(draft.Steps))
+	usedPaths := map[string]bool{}
+	for i, step := range draft.Steps {
+		stepNumber := i + 1
+		workspaceBefore, err := snapshotWorkspace(*workspaceDir)
+		if err != nil {
+			return err
+		}
+		assignment := fmt.Sprintf("%s\n\n## Approved Draft\n%s\n\n## Assigned Step\nnumber: %d\nsummary: %s\neditable_path: %s\nrequirements: %s",
+			taskText, draftText, stepNumber, step.Summary, step.EditablePath,
+			strings.Join(step.RequirementIDs, ", "))
+		conversation, err := startToolConversation(
+			ctx, &client, profile, string(testPrompt), assignment, *workspaceDir,
+			defaultRoleMCPTools("planner"), assets.Limits)
+		if err != nil {
+			return fmt.Errorf("test session for step %d: %w", stepNumber, err)
+		}
+		for attempt := 1; attempt <= assets.Limits.MaxAttemptsPerStep; attempt++ {
+			result, completeErr := client.CompleteStructuredMessages(
+				ctx, profile, withFinalInstruction(conversation,
+					"Return only the JSON result naming the one Go test file you wrote."), testSchema, &results[i])
+			if completeErr == nil {
+				completeErr = validateStepTestResult(results[i], step, *workspaceDir, usedPaths, workspaceBefore)
+			}
+			if err := writeAttemptArtifact(*outputDir, fmt.Sprintf("step-%02d-test", stepNumber), attempt, result.Raw, completeErr); err != nil {
+				return err
+			}
+			if completeErr == nil {
+				usedPaths[results[i].Path] = true
+				relative := strings.TrimPrefix(results[i].Path, "workspace/")
+				if err := os.Chmod(filepath.Join(*workspaceDir, filepath.FromSlash(relative)), 0o444); err != nil {
+					return fmt.Errorf("freeze step %d test: %w", stepNumber, err)
+				}
+				break
+			}
+			if attempt == assets.Limits.MaxAttemptsPerStep {
+				return fmt.Errorf("step %d test failed after %d attempts: %w",
+					stepNumber, attempt, completeErr)
+			}
+			conversation = append(conversation,
+				inference.Message{Role: "assistant", Content: sanitizeAttempt(result.Raw)},
+				inference.Message{Role: "user", Content: "Repair the test file for this step. Controller errors:\n" +
+					sanitizeAttempt([]byte(completeErr.Error()))},
+			)
+			conversation, err = runToolLoop(ctx, &client, profile, conversation,
+				*workspaceDir, defaultRoleMCPTools("planner"), assets.Limits)
+			if err != nil {
+				return err
+			}
+		}
+	}
+	contract, err := contracts.BuildContract(task, draft, results, *workspaceDir, verification.IDs())
+	if err != nil {
+		return err
+	}
+	knownChecks := make(map[string]struct{})
+	for _, id := range verification.IDs() {
+		knownChecks[id] = struct{}{}
+	}
+	if err := contract.Validate(task, knownChecks); err != nil {
+		return err
+	}
+	if err := writeJSONFile(filepath.Join(*outputDir, "contract.json"), contract); err != nil {
+		return err
+	}
+	return writeJSONFile(filepath.Join(*outputDir, "proposal.json"), contracts.DoerResult{
+		Status: "blocked", Summary: "baseline planning artifact; no implementation proposal", Edits: []contracts.Edit{}, CheckIDs: []string{},
+	})
+}
+
+func runWork(args []string) error {
+	flags := flag.NewFlagSet("work", flag.ContinueOnError)
+	root := flags.String("root", ".", "trusted repository root")
+	endpoint := flags.String("endpoint", "http://127.0.0.1:8080", "model endpoint")
+	taskPath := flags.String("task", "", "authoritative task JSON")
+	contractPath := flags.String("contract", "", "approved contract JSON")
+	candidateRoot := flags.String("candidate-root", "", "writable candidate repository copy")
+	baseRoot := flags.String("base-root", "", "unmodified candidate repository copy")
+	baseRevision := flags.String("base-revision", "", "candidate base revision")
+	verifierImage := flags.String("verifier-image", "", "GHCR verifier image")
+	outputDir := flags.String("artifacts", "artifacts", "artifact output directory")
+	proposalPath := flags.String("out", "artifacts/proposal.json", "proposal output")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if *verifierImage == "" {
+		return fmt.Errorf("verifier-image is required for networkless feedback")
+	}
+	assets, err := controller.Load(*root)
+	if err != nil {
+		return err
+	}
+	ctx, cancel, err := orchestrationContext(assets.Limits)
+	if err != nil {
+		return err
+	}
+	defer cancel()
+	task, taskData, err := loadTask(*taskPath)
+	if err != nil {
+		return err
+	}
+	_, contract, err := controller.ValidateContract(*taskPath, *contractPath)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(*outputDir, 0o755); err != nil {
+		return err
+	}
+	prompt, err := os.ReadFile(filepath.Join(*root, "prompts", "doer.txt"))
+	if err != nil {
+		return err
+	}
+	workSchema, err := os.ReadFile(filepath.Join(*root, "schemas", "work-result.schema.json"))
+	if err != nil {
+		return err
+	}
+	client := newInferenceClient(assets, *endpoint)
+	profile := assets.Profiles["executor"]
+	taskText := inference.SanitizePromptInput("contract", taskData, &task)
+	doerInput, err := marshalDoerInput(task, contract)
+	if err != nil {
+		return err
+	}
+	contractText := inference.SanitizePromptInput("doer-result", doerInput, nil)
+	workspaceFiles, err := listWorkspaceFiles(filepath.Join(*candidateRoot, "workspace"))
+	if err != nil {
+		return err
+	}
+	frozen := make(map[string]string, len(contract.TestFiles))
+	for _, test := range contract.TestFiles {
+		frozen[test.Path] = test.Content
+	}
+	for i, step := range contract.Steps {
+		stepNumber := i + 1
+		if err := unlockAcceptanceFiles(*candidateRoot, contract); err != nil {
+			return err
+		}
+		if err := controller.MaterializeAcceptance(*contractPath, *candidateRoot, stepNumber); err != nil {
+			return err
+		}
+		if err := freezeAcceptanceFiles(*candidateRoot, contract); err != nil {
+			return err
+		}
+		stepWorkspaceBefore, err := snapshotWorkspace(filepath.Join(*candidateRoot, "workspace"))
+		if err != nil {
+			return err
+		}
+		assignment := fmt.Sprintf("%s\n\n## Approved Contract\n%s\n\n## Assignment\nstep: %d of %d\nsummary: %s\neditable_paths: %s\nchecks: %s\nworkspace_files: %s",
+			taskText, contractText, stepNumber, len(contract.Steps), step.Summary,
+			strings.Join(step.EditablePaths, ", "), strings.Join(step.CheckIDs, ", "),
+			strings.Join(workspaceFiles, ", "))
+		conversation, err := startToolConversation(
+			ctx, &client, profile, string(prompt), assignment,
+			filepath.Join(*candidateRoot, "workspace"), defaultRoleMCPTools("executor"), assets.Limits)
+		if err != nil {
+			return fmt.Errorf("start work session for step %d: %w", stepNumber, err)
+		}
+		if err := validateStepWorkspaceChanges(
+			filepath.Join(*candidateRoot, "workspace"), stepWorkspaceBefore, step, frozen); err != nil {
+			return fmt.Errorf("step %d violated its edit boundary: %w", stepNumber, err)
+		}
+		var work contracts.WorkResult
+		stepPassed := false
+		for attempt := 1; attempt <= assets.Limits.MaxAttemptsPerStep; attempt++ {
+			result, completeErr := client.CompleteStructuredMessages(
+				ctx, profile, withFinalInstruction(conversation,
+					"Return only the work-result JSON. Source code belongs in workspace files, not JSON."), workSchema, &work)
+			if completeErr == nil {
+				completeErr = validateWorkResult(work)
+			}
+			if err := writeAttemptArtifact(*outputDir, fmt.Sprintf("step-%02d-work", stepNumber), attempt, result.Raw, completeErr); err != nil {
+				return err
+			}
+			if completeErr != nil {
+				if attempt == assets.Limits.MaxAttemptsPerStep {
+					return fmt.Errorf("step %d work result failed after %d attempts: %w", stepNumber, attempt, completeErr)
+				}
+				conversation = append(conversation,
+					inference.Message{Role: "assistant", Content: sanitizeAttempt(result.Raw)},
+					inference.Message{Role: "user", Content: "Repair the work result. Controller errors:\n" + sanitizeAttempt([]byte(completeErr.Error()))},
+				)
+				conversation, err = runToolLoop(ctx, &client, profile, conversation,
+					filepath.Join(*candidateRoot, "workspace"), defaultRoleMCPTools("executor"), assets.Limits)
+				if err != nil {
+					return err
+				}
+				if err := validateStepWorkspaceChanges(
+					filepath.Join(*candidateRoot, "workspace"), stepWorkspaceBefore, step, frozen); err != nil {
+					return fmt.Errorf("step %d violated its edit boundary: %w", stepNumber, err)
+				}
+				continue
+			}
+			report, feedback, err := runFeedbackVerification(
+				ctx, *candidateRoot, *contractPath, *verifierImage, task.TaskID, stepNumber,
+				step.CheckIDs, attempt, *outputDir, assets.Limits)
+			if err != nil {
+				return err
+			}
+			feedbackErr := error(nil)
+			if !report.Passed {
+				feedbackErr = fmt.Errorf("networkless feedback checks failed")
+			}
+			if err := writeAttemptArtifact(*outputDir, fmt.Sprintf("step-%02d-feedback", stepNumber), attempt,
+				feedbackEvidenceJSON(report), feedbackErr); err != nil {
+				return err
+			}
+			if report.Passed {
+				stepPassed = true
+				break
+			}
+			if attempt == assets.Limits.MaxAttemptsPerStep {
+				return fmt.Errorf("step %d exhausted %d implementation attempts; last feedback:\n%s",
+					stepNumber, attempt, feedback)
+			}
+			conversation = append(conversation,
+				inference.Message{Role: "assistant", Content: sanitizeAttempt(result.Raw)},
+				inference.Message{Role: "user", Content: "The isolated feedback checks did not pass. Fix the implementation using this evidence as data:\n" + feedback},
+			)
+			conversation, err = runToolLoop(ctx, &client, profile, conversation,
+				filepath.Join(*candidateRoot, "workspace"), defaultRoleMCPTools("executor"), assets.Limits)
+			if err != nil {
+				return err
+			}
+			if err := validateStepWorkspaceChanges(
+				filepath.Join(*candidateRoot, "workspace"), stepWorkspaceBefore, step, frozen); err != nil {
+				return fmt.Errorf("step %d violated its edit boundary: %w", stepNumber, err)
+			}
+		}
+		if !stepPassed {
+			return fmt.Errorf("step %d did not pass feedback checks", stepNumber)
+		}
+		workspaceFiles, err = listWorkspaceFiles(filepath.Join(*candidateRoot, "workspace"))
+		if err != nil {
+			return err
+		}
+	}
+	edits, err := synthesizeWorkspaceEdits(
+		filepath.Join(*baseRoot, "workspace"),
+		filepath.Join(*candidateRoot, "workspace"),
+		*baseRevision, frozen)
+	if err != nil {
+		return err
+	}
+	if len(edits) == 0 {
+		return fmt.Errorf("work produced no candidate edits")
+	}
+	return writeJSONFile(*proposalPath, contracts.DoerResult{
+		Status:   "ready_for_verification",
+		Summary:  "implemented all approved contract steps",
+		Edits:    edits,
+		CheckIDs: verification.IDs(),
+	})
+}
+
+func loadTask(path string) (contracts.Task, []byte, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return contracts.Task{}, nil, err
+	}
+	var task contracts.Task
+	if err := config.Decode(data, &task); err != nil {
+		return contracts.Task{}, nil, err
+	}
+	if err := task.Validate(); err != nil {
+		return contracts.Task{}, nil, err
+	}
+	return task, data, nil
+}
+
+func newInferenceClient(assets controller.Assets, endpoint string) inference.Client {
+	return inference.Client{
+		Endpoint: endpoint, MaxInput: assets.Limits.MaxInferenceInputBytes,
+		MaxOutput: assets.Limits.MaxInferenceOutputBytes, SafetyTokens: 512,
+	}
+}
+
+func startToolConversation(ctx context.Context, client *inference.Client, profile config.Profile,
+	systemPrompt, userPrompt, workspaceDir string, allowed []string, limits config.Limits) ([]inference.Message, error) {
+	conversation := []inference.Message{
+		{Role: "system", Content: systemPrompt},
+		{Role: "user", Content: userPrompt},
+	}
+	return runToolLoop(ctx, client, profile, conversation, workspaceDir, allowed, limits)
+}
+
+func runToolLoop(ctx context.Context, client *inference.Client, profile config.Profile,
+	conversation []inference.Message, workspaceDir string, allowed []string, limits config.Limits) ([]inference.Message, error) {
+	server, err := mcpserver.New(workspaceDir, mcpserver.DefaultLimits(), log.New(io.Discard, "", 0))
+	if err != nil {
+		return nil, err
+	}
+	messages, _, err := client.RunToolLoop(ctx, profile, conversation, inference.ToolLoopOptions{
+		Prefix:       "coreutils_",
+		AllowedTools: allowed,
+		MaxRounds:    limits.MaxModelRounds,
+		MaxToolCalls: limits.MaxToolCalls,
+		LocalExecutor: &localMCPExecutor{
+			server: server,
+		},
+	})
+	return messages, err
+}
+
+func withFinalInstruction(messages []inference.Message, instruction string) []inference.Message {
+	result := append([]inference.Message(nil), messages...)
+	result = append(result, inference.Message{Role: "user", Content: instruction})
+	return result
+}
+
+func validateStepTestResult(result contracts.StepTestResult, step contracts.DraftStep, workspaceRoot string,
+	used map[string]bool, before map[string]string) error {
+	if result.Status != "ready" {
+		return fmt.Errorf("test status is %q", result.Status)
+	}
+	if strings.TrimSpace(result.Summary) == "" {
+		return fmt.Errorf("test summary is empty")
+	}
+	clean := filepath.ToSlash(filepath.Clean(result.Path))
+	if clean != result.Path || !strings.HasPrefix(clean, "workspace/") || !strings.HasSuffix(clean, "_test.go") {
+		return fmt.Errorf("test path %q is not a workspace Go test path", result.Path)
+	}
+	if step.EditablePath != "workspace" &&
+		!strings.HasPrefix(clean, strings.TrimSuffix(step.EditablePath, "/")+"/") {
+		return fmt.Errorf("test path %q is outside %q", clean, step.EditablePath)
+	}
+	if used[clean] {
+		return fmt.Errorf("test path %q is already assigned to another step", clean)
+	}
+	relative := strings.TrimPrefix(clean, "workspace/")
+	path := filepath.Join(workspaceRoot, filepath.FromSlash(relative))
+	info, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("written test %q is unavailable: %w", clean, err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("written test %q is not a regular file", clean)
+	}
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if err := contracts.ValidateGoTest(clean, string(content)); err != nil {
+		return fmt.Errorf("written test %q is not runnable: %w", clean, err)
+	}
+	if before != nil {
+		after, err := snapshotWorkspace(workspaceRoot)
+		if err != nil {
+			return err
+		}
+		changed := make(map[string]bool)
+		for path, digest := range before {
+			if after[path] != digest {
+				changed[path] = true
+			}
+		}
+		for path, digest := range after {
+			if before[path] != digest {
+				changed[path] = true
+			}
+		}
+		if len(changed) != 1 || !changed[clean] {
+			return fmt.Errorf("planner session changed %d files; expected only %q", len(changed), clean)
+		}
+		if _, existed := before[clean]; existed {
+			return fmt.Errorf("test %q already existed before this planner session", clean)
+		}
+	}
+	return nil
+}
+
+func snapshotWorkspace(root string) (map[string]string, error) {
+	files := map[string]string{}
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		if entry.Type()&os.ModeSymlink != 0 {
+			return fmt.Errorf("workspace contains symlink %q", path)
+		}
+		relative, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		content, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		files["workspace/"+filepath.ToSlash(relative)] = evidence.HashBytes(content)
+		return nil
+	})
+	return files, err
+}
+
+func validateStepWorkspaceChanges(root string, before map[string]string, step contracts.Step,
+	frozen map[string]string) error {
+	after, err := snapshotWorkspace(root)
+	if err != nil {
+		return err
+	}
+	changed := make(map[string]bool)
+	for path, digest := range before {
+		if after[path] != digest {
+			changed[path] = true
+		}
+	}
+	for path, digest := range after {
+		if before[path] != digest {
+			changed[path] = true
+		}
+	}
+	for path := range changed {
+		if _, ok := frozen[path]; ok {
+			return fmt.Errorf("frozen acceptance test %q changed", path)
+		}
+		allowed := false
+		for _, editable := range step.EditablePaths {
+			if path == editable || strings.HasPrefix(path, strings.TrimSuffix(editable, "/")+"/") {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return fmt.Errorf("path %q is outside assigned editable paths", path)
+		}
+	}
+	return nil
+}
+
+func validateWorkResult(result contracts.WorkResult) error {
+	if result.Status != "ready_for_verification" {
+		return fmt.Errorf("work status is %q", result.Status)
+	}
+	if strings.TrimSpace(result.Summary) == "" {
+		return fmt.Errorf("work summary is empty")
+	}
+	return nil
+}
+
+func freezeAcceptanceFiles(root string, contract contracts.Contract) error {
+	for _, test := range contract.TestFiles {
+		path := filepath.Join(root, filepath.FromSlash(test.Path))
+		if _, err := os.Stat(path); err == nil {
+			if err := os.Chmod(path, 0o444); err != nil {
+				return err
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}
+
+func unlockAcceptanceFiles(root string, contract contracts.Contract) error {
+	for _, test := range contract.TestFiles {
+		path := filepath.Join(root, filepath.FromSlash(test.Path))
+		if _, err := os.Stat(path); err == nil {
+			if err := os.Chmod(path, 0o600); err != nil {
+				return err
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}
+
+func runFeedbackVerification(ctx context.Context, candidateRoot, contractPath, verifierImage, taskID string, step int,
+	checkIDs []string, attempt int, artifactDir string, limits config.Limits) (evidence.Report, string, error) {
+	feedbackDir := filepath.Join(artifactDir, fmt.Sprintf("feedback-step-%02d-attempt-%02d", step, attempt))
+	if err := os.RemoveAll(feedbackDir); err != nil {
+		return evidence.Report{}, "", err
+	}
+	inputDir := filepath.Join(feedbackDir, "input")
+	outDir := filepath.Join(feedbackDir, "out")
+	if err := os.MkdirAll(inputDir, 0o755); err != nil {
+		return evidence.Report{}, "", err
+	}
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		return evidence.Report{}, "", err
+	}
+	contractData, err := os.ReadFile(contractPath)
+	if err != nil {
+		return evidence.Report{}, "", err
+	}
+	if err := os.WriteFile(filepath.Join(inputDir, "contract.json"), contractData, 0o444); err != nil {
+		return evidence.Report{}, "", err
+	}
+	treeHash, err := evidence.HashTree(candidateRoot)
+	if err != nil {
+		return evidence.Report{}, "", err
+	}
+	uid := fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid())
+	cidFile := filepath.Join(feedbackDir, "container-id")
+	args := []string{
+		"run", "--rm",
+		"--cidfile", cidFile,
+		"--user", uid,
+		"--env", "HOME=/tmp",
+		"--network=none",
+		"--read-only",
+		"--cap-drop=ALL",
+		"--security-opt=no-new-privileges",
+		"--tmpfs", "/tmp:rw,nosuid,nodev",
+		"--env", "GOCACHE=/tmp/go-cache",
+		"--env", "GOMODCACHE=/tmp/go-mod",
+		"--env", "GOTOOLCHAIN=local",
+		"--env", "GOPROXY=off",
+		"--volume", candidateRoot + ":/src:rw",
+		"--volume", inputDir + ":/artifacts:ro",
+		"--volume", outDir + ":/out:rw",
+		"--entrypoint", "/usr/local/bin/gossoon",
+		verifierImage, "verify",
+		"--root", "/src",
+		"--checks", strings.Join(checkIDs, ","),
+		"--candidate-sha", treeHash,
+		"--contract", "/artifacts/contract.json",
+		"--task-id", taskID,
+		"--step", fmt.Sprint(step),
+		"--out", "/out/evidence.json",
+		"--timeout", (time.Duration(limits.CheckTimeoutSeconds) * time.Second).String(),
+		"--max-output", fmt.Sprint(1 << 20),
+		"--log-dir", "/out/logs",
+	}
+	command := exec.CommandContext(ctx, "docker", args...)
+	defer stopDockerContainer(cidFile)
+	combined, err := command.CombinedOutput()
+	if err != nil {
+		return evidence.Report{}, "", fmt.Errorf("run networkless feedback: %w: %s", err, combined)
+	}
+	evidenceData, err := os.ReadFile(filepath.Join(outDir, "evidence.json"))
+	if err != nil {
+		return evidence.Report{}, "", err
+	}
+	var report evidence.Report
+	if err := config.Decode(evidenceData, &report); err != nil {
+		return evidence.Report{}, "", err
+	}
+	var b strings.Builder
+	for _, check := range report.Checks {
+		if check.ExitCode == 0 && !check.TimedOut && !check.Truncated {
+			continue
+		}
+		header := fmt.Sprintf("%s failed (exit=%d timed_out=%t truncated=%t):\n",
+			check.ID, check.ExitCode, check.TimedOut, check.Truncated)
+		appendFeedback(&b, header)
+		if check.OutputArtifact != "" {
+			data, readErr := os.ReadFile(filepath.Join(outDir, filepath.FromSlash(check.OutputArtifact)))
+			if readErr == nil {
+				appendFeedback(&b, string(data))
+				appendFeedback(&b, "\n")
+			}
+		}
+	}
+	return report, inference.SanitizePromptInput("", []byte(strings.TrimSpace(b.String())), nil), nil
+}
+
+const maxFeedbackBytes = 12 << 10
+
+func appendFeedback(b *strings.Builder, text string) {
+	remaining := maxFeedbackBytes - b.Len()
+	if remaining <= 0 {
+		return
+	}
+	if len(text) > remaining {
+		marker := "... earlier verifier output omitted ...\n"
+		if remaining > len(marker) {
+			b.WriteString(marker)
+			remaining -= len(marker)
+		}
+		text = text[len(text)-remaining:]
+	}
+	b.WriteString(text)
+}
+
+func stopDockerContainer(cidFile string) {
+	data, err := os.ReadFile(cidFile)
+	if err != nil {
+		return
+	}
+	id := strings.TrimSpace(string(data))
+	if id == "" {
+		return
+	}
+	_ = exec.Command("docker", "stop", id).Run()
+}
+
+func orchestrationContext(limits config.Limits) (context.Context, context.CancelFunc, error) {
+	minutes := limits.WorkflowTimeoutMinutes - 20
+	if minutes < 10 {
+		return nil, nil, fmt.Errorf("workflow timeout %d minutes leaves no orchestration budget",
+			limits.WorkflowTimeoutMinutes)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(minutes)*time.Minute)
+	return ctx, cancel, nil
+}
+
+func marshalDoerInput(task contracts.Task, contract contracts.Contract) ([]byte, error) {
+	return json.Marshal(struct {
+		Task         *contracts.Task     `json:"task"`
+		Contract     *contracts.Contract `json:"contract"`
+		AssignedStep int                 `json:"assigned_step"`
+	}{Task: &task, Contract: &contract})
+}
+
+func listWorkspaceFiles(root string) ([]string, error) {
+	var files []string
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		relative, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		files = append(files, filepath.ToSlash(relative))
+		return nil
+	})
+	sort.Strings(files)
+	return files, err
+}
+
+func writeJSONFile(path string, value any) error {
+	data, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeFile(path, append(data, '\n'), 0o600)
+}
+
+func writeFile(path string, data []byte, mode fs.FileMode) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, mode)
+}
+
+func writeAttemptArtifact(dir, name string, attempt int, raw []byte, resultErr error) error {
+	data := map[string]any{
+		"attempt": attempt,
+		"output":  string(raw),
+		"valid":   resultErr == nil,
+	}
+	if resultErr != nil {
+		data["error"] = resultErr.Error()
+	}
+	return writeJSONFile(filepath.Join(dir, fmt.Sprintf("%s-attempt-%02d.json", name, attempt)), data)
+}
+
+func feedbackEvidenceJSON(report evidence.Report) []byte {
+	data, _ := json.Marshal(report)
+	return data
+}
+
+func sanitizeAttempt(data []byte) string {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" {
+		return "(no model output)"
+	}
+	return inference.SanitizePromptInput("", data, nil)
+}

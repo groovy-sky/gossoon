@@ -1,0 +1,188 @@
+package contracts
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+type Draft struct {
+	SchemaVersion int         `json:"schema_version"`
+	Steps         []DraftStep `json:"steps"`
+}
+
+type DraftStep struct {
+	Summary        string   `json:"summary"`
+	EditablePath   string   `json:"editable_path"`
+	RequirementIDs []string `json:"requirement_ids"`
+}
+
+type StepTestResult struct {
+	Status  string `json:"status"`
+	Summary string `json:"summary"`
+	Path    string `json:"path"`
+}
+
+type WorkResult struct {
+	Status  string `json:"status"`
+	Summary string `json:"summary"`
+}
+
+func (d Draft) Validate(task Task, maxSteps int) error {
+	if d.SchemaVersion != 1 {
+		return fmt.Errorf("unsupported draft schema_version %d", d.SchemaVersion)
+	}
+	if len(d.Steps) == 0 {
+		return fmt.Errorf("draft has no steps")
+	}
+	if maxSteps > 0 && len(d.Steps) > maxSteps {
+		return fmt.Errorf("draft has %d steps; maximum is %d", len(d.Steps), maxSteps)
+	}
+	knownRequirements := make(map[string]bool, len(task.Requirements))
+	for i := range task.Requirements {
+		knownRequirements[fmt.Sprintf("R%d", i+1)] = true
+	}
+	covered := make(map[string]bool, len(task.Requirements))
+	for i, step := range d.Steps {
+		if strings.TrimSpace(step.Summary) == "" {
+			return fmt.Errorf("draft step %d has no summary", i+1)
+		}
+		clean := filepath.ToSlash(filepath.Clean(step.EditablePath))
+		if clean != step.EditablePath || (clean != "workspace" && !strings.HasPrefix(clean, "workspace/")) {
+			return fmt.Errorf("draft step %d has non-workspace editable path %q", i+1, step.EditablePath)
+		}
+		if len(step.RequirementIDs) == 0 {
+			return fmt.Errorf("draft step %d maps no requirements", i+1)
+		}
+		seen := map[string]bool{}
+		for _, id := range step.RequirementIDs {
+			if !knownRequirements[id] {
+				return fmt.Errorf("draft step %d maps unknown requirement %q", i+1, id)
+			}
+			if seen[id] {
+				return fmt.Errorf("draft step %d maps requirement %q more than once", i+1, id)
+			}
+			seen[id] = true
+			covered[id] = true
+		}
+	}
+	for id := range knownRequirements {
+		if !covered[id] {
+			return fmt.Errorf("draft requirement %q has no step", id)
+		}
+	}
+	return nil
+}
+
+func BuildContract(task Task, draft Draft, results []StepTestResult, workspaceRoot string, checks []string) (Contract, error) {
+	if err := draft.Validate(task, 0); err != nil {
+		return Contract{}, err
+	}
+	if len(results) != len(draft.Steps) {
+		return Contract{}, fmt.Errorf("received %d test results for %d draft steps", len(results), len(draft.Steps))
+	}
+	contract := Contract{
+		SchemaVersion:   2,
+		TaskID:          task.TaskID,
+		Requirements:    make([]Requirement, len(task.Requirements)),
+		AcceptanceTests: make([]AcceptanceTest, len(draft.Steps)),
+		TestFiles:       make([]TestFile, len(draft.Steps)),
+		Steps:           make([]Step, len(draft.Steps)),
+	}
+	for i, text := range task.Requirements {
+		contract.Requirements[i] = Requirement{ID: fmt.Sprintf("R%d", i+1), Text: text}
+	}
+	seenPaths := map[string]bool{}
+	for i, draftStep := range draft.Steps {
+		step := i + 1
+		result := results[i]
+		if result.Status != "ready" {
+			return Contract{}, fmt.Errorf("step %d test result status is %q", step, result.Status)
+		}
+		if strings.TrimSpace(result.Summary) == "" {
+			return Contract{}, fmt.Errorf("step %d test result has no summary", step)
+		}
+		testPath := filepath.ToSlash(filepath.Clean(result.Path))
+		if testPath != result.Path || !strings.HasPrefix(testPath, "workspace/") ||
+			!strings.HasSuffix(testPath, "_test.go") {
+			return Contract{}, fmt.Errorf("step %d test path %q is not a workspace Go test path", step, result.Path)
+		}
+		if draftStep.EditablePath != "workspace" &&
+			!strings.HasPrefix(testPath, strings.TrimSuffix(draftStep.EditablePath, "/")+"/") {
+			return Contract{}, fmt.Errorf("step %d test path %q is outside editable path %q", step, testPath, draftStep.EditablePath)
+		}
+		if seenPaths[testPath] {
+			return Contract{}, fmt.Errorf("test path %q is used by more than one step", testPath)
+		}
+		seenPaths[testPath] = true
+		relative := strings.TrimPrefix(testPath, "workspace/")
+		content, err := os.ReadFile(filepath.Join(workspaceRoot, filepath.FromSlash(relative)))
+		if err != nil {
+			return Contract{}, fmt.Errorf("read step %d test %s: %w", step, testPath, err)
+		}
+		if len(content) == 0 {
+			return Contract{}, fmt.Errorf("step %d test %s is empty", step, testPath)
+		}
+		if err := ValidateGoTest(testPath, string(content)); err != nil {
+			return Contract{}, fmt.Errorf("step %d test %s: %w", step, testPath, err)
+		}
+		contract.Steps[i] = Step{
+			ID:            step,
+			Summary:       draftStep.Summary,
+			EditablePaths: []string{draftStep.EditablePath},
+			CheckIDs:      append([]string(nil), checks...),
+		}
+		contract.AcceptanceTests[i] = AcceptanceTest{
+			ID:             fmt.Sprintf("T%d", step),
+			CommandID:      "go-test",
+			RequirementIDs: append([]string(nil), draftStep.RequirementIDs...),
+			Step:           step,
+		}
+		contract.TestFiles[i] = TestFile{
+			Path:      testPath,
+			Content:   string(content),
+			CommandID: "go-test",
+			Step:      step,
+		}
+	}
+	return contract, nil
+}
+
+func ValidateDraftContract(draft Draft, contract Contract) error {
+	if len(draft.Steps) != len(contract.Steps) ||
+		len(draft.Steps) != len(contract.AcceptanceTests) ||
+		len(draft.Steps) != len(contract.TestFiles) {
+		return fmt.Errorf("contract cardinality does not match draft")
+	}
+	for i, draftStep := range draft.Steps {
+		step := contract.Steps[i]
+		test := contract.AcceptanceTests[i]
+		file := contract.TestFiles[i]
+		number := i + 1
+		if step.ID != number || step.Summary != draftStep.Summary ||
+			len(step.EditablePaths) != 1 || step.EditablePaths[0] != draftStep.EditablePath {
+			return fmt.Errorf("contract step %d does not match draft", number)
+		}
+		if test.ID != fmt.Sprintf("T%d", number) || test.Step != number ||
+			!sameStrings(test.RequirementIDs, draftStep.RequirementIDs) {
+			return fmt.Errorf("acceptance test %d does not match draft", number)
+		}
+		if file.Step != number || test.CommandID != "go-test" || file.CommandID != "go-test" {
+			return fmt.Errorf("test file %d does not match acceptance command", number)
+		}
+	}
+	return nil
+}
+
+func sameStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}

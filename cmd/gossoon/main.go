@@ -7,11 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"go/parser"
-	"go/token"
-	"io"
 	"io/fs"
-	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -23,7 +19,6 @@ import (
 	"github.com/groovy-sky/gossoon/internal/controller"
 	"github.com/groovy-sky/gossoon/internal/evidence"
 	gh "github.com/groovy-sky/gossoon/internal/github"
-	"github.com/groovy-sky/gossoon/internal/inference"
 	"github.com/groovy-sky/gossoon/internal/issues"
 	"github.com/groovy-sky/gossoon/internal/mcpserver"
 	"github.com/groovy-sky/gossoon/internal/state"
@@ -40,13 +35,17 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: gossoon <validate|start|task-guid|task-from-issue|resolve-issue|transition|validate-contract|infer|apply-proposal|materialize-acceptance|hash-tree|verify|validate-evidence|persist-initial|persist-approval|persist-step|persist-evaluation|watchdog|list-checks>")
+		return errors.New("usage: gossoon <validate|start|plan|work|task-guid|task-from-issue|resolve-issue|transition|validate-contract|apply-proposal|materialize-acceptance|hash-tree|verify|validate-evidence|persist-initial|persist-work|list-checks>")
 	}
 	switch args[0] {
 	case "validate":
 		return runValidate(args[1:])
 	case "start":
 		return runStart(args[1:])
+	case "plan":
+		return runPlan(args[1:])
+	case "work":
+		return runWork(args[1:])
 	case "task-guid":
 		return runTaskGUID(args[1:])
 	case "task-from-issue":
@@ -57,8 +56,6 @@ func run(args []string) error {
 		return runTransition(args[1:])
 	case "validate-contract":
 		return runValidateContract(args[1:])
-	case "infer":
-		return runInfer(args[1:])
 	case "apply-proposal":
 		return runApplyProposal(args[1:])
 	case "materialize-acceptance":
@@ -71,14 +68,8 @@ func run(args []string) error {
 		return runValidateEvidence(args[1:])
 	case "persist-initial":
 		return runPersistInitial(args[1:])
-	case "persist-approval":
-		return runPersistApproval(args[1:])
-	case "persist-step":
-		return runPersistStep(args[1:])
-	case "persist-evaluation":
-		return runPersistEvaluation(args[1:])
-	case "watchdog":
-		return runWatchdog(args[1:])
+	case "persist-work":
+		return runPersistWork(args[1:])
 	case "list-checks":
 		for _, id := range verification.IDs() {
 			fmt.Println(id)
@@ -104,9 +95,10 @@ func runValidate(args []string) error {
 	}
 	jsonPaths := []string{
 		"schemas/task.schema.json", "schemas/contract.schema.json",
-		"schemas/doer-result.schema.json", "schemas/review.schema.json",
+		"schemas/doer-result.schema.json", "schemas/plan-draft.schema.json",
+		"schemas/step-test-result.schema.json", "schemas/work-result.schema.json",
 		"schemas/evidence.schema.json", "schemas/state.schema.json",
-		"models/runtime.lock.json", "models/nemotron.lock.json", "models/qwen.lock.json",
+		"models/runtime.lock.json", "models/qwen.lock.json", "models/nemotron.lock.json",
 	}
 	for _, path := range jsonPaths {
 		var raw json.RawMessage
@@ -223,7 +215,7 @@ func runResolveIssue(args []string) error {
 	flags := flag.NewFlagSet("resolve-issue", flag.ContinueOnError)
 	root := flags.String("root", ".", "repository root")
 	eventPath := flags.String("event", os.Getenv("GITHUB_EVENT_PATH"), "GitHub event JSON")
-	workflow := flags.String("workflow", "", "planner or doer")
+	workflow := flags.String("workflow", "", "agent")
 	output := flags.String("github-output", os.Getenv("GITHUB_OUTPUT"), "GitHub output path")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -298,245 +290,12 @@ func runValidateContract(args []string) error {
 	return err
 }
 
-func runInfer(args []string) error {
-	flags := flag.NewFlagSet("infer", flag.ContinueOnError)
-	root := flags.String("root", ".", "repository root")
-	endpoint := flags.String("endpoint", "http://127.0.0.1:8080", "llama-server endpoint")
-	role := flags.String("role", "", "profile role")
-	promptPath := flags.String("prompt", "", "system prompt")
-	inputPath := flags.String("input", "", "untrusted input JSON")
-	taskPath := flags.String("task", "", "authoritative task JSON for contract validation (defaults to --input when --kind=contract)")
-	contractPath := flags.String("contract", "", "optional approved contract JSON (used to exclude untouched frozen test files when synthesizing workspace edits)")
-	schemaPath := flags.String("schema", "", "response schema JSON")
-	output := flags.String("out", "", "structured output")
-	kind := flags.String("kind", "", "contract, doer-result, or review")
-	maxAttempts := flags.Int("max-attempts", 3, "maximum validation-repair inference attempts")
-	useMCPTools := flags.Bool("use-mcp-tools", false, "run an MCP coreutils_* tool-calling phase before final structured JSON output")
-	mcpTools := flags.String("mcp-tools", "", "optional comma-separated list of coreutils tool names to expose (defaults to a compact per-role subset)")
-	workspaceDir := flags.String("workspace-dir", "", "optional local workspace/ directory (executes coreutils_* tools in-process when --use-mcp-tools is set)")
-	baseWorkspaceDir := flags.String("base-workspace-dir", "", "optional unmodified baseline workspace/ directory for synthesizing doer edits")
-	baseRevision := flags.String("base-revision", "", "candidate revision SHA for synthesized workspace edits")
-	if err := flags.Parse(args); err != nil {
-		return err
-	}
-	assets, err := controller.Load(*root)
-	if err != nil {
-		return err
-	}
-	profile, ok := assets.Profiles[*role]
-	if !ok {
-		return fmt.Errorf("unknown role %q", *role)
-	}
-	prompt, err := os.ReadFile(*promptPath)
-	if err != nil {
-		return err
-	}
-	input, err := os.ReadFile(*inputPath)
-	if err != nil {
-		return err
-	}
-	var schema []byte
-	if *kind != "contract" || *schemaPath != "" {
-		schema, err = os.ReadFile(*schemaPath)
-		if err != nil {
-			return err
-		}
-	}
-	attempts := *maxAttempts
-	if attempts < 1 {
-		attempts = 1
-	}
-	if assets.Limits.MaxModelRounds > 0 && attempts > assets.Limits.MaxModelRounds {
-		attempts = assets.Limits.MaxModelRounds
-	}
-
-	var task contracts.Task
-	var authoritativeTask *contracts.Task
-	knownChecks := make(map[string]struct{})
-	if *kind == "contract" {
-		effectiveTaskPath := *taskPath
-		if effectiveTaskPath == "" {
-			effectiveTaskPath = *inputPath
-		}
-		if err := config.DecodeFile(effectiveTaskPath, &task); err != nil {
-			return fmt.Errorf("load authoritative task %s: %w", effectiveTaskPath, err)
-		}
-		if err := task.Validate(); err != nil {
-			return fmt.Errorf("invalid authoritative task: %w", err)
-		}
-		authoritativeTask = &task
-		for _, check := range verification.Registry() {
-			knownChecks[check.ID] = struct{}{}
-		}
-	}
-	baseUserContent := inference.SanitizePromptInput(*kind, input, authoritativeTask)
-
-	frozenTestContents := map[string]string{}
-	if *contractPath != "" {
-		var approved contracts.Contract
-		if err := config.DecodeFile(*contractPath, &approved); err != nil {
-			return fmt.Errorf("load contract %s: %w", *contractPath, err)
-		}
-		for _, tf := range approved.TestFiles {
-			frozenTestContents[tf.Path] = tf.Content
-		}
-	}
-
-	client := inference.Client{
-		Endpoint:     *endpoint,
-		MaxInput:     assets.Limits.MaxInferenceInputBytes,
-		MaxOutput:    assets.Limits.MaxInferenceOutputBytes,
-		SafetyTokens: 512,
-	}
-
-	conversation := []inference.Message{
-		{Role: "system", Content: string(prompt)},
-		{Role: "user", Content: baseUserContent},
-	}
-	if *useMCPTools {
-		allowedTools := splitList(*mcpTools)
-		if len(allowedTools) == 0 {
-			allowedTools = defaultRoleMCPTools(*role)
-		}
-		var localExec inference.ToolExecutor
-		if *workspaceDir != "" {
-			srv, srvErr := mcpserver.New(*workspaceDir, mcpserver.DefaultLimits(), log.New(io.Discard, "", 0))
-			if srvErr != nil {
-				return fmt.Errorf("init in-process coreutils server: %w", srvErr)
-			}
-			localExec = &localMCPExecutor{server: srv}
-		}
-		toolMessages, toolCalls, err := client.RunToolLoop(context.Background(), profile, conversation, inference.ToolLoopOptions{
-			Prefix:        "coreutils_",
-			AllowedTools:  allowedTools,
-			MaxRounds:     assets.Limits.MaxModelRounds,
-			MaxToolCalls:  assets.Limits.MaxToolCalls,
-			LocalExecutor: localExec,
-		})
-		if err != nil {
-			return err
-		}
-		fmt.Fprintf(os.Stderr, "gossoon: MCP tool phase completed (%d tool call(s), in-process=%t)\n", toolCalls, localExec != nil)
-		conversation = toolMessages
-		if toolCalls > 0 || len(conversation) > 2 {
-			finalPrompt := "Now return only the final JSON object matching the required schema."
-			if *kind == "contract" {
-				finalPrompt = "Now return the complete contract plan using the required ## STEP, ## TEST, and ## FILE plain-text sections (do not output JSON)."
-			}
-			conversation = append(conversation, inference.Message{
-				Role:    "user",
-				Content: finalPrompt,
-			})
-		}
-	}
-
-	var lastErr error
-	for attempt := 1; attempt <= attempts; attempt++ {
-		attemptMessages := append([]inference.Message(nil), conversation...)
-		if attempt > 1 && lastErr != nil {
-			feedback := fmt.Sprintf("Previous output failed controller validation (attempt %d/%d):\n%s\nFix every validation error and return one valid JSON object.",
-				attempt-1, attempts, lastErr.Error())
-			if *kind == "contract" {
-				feedback = fmt.Sprintf("Previous output failed controller validation (attempt %d/%d):\n%s\nFix every validation error and return the complete plain-text plan with ## STEP, ## TEST, and ## FILE sections (do not output JSON).",
-					attempt-1, attempts, lastErr.Error())
-			}
-			if len(attemptMessages) > 0 && attemptMessages[len(attemptMessages)-1].Role == "user" {
-				attemptMessages[len(attemptMessages)-1].Content = attemptMessages[len(attemptMessages)-1].Content + "\n\n" + feedback
-			} else {
-				attemptMessages = append(attemptMessages, inference.Message{
-					Role:    "user",
-					Content: feedback,
-				})
-			}
-		}
-
-		if *kind == "contract" {
-			result, err := client.CompleteTextMessages(context.Background(), profile, attemptMessages)
-			if err != nil {
-				return err
-			}
-			contract, parseErr := contracts.ParseContractText(string(result.Raw), task)
-			if parseErr != nil {
-				lastErr = parseErr
-			} else {
-				if *workspaceDir != "" {
-					hydrateContractTestsFromWorkspace(&contract, *workspaceDir)
-				}
-				contract.Normalize(task)
-				lastErr = contract.Validate(task, knownChecks)
-				if lastErr == nil {
-					encoded, marshalErr := json.MarshalIndent(contract, "", "  ")
-					if marshalErr != nil {
-						return marshalErr
-					}
-					return os.WriteFile(*output, append(encoded, '\n'), 0o600)
-				}
-			}
-			fmt.Fprintf(os.Stderr, "gossoon: infer attempt %d/%d failed validation: %v\n", attempt, attempts, lastErr)
-			continue
-		}
-
-		var destination any
-		switch *kind {
-		case "doer-result":
-			destination = &contracts.DoerResult{}
-		case "review":
-			destination = &contracts.Review{}
-		default:
-			return fmt.Errorf("unknown result kind %q", *kind)
-		}
-
-		result, err := client.CompleteStructuredMessages(context.Background(), profile, attemptMessages, schema, destination)
-		if err != nil {
-			if !errors.Is(err, inference.ErrInvalidModelOutput) {
-				return err
-			}
-			lastErr = err
-		} else {
-			outputBytes := result.Raw
-			switch value := destination.(type) {
-			case *contracts.DoerResult:
-				changed := false
-				if *workspaceDir != "" && *baseWorkspaceDir != "" && *baseRevision != "" && len(value.Edits) == 0 && value.Status == "ready_for_verification" {
-					synthesized, synthErr := synthesizeWorkspaceEdits(*baseWorkspaceDir, *workspaceDir, *baseRevision, frozenTestContents)
-					if synthErr != nil {
-						return synthErr
-					}
-					if len(synthesized) > 0 {
-						value.Edits = synthesized
-						changed = true
-					}
-				}
-				if value.Normalize() {
-					changed = true
-				}
-				if changed {
-					encoded, marshalErr := json.MarshalIndent(value, "", "  ")
-					if marshalErr != nil {
-						return marshalErr
-					}
-					outputBytes = encoded
-				}
-				lastErr = value.Validate()
-			case *contracts.Review:
-				lastErr = value.Validate()
-			}
-			if lastErr == nil {
-				return os.WriteFile(*output, append(outputBytes, '\n'), 0o600)
-			}
-		}
-
-		fmt.Fprintf(os.Stderr, "gossoon: infer attempt %d/%d failed validation: %v\n", attempt, attempts, lastErr)
-	}
-	return fmt.Errorf("inference failed validation after %d attempt(s): %w", attempts, lastErr)
-}
-
 func defaultRoleMCPTools(role string) []string {
 	switch role {
 	case "planner":
 		return []string{"ls", "find", "cat", "grep", "mkdir", "write_file"}
 	case "executor":
-		return []string{"ls", "find", "cat", "grep", "mkdir", "write_file", "rm"}
+		return []string{"ls", "find", "cat", "grep", "mkdir", "write_file"}
 	default:
 		return []string{"ls", "find", "cat", "grep"}
 	}
@@ -562,7 +321,7 @@ func (e *localMCPExecutor) DiscoverTools(_ context.Context, prefix string, allow
 		}
 		var params map[string]any
 		if err := json.Unmarshal(tool.InputSchema, &params); err != nil {
-			params = map[string]any{"type": "object", "properties": map[string]any{}}
+			return nil, fmt.Errorf("decode schema for coreutils_%s: %w", tool.Name, err)
 		}
 		result = append(result, map[string]any{
 			"type": "function",
@@ -579,44 +338,13 @@ func (e *localMCPExecutor) DiscoverTools(_ context.Context, prefix string, allow
 func (e *localMCPExecutor) ExecuteTool(ctx context.Context, name, rawArgs string) (string, error) {
 	toolName := strings.TrimPrefix(name, "coreutils_")
 	params := json.RawMessage("{}")
-	if trimmed := strings.TrimSpace(rawArgs); trimmed != "" && json.Valid([]byte(trimmed)) {
+	if trimmed := strings.TrimSpace(rawArgs); trimmed != "" && !json.Valid([]byte(trimmed)) {
+		return "", fmt.Errorf("invalid arguments for %s", name)
+	} else if trimmed != "" {
 		params = json.RawMessage(trimmed)
 	}
 	res := e.server.CallTool(ctx, toolName, params)
 	return res.Text(), nil
-}
-
-func hydrateContractTestsFromWorkspace(contract *contracts.Contract, workspaceDir string) bool {
-	changed := false
-	for i := range contract.TestFiles {
-		tf := &contract.TestFiles[i]
-		rel, ok := strings.CutPrefix(tf.Path, "workspace/")
-		if !ok || rel == "" {
-			continue
-		}
-		diskPath := filepath.Join(workspaceDir, filepath.FromSlash(rel))
-		diskBytes, err := os.ReadFile(diskPath)
-		if err != nil || len(bytes.TrimSpace(diskBytes)) == 0 {
-			continue
-		}
-		diskContent := string(diskBytes)
-		if strings.HasSuffix(tf.Path, ".go") {
-			fset := token.NewFileSet()
-			_, jsonErr := parser.ParseFile(fset, tf.Path, tf.Content, 0)
-			if jsonErr == nil {
-				continue
-			}
-			fsetDisk := token.NewFileSet()
-			if _, diskErr := parser.ParseFile(fsetDisk, tf.Path, diskContent, 0); diskErr == nil {
-				tf.Content = diskContent
-				changed = true
-			}
-		} else if strings.TrimSpace(tf.Content) == "" {
-			tf.Content = diskContent
-			changed = true
-		}
-	}
-	return changed
 }
 
 func synthesizeWorkspaceEdits(baseDir, workDir, baseRevision string, frozenTestContents map[string]string) ([]contracts.Edit, error) {
@@ -629,7 +357,7 @@ func synthesizeWorkspaceEdits(baseDir, workDir, baseRevision string, frozenTestC
 			return nil
 		}
 		if !d.Type().IsRegular() {
-			return nil
+			return fmt.Errorf("workspace contains unsupported path %q", p)
 		}
 		rel, err := filepath.Rel(workDir, p)
 		if err != nil {
@@ -710,23 +438,31 @@ func runApplyProposal(args []string) error {
 	if proposal.Status != "ready_for_verification" {
 		return fmt.Errorf("proposal status %q is not editable", proposal.Status)
 	}
-	if *step < 1 || *step > len(contract.Steps) {
+	if *step < 0 || *step > len(contract.Steps) {
 		return fmt.Errorf("invalid step %d", *step)
 	}
-	assigned := contract.Steps[*step-1]
 	allowed := make(map[string]bool)
-	for _, path := range assigned.EditablePaths {
-		allowed[path] = true
-	}
-	for _, checkID := range proposal.CheckIDs {
-		found := false
-		for _, allowedCheck := range assigned.CheckIDs {
-			if checkID == allowedCheck {
-				found = true
-				break
+	allowedChecks := make(map[string]bool)
+	if *step == 0 {
+		for _, candidate := range contract.Steps {
+			for _, path := range candidate.EditablePaths {
+				allowed[path] = true
+			}
+			for _, id := range candidate.CheckIDs {
+				allowedChecks[id] = true
 			}
 		}
-		if !found {
+	} else {
+		assigned := contract.Steps[*step-1]
+		for _, path := range assigned.EditablePaths {
+			allowed[path] = true
+		}
+		for _, id := range assigned.CheckIDs {
+			allowedChecks[id] = true
+		}
+	}
+	for _, checkID := range proposal.CheckIDs {
+		if !allowedChecks[checkID] {
 			return fmt.Errorf("proposal requests check %q outside assigned step", checkID)
 		}
 	}
@@ -749,6 +485,9 @@ func runApplyProposal(args []string) error {
 		}
 		if !pathAllowed {
 			return fmt.Errorf("proposal edit %q is outside assigned step paths", edit.FilePath)
+		}
+		if len(edit.Replacements) != 1 {
+			return fmt.Errorf("proposal edit %q must contain one whole-file replacement", edit.FilePath)
 		}
 		if err := toolbox.ApplyEdit(edit, *expectedRevision, *actualRevision); err != nil {
 			return err
@@ -791,12 +530,18 @@ func runVerify(args []string) error {
 	contractPath := flags.String("contract", "", "contract JSON")
 	taskID := flags.String("task-id", "", "task ID")
 	step := flags.Int("step", 0, "step")
-	output := flags.String("out", "evidence.json", "evidence output")
+	output := flags.String("out", "", "evidence output outside the candidate root")
 	timeout := flags.Duration("timeout", 10*time.Minute, "per-check timeout")
 	maxOutput := flags.Int("max-output", 1<<20, "output byte limit")
 	logDir := flags.String("log-dir", "", "bounded check log output directory")
 	if err := flags.Parse(args); err != nil {
 		return err
+	}
+	if *output == "" {
+		return fmt.Errorf("evidence output is required")
+	}
+	if err := pathOutsideRoot(*root, *output); err != nil {
+		return fmt.Errorf("evidence output: %w", err)
 	}
 	contractHash, err := evidence.HashFile(*contractPath)
 	if err != nil {
@@ -806,9 +551,23 @@ func runVerify(args []string) error {
 	if *logDir == "" {
 		*logDir = filepath.Join(filepath.Dir(*output), "logs")
 	}
+	if err := pathOutsideRoot(*root, *logDir); err != nil {
+		return fmt.Errorf("log directory: %w", err)
+	}
+	treeBefore, err := evidence.HashTree(*root)
+	if err != nil {
+		return err
+	}
 	report, err := verification.Run(context.Background(), *root, *taskID, *step, *candidateSHA, contractHash, checkIDs, *maxOutput, *timeout, *logDir)
 	if err != nil {
 		return err
+	}
+	treeAfter, err := evidence.HashTree(*root)
+	if err != nil {
+		return err
+	}
+	if treeBefore != treeAfter {
+		return fmt.Errorf("candidate tree changed while trusted checks were running")
 	}
 	data, err := json.MarshalIndent(report, "", "  ")
 	if err != nil {
@@ -817,13 +576,31 @@ func runVerify(args []string) error {
 	return os.WriteFile(*output, append(data, '\n'), 0o600)
 }
 
+func pathOutsideRoot(root, target string) error {
+	absoluteRoot, err := filepath.Abs(root)
+	if err != nil {
+		return err
+	}
+	absoluteTarget, err := filepath.Abs(target)
+	if err != nil {
+		return err
+	}
+	relative, err := filepath.Rel(absoluteRoot, absoluteTarget)
+	if err != nil {
+		return err
+	}
+	if relative == "." || (relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator))) {
+		return fmt.Errorf("path %q must be outside candidate root %q", target, root)
+	}
+	return nil
+}
+
 func runValidateEvidence(args []string) error {
 	flags := flag.NewFlagSet("validate-evidence", flag.ContinueOnError)
 	evidencePath := flags.String("evidence", "", "evidence JSON")
 	contractPath := flags.String("contract", "", "contract JSON")
 	candidateSHA := flags.String("candidate-sha", "", "candidate revision")
 	checks := flags.String("checks", "", "comma-separated checks")
-	reviewApproved := flags.Bool("review-approved", false, "review approval")
 	protectedUnchanged := flags.Bool("protected-unchanged", false, "protected paths unchanged")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -836,7 +613,7 @@ func runValidateEvidence(args []string) error {
 	if err != nil {
 		return err
 	}
-	return controller.AcceptEvidence(report, *candidateSHA, contractHash, splitList(*checks), *reviewApproved, *protectedUnchanged)
+	return controller.AcceptEvidence(report, *candidateSHA, contractHash, splitList(*checks), *protectedUnchanged)
 }
 
 func runPersistInitial(args []string) error {
@@ -845,13 +622,12 @@ func runPersistInitial(args []string) error {
 	taskPath := flags.String("task", "", "task JSON")
 	originalTaskPath := flags.String("task-source", "", "original task JSON used for job GUID")
 	contractPath := flags.String("contract", "", "contract JSON")
-	reviewPath := flags.String("review", "", "contract review JSON")
+	draftPath := flags.String("draft", "", "planner draft JSON")
 	evidencePath := flags.String("evidence", "", "baseline evidence JSON")
 	sourceSHA := flags.String("source-sha", "", "main source SHA")
 	jobGUID := flags.String("job-guid", "", "job GUID")
 	runtimeDigest := flags.String("runtime-digest", "", "runtime image digest")
 	modelDigest := flags.String("model-digest", "", "model image digest")
-	doerModelDigest := flags.String("doer-model-digest", "", "executor model image digest")
 	controllerDigest := flags.String("controller-digest", "", "controller image digest")
 	issueNumber := flags.Int("issue-number", 0, "source issue number")
 	runURL := flags.String("run-url", "", "workflow run URL")
@@ -866,11 +642,11 @@ func runPersistInitial(args []string) error {
 		Owner: owner, Repository: repository, Token: os.Getenv("GH_TOKEN"),
 	}, controller.PersistInitialOptions{
 		Root: *root, TaskPath: *taskPath, OriginalTaskPath: *originalTaskPath, ContractPath: *contractPath,
-		ReviewPath: *reviewPath, EvidencePath: *evidencePath,
+		DraftPath: *draftPath, EvidencePath: *evidencePath,
 		SourceSHA: *sourceSHA, JobGUID: *jobGUID,
 		RuntimeDigest: *runtimeDigest, ModelDigest: *modelDigest,
-		DoerModelDigest: *doerModelDigest, ControllerDigest: *controllerDigest,
-		Repository: os.Getenv("GITHUB_REPOSITORY"), IssueNumber: *issueNumber, RunURL: *runURL,
+		ControllerDigest: *controllerDigest,
+		Repository:       os.Getenv("GITHUB_REPOSITORY"), IssueNumber: *issueNumber, RunURL: *runURL,
 	})
 	if err != nil {
 		return err
@@ -879,11 +655,14 @@ func runPersistInitial(args []string) error {
 	return nil
 }
 
-func runPersistApproval(args []string) error {
-	flags := flag.NewFlagSet("persist-approval", flag.ContinueOnError)
-	root := flags.String("root", ".", "trusted control root")
+func runPersistWork(args []string) error {
+	flags := flag.NewFlagSet("persist-work", flag.ContinueOnError)
+	controlRoot := flags.String("control-root", ".", "trusted control root")
+	candidateRoot := flags.String("candidate-root", "", "applied candidate checkout")
 	jobGUID := flags.String("job-guid", "", "job GUID")
 	expectedSHA := flags.String("expected-state-sha", "", "state ref SHA")
+	proposalPath := flags.String("proposal", "", "controller-generated proposal JSON")
+	evidencePath := flags.String("evidence", "", "final verification evidence JSON")
 	runURL := flags.String("run-url", "", "workflow run URL")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -892,10 +671,12 @@ func runPersistApproval(args []string) error {
 	if err != nil {
 		return err
 	}
-	sha, err := controller.PersistApproval(context.Background(), gh.Client{
+	sha, err := controller.PersistWork(context.Background(), gh.Client{
 		Owner: owner, Repository: repository, Token: os.Getenv("GH_TOKEN"),
-	}, controller.PersistApprovalOptions{
-		JobGUID: *jobGUID, ExpectedStateSHA: *expectedSHA, ControlRoot: *root,
+	}, controller.PersistWorkOptions{
+		ControlRoot: *controlRoot, CandidateRoot: *candidateRoot,
+		JobGUID: *jobGUID, ExpectedStateSHA: *expectedSHA,
+		ProposalPath: *proposalPath, EvidencePath: *evidencePath,
 		Actor: os.Getenv("GITHUB_ACTOR"), RunURL: *runURL,
 	})
 	if err != nil {
@@ -903,93 +684,6 @@ func runPersistApproval(args []string) error {
 	}
 	fmt.Fprintln(os.Stdout, sha)
 	return nil
-}
-
-func runPersistStep(args []string) error {
-	flags := flag.NewFlagSet("persist-step", flag.ContinueOnError)
-	controlRoot := flags.String("control-root", ".", "trusted control root")
-	candidateRoot := flags.String("candidate-root", "", "applied candidate checkout")
-	jobGUID := flags.String("job-guid", "", "job GUID")
-	expectedSHA := flags.String("expected-state-sha", "", "state ref SHA")
-	proposalPath := flags.String("proposal", "", "doer result JSON")
-	evidencePath := flags.String("evidence", "", "verification evidence JSON")
-	runURL := flags.String("run-url", "", "workflow run URL")
-	if err := flags.Parse(args); err != nil {
-		return err
-	}
-	owner, repository, err := githubRepository()
-	if err != nil {
-		return err
-	}
-	sha, err := controller.PersistStep(context.Background(), gh.Client{
-		Owner: owner, Repository: repository, Token: os.Getenv("GH_TOKEN"),
-	}, controller.PersistStepOptions{
-		ControlRoot: *controlRoot, CandidateRoot: *candidateRoot,
-		JobGUID: *jobGUID, ExpectedStateSHA: *expectedSHA,
-		ProposalPath: *proposalPath, EvidencePath: *evidencePath,
-		RunURL: *runURL,
-	})
-	if err != nil {
-		return err
-	}
-	fmt.Fprintln(os.Stdout, sha)
-	return nil
-}
-
-func runPersistEvaluation(args []string) error {
-	flags := flag.NewFlagSet("persist-evaluation", flag.ContinueOnError)
-	controlRoot := flags.String("control-root", ".", "trusted control root")
-	candidateRoot := flags.String("candidate-root", "", "candidate checkout")
-	jobGUID := flags.String("job-guid", "", "job GUID")
-	expectedSHA := flags.String("expected-state-sha", "", "state ref SHA")
-	reviewPath := flags.String("review", "", "implementation review JSON")
-	evidencePath := flags.String("evidence", "", "verification evidence JSON")
-	runURL := flags.String("run-url", "", "workflow run URL")
-	if err := flags.Parse(args); err != nil {
-		return err
-	}
-	owner, repository, err := githubRepository()
-	if err != nil {
-		return err
-	}
-	sha, err := controller.PersistEvaluation(context.Background(), gh.Client{
-		Owner: owner, Repository: repository, Token: os.Getenv("GH_TOKEN"),
-	}, controller.PersistEvaluationOptions{
-		ControlRoot: *controlRoot, CandidateRoot: *candidateRoot,
-		JobGUID: *jobGUID, ExpectedStateSHA: *expectedSHA,
-		ReviewPath: *reviewPath, EvidencePath: *evidencePath,
-		RunURL: *runURL,
-	})
-	if err != nil {
-		return err
-	}
-	fmt.Fprintln(os.Stdout, sha)
-	return nil
-}
-
-func runWatchdog(args []string) error {
-	flags := flag.NewFlagSet("watchdog", flag.ContinueOnError)
-	staleAfter := flags.Duration("stale-after", 20*time.Minute, "handoff staleness duration")
-	maxDispatches := flags.Int("max-dispatches", 3, "maximum handoff dispatch attempts")
-	runURL := flags.String("run-url", "", "workflow run URL")
-	apply := flags.Bool("apply", false, "persist retries and dispatch; default is dry-run")
-	if err := flags.Parse(args); err != nil {
-		return err
-	}
-	owner, repository, err := githubRepository()
-	if err != nil {
-		return err
-	}
-	client := gh.Client{Owner: owner, Repository: repository, Token: os.Getenv("GH_TOKEN")}
-	results, err := client.ReconcileWatchdog(context.Background(), gh.WatchdogOptions{
-		StaleAfter: *staleAfter, MaxDispatches: *maxDispatches, Apply: *apply, RunURL: *runURL,
-	}, time.Now())
-	if err != nil {
-		return err
-	}
-	encoder := json.NewEncoder(os.Stdout)
-	encoder.SetIndent("", "  ")
-	return encoder.Encode(results)
 }
 
 func githubRepository() (string, string, error) {

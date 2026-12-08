@@ -27,7 +27,6 @@ func TestWorkflowImageReferences(t *testing.T) {
 		image string
 		valid bool
 	}{
-		{"ghcr.io/groovy-sky/gossoon-nemotron:latest", true},
 		{"ghcr.io/groovy-sky/gossoon-controller:latest", true},
 		{"ghcr.io/groovy-sky/gossoon-controller", true},
 		{"ghcr.io/groovy-sky/models/qwen:Q4_K_M-v1.2", true},
@@ -45,7 +44,7 @@ func TestWorkflowImageReferences(t *testing.T) {
 	}
 	validation := regexp.MustCompile(`\[\[ "\$(\w+)" =~ (\S+) \]\]`)
 	for _, workflow := range []string{
-		"agent-planner.yml", "agent-doer.yml", "agent-watchdog.yml",
+		"agent.yml",
 		"verify-candidate.yml", "build-model.yml", "test-coreutils.yml",
 	} {
 		data := read(t, filepath.Join(root, ".github", "workflows", workflow))
@@ -94,7 +93,7 @@ func TestImageBuildsPublishLatestAliases(t *testing.T) {
 		}
 	}
 	model := read(t, filepath.Join(root, ".github", "workflows", "build-model.yml"))
-	buildTag := strings.Index(model, "gossoon-${{ inputs.model }}:${{ steps.lock.outputs.tag }}-${{ github.sha }}")
+	buildTag := strings.Index(model, "gossoon-${{ inputs.model }}:${{ steps.lock.outputs.tag }}-${{ steps.source.outputs.revision_short }}-${{ github.sha }}")
 	acceptance := strings.Index(model, "Model compatibility acceptance")
 	promotion := strings.Index(model, "docker buildx imagetools create --tag \"$IMAGE:latest\" \"$IMAGE@$DIGEST\"")
 	if buildTag < 0 || acceptance < 0 || promotion < 0 || !(buildTag < acceptance && acceptance < promotion) {
@@ -167,8 +166,7 @@ func TestWorkflowsWaitForModelReadiness(t *testing.T) {
 		call  string
 		count int
 	}{
-		{".github/workflows/agent-planner.yml", `bash scripts/wait-for-model.sh "$model_container"`, 2},
-		{".github/workflows/agent-doer.yml", `bash control/scripts/wait-for-model.sh "$model_container"`, 1},
+		{".github/workflows/agent.yml", `bash scripts/wait-for-model.sh "$model_container"`, 1},
 		{"scripts/model-acceptance.sh", `bash "$(dirname "$0")/wait-for-model.sh" "$container"`, 1},
 		{"scripts/test-coreutils-mcp.sh", `bash "$(dirname "$0")/wait-for-model.sh" "$container"`, 1},
 	} {
@@ -184,11 +182,7 @@ func TestHostReadContainerOutputsUseRunnerIdentity(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		count int
-	}{
-		{"agent-planner.yml", 3},
-		{"agent-doer.yml", 2},
-		{"verify-candidate.yml", 1},
-	} {
+	}{{"verify-candidate.yml", 1}} {
 		if got := strings.Count(read(t, filepath.Join(root, ".github", "workflows", tc.name)), user); got != tc.count {
 			t.Errorf("%s runner-owned output containers = %d, want %d", tc.name, got, tc.count)
 		}
@@ -204,7 +198,7 @@ func TestInferenceTimeoutsFitCPURunners(t *testing.T) {
 		t.Fatal(err)
 	}
 	timeouts := map[string]int{}
-	for _, role := range []string{"planner", "contract-reviewer", "implementation-reviewer", "executor"} {
+	for _, role := range []string{"planner", "executor"} {
 		var profile struct {
 			MaxOutputTokens int `json:"max_output_tokens"`
 			TimeoutSeconds  int `json:"timeout_seconds"`
@@ -219,13 +213,14 @@ func TestInferenceTimeoutsFitCPURunners(t *testing.T) {
 		timeouts[role] = profile.TimeoutSeconds
 	}
 	const readinessSeconds = 600
+	maxTimeout := timeouts["planner"]
+	if timeouts["executor"] > maxTimeout {
+		maxTimeout = timeouts["executor"]
+	}
 	for _, tc := range []struct {
 		workflow string
 		seconds  int
-	}{
-		{"agent-planner.yml", readinessSeconds + timeouts["planner"] + timeouts["contract-reviewer"]},
-		{"agent-doer.yml", readinessSeconds + timeouts["executor"]},
-	} {
+	}{{"agent.yml", readinessSeconds + maxTimeout}} {
 		match := regexp.MustCompile(`(?m)^  infer:\n(?:    .*\n)*?    timeout-minutes: (\d+)`).FindStringSubmatch(read(t, filepath.Join(root, ".github", "workflows", tc.workflow)))
 		if match == nil {
 			t.Fatalf("%s infer job timeout not found", tc.workflow)
@@ -375,6 +370,62 @@ func TestModelLockTagOutput(t *testing.T) {
 	}
 }
 
+func TestLatestModelResolverPublishesResolvedBuildInputs(t *testing.T) {
+	root := repositoryRoot(t)
+	workflow := read(t, filepath.Join(root, ".github", "workflows", "build-model.yml"))
+	match := regexp.MustCompile(`(?s)- name: Resolve latest model content.*?        run: \|\n(.*?)\n      - name: Disk hygiene`).FindStringSubmatch(workflow)
+	if match == nil {
+		t.Fatal("latest model resolver script not found")
+	}
+	bin := t.TempDir()
+	writeExecutable(t, filepath.Join(bin, "curl"), `#!/usr/bin/env bash
+case "$*" in
+  *"/revision/main"*)
+    printf '%s\n' '{"sha":"1234567890abcdef1234567890abcdef12345678","gguf":{"chat_template":"test template"}}'
+    ;;
+  *"/tree/"*)
+    printf '%s\n' '[{"path":"Qwen3-4B-Instruct-2507-Q4_K_M.gguf","lfs":{"oid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","size":123456}}]'
+    ;;
+  *"--head"*)
+    printf 'HTTP/2 200\r\nContent-Length: 123456\r\n'
+    ;;
+  *)
+    echo "unexpected curl arguments: $*" >&2
+    exit 1
+    ;;
+esac
+`)
+	outputPath := filepath.Join(t.TempDir(), "output")
+	cmd := exec.Command("bash", "-e", "-c", match[1])
+	cmd.Dir = root
+	cmd.Env = append(os.Environ(),
+		"PATH="+bin+":"+os.Getenv("PATH"),
+		"LOCK=models/qwen.lock.json",
+		"RUNTIME=ghcr.io/groovy-sky/gossoon-runtime:latest",
+		"MODEL=qwen",
+		"GITHUB_OUTPUT="+outputPath,
+	)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("resolver failed: %v: %s", err, output)
+	}
+	got := read(t, outputPath)
+	for _, want := range []string{
+		"revision=1234567890abcdef1234567890abcdef12345678",
+		"revision_short=1234567890ab",
+		"filename=Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+		"model_sha256=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		"model_size=123456",
+	} {
+		if !strings.Contains(got, want+"\n") {
+			t.Errorf("resolver output missing %q:\n%s", want, got)
+		}
+	}
+	if !regexp.MustCompile(`(?m)^chat_template_sha256=[0-9a-f]{64}$`).MatchString(got) {
+		t.Errorf("resolver output has no template hash:\n%s", got)
+	}
+}
+
 func writeExecutable(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(content), 0700); err != nil {
@@ -430,55 +481,56 @@ func TestThirdPartyActionsAreCommitPinned(t *testing.T) {
 
 func TestAgentWorkflowsPreservePrivilegeBoundaries(t *testing.T) {
 	root := repositoryRoot(t)
-	for _, name := range []string{"agent-planner.yml", "agent-doer.yml"} {
-		data := read(t, filepath.Join(root, ".github", "workflows", name))
-		for _, required := range []string{
-			"issues:\n    types: [labeled]",
-			"resolve:",
-			"resolve-issue",
-			"concurrency:",
-			"environment: gossoon-persist",
-			"ref: main",
-			"persist-credentials: false",
-			"persist-and-signal:",
-		} {
-			if !strings.Contains(data, required) {
-				t.Errorf("%s missing %q", name, required)
-			}
-		}
-		if strings.Contains(data, "workflow_dispatch:") {
-			t.Errorf("%s still accepts workflow dispatch", name)
-		}
-		if strings.Count(data, "actions/create-github-app-token@") != 1 {
-			t.Errorf("%s must mint the App token only in persistence", name)
-		}
-		resolveEnd := strings.Index(data, "\n  infer:")
-		resolve := data[:resolveEnd]
-		if strings.Contains(resolve, "GOSSOON_APP_PRIVATE_KEY") || strings.Contains(resolve, "actions/create-github-app-token@") {
-			t.Errorf("%s resolve job receives persistence credentials", name)
+	data := read(t, filepath.Join(root, ".github", "workflows", "agent.yml"))
+	for _, required := range []string{
+		"issues:\n    types: [labeled]",
+		"resolve:",
+		"resolve-issue",
+		"--workflow agent",
+		"concurrency:",
+		"environment: gossoon-persist",
+		"ref: main",
+		"persist-credentials: false",
+		"go run ./cmd/gossoon plan",
+		"go run ./cmd/gossoon work",
+		"persist-initial",
+		"persist-work",
+	} {
+		if !strings.Contains(data, required) {
+			t.Errorf("agent.yml missing %q", required)
 		}
 	}
-	planner := read(t, filepath.Join(root, ".github", "workflows", "agent-planner.yml"))
-	for _, label := range []string{"gossoon:plan", "gossoon:approved", "gossoon:review"} {
-		if !strings.Contains(planner, label) {
-			t.Errorf("agent planner missing %s trigger", label)
+	if strings.Contains(data, "workflow_dispatch:") {
+		t.Fatal("agent.yml still accepts workflow dispatch")
+	}
+	if strings.Count(data, "actions/create-github-app-token@") != 1 {
+		t.Fatal("agent.yml must mint the App token only in persistence")
+	}
+	resolveEnd := strings.Index(data, "\n  infer:")
+	resolve := data[:resolveEnd]
+	if strings.Contains(resolve, "GOSSOON_APP_PRIVATE_KEY") || strings.Contains(resolve, "actions/create-github-app-token@") {
+		t.Fatal("resolve job receives persistence credentials")
+	}
+	for _, label := range []string{"gossoon:plan", "gossoon:approved"} {
+		if !strings.Contains(data, label) {
+			t.Errorf("agent.yml missing %s trigger", label)
 		}
 	}
-	if !strings.Contains(planner, "format('gossoon-issue-{0}', github.event.issue.number)") {
-		t.Error("planner concurrency is not issue-scoped for its labels")
+	if !strings.Contains(data, "format('gossoon-issue-{0}', github.event.issue.number)") {
+		t.Error("agent concurrency is not issue-scoped")
 	}
-	doer := read(t, filepath.Join(root, ".github", "workflows", "agent-doer.yml"))
-	if !strings.Contains(doer, "github.event.label.name == 'gossoon:do'") {
-		t.Error("doer is not gated by gossoon:do")
+	for _, forbidden := range []string{
+		"gossoon:review", "gossoon:do", "inputs.task_id", "inputs.job_guid",
+		"github.event.issue.body", "github.event.issue.title", "GOSSOON_NEMOTRON_IMAGE",
+		"contract-reviewer", "implementation-reviewer",
+	} {
+		if strings.Contains(data, forbidden) {
+			t.Errorf("agent.yml contains obsolete coupling %q", forbidden)
+		}
 	}
-	for _, data := range []string{planner, doer} {
-		for _, forbidden := range []string{
-			"inputs.task_id", "inputs.job_guid", "github.event.issue.body",
-			"github.event.issue.title", "workflow_dispatch:",
-		} {
-			if strings.Contains(data, forbidden) {
-				t.Errorf("agent workflow contains forbidden handoff input %q", forbidden)
-			}
+	for _, old := range []string{"agent-planner.yml", "agent-doer.yml", "agent-watchdog.yml"} {
+		if _, err := os.Stat(filepath.Join(root, ".github", "workflows", old)); !os.IsNotExist(err) {
+			t.Errorf("obsolete workflow %s still exists: %v", old, err)
 		}
 	}
 	verifier := read(t, filepath.Join(root, ".github", "workflows", "verify-candidate.yml"))
@@ -509,8 +561,7 @@ func TestIssueTemplateUsesOnlyMarkerLabel(t *testing.T) {
 		}
 	}
 	for _, trigger := range []string{
-		"gossoon:plan", "gossoon:approved", "gossoon:do",
-		"gossoon:review", "gossoon:done", "gossoon:blocked",
+		"gossoon:plan", "gossoon:approved", "gossoon:done", "gossoon:blocked",
 	} {
 		if strings.Contains(form, trigger) {
 			t.Errorf("issue form must not apply trigger label %q", trigger)
@@ -580,11 +631,16 @@ func TestModelImagesUsePinnedSources(t *testing.T) {
 	}
 	for _, name := range []string{"nemotron.lock.json", "qwen.lock.json"} {
 		data := read(t, filepath.Join(root, "models", name))
-		if !regexp.MustCompile(`"sha256": "[0-9a-f]{64}"`).MatchString(data) {
-			t.Errorf("%s has no model checksum", name)
+		if !regexp.MustCompile(`"gguf_revision": "latest"`).MatchString(data) {
+			t.Errorf("%s does not track latest GGUF", name)
 		}
-		if !regexp.MustCompile(`"chat_template_sha256": "[0-9a-f]{64}"`).MatchString(data) {
-			t.Errorf("%s has no chat template checksum", name)
+		if !regexp.MustCompile(`"chat_template_revision": "latest"`).MatchString(data) {
+			t.Errorf("%s does not track latest chat template", name)
+		}
+		for _, forbidden := range []string{"\"sha256\":", "\"chat_template_sha256\":", "\"size_bytes\":"} {
+			if strings.Contains(data, forbidden) {
+				t.Errorf("%s must resolve %s during the image build", name, forbidden)
+			}
 		}
 	}
 }

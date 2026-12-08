@@ -5,7 +5,7 @@
   "additionalProperties": false,
   "required": ["schema_version", "task_id", "requirements", "acceptance_tests", "test_files", "steps"],
   "properties": {
-    "schema_version": {"const": 1},
+    "schema_version": {"const": 2},
     "task_id": {"type": "string"},
     "requirements": {
       "type": "array",
@@ -26,7 +26,7 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["id", "command_id", "requirement_ids", "step", "baseline"],
+        "required": ["id", "command_id", "requirement_ids", "step"],
         "properties": {
           "id": {"type": "string", "minLength": 1},
           "command_id": {"enum": ["go-test", "go-vet", "module-tidy-check"]},
@@ -35,8 +35,7 @@
             "minItems": 1,
             "items": {"type": "string", "pattern": "^R[0-9]+$"}
           },
-          "step": {"type": "integer", "minimum": 1},
-          "baseline": {"enum": ["pass", "fail"]}
+          "step": {"type": "integer", "minimum": 1}
         }
       }
     },

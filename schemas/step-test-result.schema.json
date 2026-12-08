@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/groovy-sky/gossoon/schemas/step-test-result.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["status", "summary", "path"],
+  "properties": {
+    "status": {"const": "ready"},
+    "summary": {"type": "string", "minLength": 1},
+    "path": {"type": "string", "pattern": "^workspace/[A-Za-z0-9._/-]+_test\\.go$"}
+  }
+}

@@ -1,107 +1,96 @@
 # Operations
 
-## One-time setup
+## Required repository configuration
 
-1. Protect `main`, require reviewed workflow/policy/model changes, and create the
-   `ghcr-publish` and `gossoon-persist` Environments restricted to `main`.
-2. Install the GitHub App described in [security.md](security.md).
-3. Add the App variables/secrets to `gossoon-persist`:
-   - variable `GOSSOON_APP_ID`;
-   - secret `GOSSOON_APP_PRIVATE_KEY`.
-4. Add repository rulesets for `gossoon/state/**` and `agent/**` so only the App
-   can push. Ensure the App cannot bypass `main`.
-5. Create the `gossoon` marker and all phase labels:
-   `gossoon:plan`, `gossoon:awaiting-approval`, `gossoon:approved`,
-   `gossoon:do`, `gossoon:review`, `gossoon:done`, and `gossoon:blocked`.
-6. Run `Build llama runtime` on protected `main`. Record the immutable image
-   digest and make the GHCR package public.
-7. Run `Build Nemotron image` and `Build Qwen image` with an optional
-   `runtime_tag` (tag only, such as `caea914e`; blank uses `latest`). Each
-   selects `ghcr.io/<repository-owner>/gossoon-runtime:<tag>`. The jobs fail
-   unless startup,
-   tokenization, constrained JSON, and tool-call acceptance pass. Make both
-   packages public and record their digests.
-8. Update reviewed deployment variables with GHCR image references:
-   - `GOSSOON_RUNTIME_IMAGE`;
-   - `GOSSOON_NEMOTRON_IMAGE`;
-   - `GOSSOON_QWEN_IMAGE`;
-   - `GOSSOON_CONTROLLER_IMAGE`;
-   - `GOSSOON_VERIFIER_IMAGE`.
-9. Run `Build controller`. Its output must match the protected `main` commit
-   that publishes the image variables.
+Create the labels:
 
-Image references may use a tag such as
-`ghcr.io/groovy-sky/gossoon-nemotron:latest`, omit the tag
-(`ghcr.io/groovy-sky/gossoon-controller`, which Docker treats as `:latest`),
-or pin a SHA-256 digest. The same formats apply to all five image variables.
-Nemotron and Qwen builds accept only a runtime tag.
-The referenced package/tag must already exist and
-be public. The controller and model build workflows publish both commit-pinned
-tags and a mutable `latest` tag. The runtime build publishes its versioned tag
-and `latest`; run it before using the model builds' default runtime tag.
-Model commit tags use the lock's quantization with lowercase letters and
-hyphens (for example, `Q4_K_M` becomes `q4-k-m-<commit-sha>`).
-Planner and doer jobs wait up to ten minutes for a model container's health
-endpoint. They stop immediately if the container exits and include its logs on
-startup failure. Published model images start llama.cpp with the 16K context
-required by the checked-in role profiles. Inference is non-streaming on CPU
-runners, so each profile's `timeout_seconds` allows its full
-`max_output_tokens` at roughly 6 tokens/s (planner 25 minutes, other roles 15
-minutes), and infer job timeouts cover readiness plus all requests. Containers that write files later
-read by runner steps (inference outputs and verifier evidence) run as the
-runner's UID/GID so their private output files remain readable on the host.
+- `gossoon` (marker)
+- `gossoon:plan`
+- `gossoon:approved`
+- `gossoon:awaiting-approval`
+- `gossoon:done`
+- `gossoon:blocked`
 
-Digest pins remain recommended for reproducibility. Tags are mutable and may
-resolve to different contents across jobs or retries. With tagged or untagged
-inputs, the stored `runtime_digest`, `model_digest`, and image provenance
-values record the configured references, not resolved immutable digests.
+Only `gossoon` belongs in the issue form. The two maintainer-triggered labels
+are added after opening the issue.
 
-The `runtime_digest` fields in the model locks remain
-`deployment-generated` until the runtime and model compatibility builds exist.
-Replace them in a reviewed lock update; never invent a digest.
+Configure these repository variables:
 
-## Start a job
+- `GOSSOON_RUNTIME_IMAGE`
+- `GOSSOON_QWEN_IMAGE`
+- `GOSSOON_NEMOTRON_IMAGE` (optional; used by the model acceptance workflow)
+- `GOSSOON_CONTROLLER_IMAGE`
+- `GOSSOON_VERIFIER_IMAGE`
 
-Create an issue with the Gossoon task form. Enter one requirement per line and
-add `gossoon:plan` after reviewing it. The Planner reads the issue event once,
-creates an immutable task snapshot, and derives `task_id = issue-<number>` and
-the job UUID from `<owner>/<repo>#<number>`. Editing the issue later does not
-change the snapshot.
+The values must be GHCR references and should preferably be pinned by digest.
+The planner and executor use the same Qwen image.
 
-The planner freezes the contract/test sources after review and baseline
-verification, then records `AWAITING_APPROVAL` without dispatching the doer.
+Create `ghcr-publish` and `gossoon-persist` Environments. Store the GitHub App
+ID and private key only for `gossoon-persist`.
 
-## Approve
+After deploying this release:
 
-Read the issue status comment and state ref, then review `contract.json`,
-`acceptance/`, reviews, and baseline evidence. A user with `maintain` or
-`admin` repository permission adds `gossoon:approved`. Planner, Doer, and
-Planner reviews now continue by swapping labels. No workflow accepts task or
-job identity as an input. Do not manually push either per-job ref.
+- remove obsolete `gossoon:do` and `gossoon:review` labels;
+- remove the old planner, doer, and watchdog workflows from any deployment
+  branch, if present;
+- finish or abandon existing state-schema-v2 jobs before cutover. There is no
+  automatic v2-to-v3 migration.
+
+## Image publication
+
+`build-runtime.yml` publishes the pinned llama.cpp runtime. `build-qwen.yml`
+and `build-nemotron.yml` call `build-model.yml`.
+
+The model lock files track `latest`, which means the Hugging Face `main`
+branch. At build time, `build-model.yml` resolves `main` to a 40-character
+commit, reads the model's LFS SHA-256 and size from that exact commit, hashes
+the chat-template metadata, and passes the resolved values into the Docker
+build. The resulting image tag includes the source revision, and the accepted
+image is promoted to `latest` only after compatibility checks pass.
+
+`build-controller.yml` publishes both controller and verifier images with
+immutable SHA tags and `latest` aliases.
+
+Rebuild the controller after changes to `cmd/`, `internal/`, schemas, prompts,
+profiles, policy, or workflows that are consumed by the image.
+
+## Start a task
+
+1. Open the Gossoon task issue form with one requirement per line.
+2. Wait for repository validation.
+3. Add `gossoon:plan` as an authorized maintainer.
+4. Review the contract comment and state branch at `AWAITING_APPROVAL`.
+5. Add `gossoon:approved`.
+
+The resulting candidate pull request closes the original issue.
 
 ## Recovery
 
-`Agent watchdog` runs every 20 minutes. It:
+There is no automatic label handoff between agent steps.
 
-1. lists `gossoon/state/*`;
-2. loads `state.json` at each ref head;
-3. matches the exact issue/label run name to recent workflow runs;
-4. leaves active handoffs alone;
-5. CAS-updates and removes/re-adds stale handoff labels until the retry
-   ceiling;
-6. records `BLOCKED` when the ceiling is exhausted, the issue is closed, or
-   state is ambiguous.
+- If planning fails before persistence, remove and re-add `gossoon:plan`.
+- If planning persisted state but the issue-label swap failed, use the state
+  status comment to confirm `AWAITING_APPROVAL`, then add `gossoon:approved`.
+- If work or final verification fails before persistence, remove and re-add
+  `gossoon:approved`. The authoritative state remains at the approval
+  checkpoint.
+- If persistence fails after creating a candidate commit but before committing
+  state, inspect both refs before retrying; the candidate-ref CAS will prevent
+  an unnoticed overwrite.
+- If an issue is closed, open a new issue. The original state branch stays
+  immutable.
+- If a final state and pull request exist but the `done` label is missing,
+  add `gossoon:done` manually after checking the pull request.
 
-Manual recovery can remove and re-add the current phase label. Never delete or
-recreate a state ref
-blindly; inspect the immutable event history and evidence first.
+Failed model attempts are uploaded in `proposal-debug`, including each raw
+draft/test/work result and feedback evidence.
 
-## Model or runtime updates
+## Local validation
 
-1. Select an exact upstream revision and verify the file SHA-256, license, and
-   chat-template bytes.
-2. Update the lock and sampler profile in a reviewed PR.
-3. Build the new runtime/model digest and run the image acceptance checks.
-4. Benchmark both 8K/16K contexts and repeated fixed tasks.
-5. Update deployment variables only after the image passes.
-6. Keep old digests available until all jobs bound to them finish.
+```sh
+go run ./cmd/gossoon validate --root .
+go mod tidy
+git diff --exit-code -- go.mod go.sum
+go vet ./...
+go test -race ./...
+```

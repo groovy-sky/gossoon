@@ -11,22 +11,12 @@ import (
 type Phase string
 
 const (
-	Specifying         Phase = "SPECIFYING"
-	ContractReview     Phase = "CONTRACT_REVIEW"
-	BaselineValidation Phase = "BASELINE_VALIDATION"
-	AwaitingApproval   Phase = "AWAITING_APPROVAL"
-	ContractReady      Phase = "CONTRACT_READY"
-	DispatchDoer       Phase = "DISPATCH_DOER"
-	Implementing       Phase = "IMPLEMENTING"
-	Verifying          Phase = "VERIFYING"
-	NeedsChanges       Phase = "NEEDS_CHANGES"
-	DoerDone           Phase = "DOER_DONE"
-	DispatchPlanner    Phase = "DISPATCH_PLANNER"
-	Evaluating         Phase = "EVALUATING"
-	StepAccepted       Phase = "STEP_ACCEPTED"
-	FinalVerification  Phase = "FINAL_VERIFICATION"
-	Complete           Phase = "COMPLETE"
-	Blocked            Phase = "BLOCKED"
+	Specifying       Phase = "SPECIFYING"
+	AwaitingApproval Phase = "AWAITING_APPROVAL"
+	Implementing     Phase = "IMPLEMENTING"
+	Verifying        Phase = "VERIFYING"
+	Complete         Phase = "COMPLETE"
+	Blocked          Phase = "BLOCKED"
 )
 
 type State struct {
@@ -52,17 +42,8 @@ type State struct {
 	RuntimeDigest     string            `json:"runtime_digest,omitempty"`
 	ModelDigest       string            `json:"model_digest,omitempty"`
 	Provenance        map[string]string `json:"provenance,omitempty"`
-	PendingDispatch   *PendingDispatch  `json:"pending_dispatch,omitempty"`
 	NextAction        string            `json:"next_action,omitempty"`
 	History           []Event           `json:"history"`
-}
-
-type PendingDispatch struct {
-	Target           string `json:"target"`
-	Timestamp        string `json:"timestamp"`
-	IdempotencyKey   string `json:"idempotency_key"`
-	ExpectedStateSHA string `json:"expected_state_sha"`
-	DispatchAttempts int    `json:"dispatch_attempts,omitempty"`
 }
 
 type Event struct {
@@ -120,7 +101,7 @@ func New(taskID, jobGUID, sourceRevision string) (*State, error) {
 		return nil, fmt.Errorf("invalid task_id %q", taskID)
 	}
 	return &State{
-		SchemaVersion:   2,
+		SchemaVersion:   3,
 		TaskID:          taskID,
 		JobGUID:         jobGUID,
 		StateBranch:     "gossoon/state/" + jobGUID,
@@ -132,7 +113,7 @@ func New(taskID, jobGUID, sourceRevision string) (*State, error) {
 }
 
 func (s *State) Validate() error {
-	if s.SchemaVersion != 2 {
+	if s.SchemaVersion != 3 {
 		return fmt.Errorf("unsupported state schema %d", s.SchemaVersion)
 	}
 	if !guidPattern.MatchString(s.JobGUID) {
@@ -151,25 +132,16 @@ func (s *State) Validate() error {
 	if s.IssueNumber > 0 && issueTask == nil {
 		return fmt.Errorf("issue_number is set on a non-issue task")
 	}
+	if s.TotalSteps < 0 || s.Step < 0 || s.Step > s.TotalSteps {
+		return fmt.Errorf("step %d is outside total_steps %d", s.Step, s.TotalSteps)
+	}
+	if s.AttemptCount < 0 || s.CycleCount < 0 {
+		return fmt.Errorf("state counters cannot be negative")
+	}
 	switch s.Phase {
-	case Specifying, ContractReview, BaselineValidation, AwaitingApproval,
-		ContractReady, DispatchDoer, Implementing, Verifying, NeedsChanges,
-		DoerDone, DispatchPlanner, Evaluating, StepAccepted,
-		FinalVerification, Complete, Blocked:
+	case Specifying, AwaitingApproval, Implementing, Verifying, Complete, Blocked:
 	default:
 		return fmt.Errorf("unknown phase %q", s.Phase)
-	}
-	if s.PendingDispatch != nil {
-		switch s.PendingDispatch.Target {
-		case "gossoon:do", "gossoon:review":
-		default:
-			return fmt.Errorf("invalid pending dispatch target %q", s.PendingDispatch.Target)
-		}
-		if (s.PendingDispatch.Target == "gossoon:do" && s.Phase != DispatchDoer) ||
-			(s.PendingDispatch.Target == "gossoon:review" && s.Phase != DispatchPlanner) {
-			return fmt.Errorf("pending dispatch target %q does not match phase %s",
-				s.PendingDispatch.Target, s.Phase)
-		}
 	}
 	return nil
 }
@@ -213,115 +185,27 @@ func nextPhase(s *State, event string, limits Limits) (Phase, error) {
 	}
 	switch s.Phase {
 	case Specifying:
-		switch event {
-		case "contract_proposed":
-			return ContractReview, nil
-		case "block":
-			return Blocked, nil
-		}
-	case ContractReview:
-		switch event {
-		case "review_approved":
-			return BaselineValidation, nil
-		case "review_rejected", "block":
-			return eventPhase(event), nil
+		if event == "plan_ready" {
+			return AwaitingApproval, nil
 		}
 	case AwaitingApproval:
-		switch event {
-		case "approve":
-			return ContractReady, nil
-		case "block":
-			return Blocked, nil
-		}
-	case BaselineValidation:
-		switch event {
-		case "baseline_valid":
-			return AwaitingApproval, nil
-		case "baseline_invalid", "block":
-			return Blocked, nil
-		}
-	case ContractReady:
-		switch event {
-		case "schedule_doer":
-			return DispatchDoer, nil
-		case "block":
-			return Blocked, nil
-		}
-	case DispatchDoer:
-		if event == "doer_claimed" {
+		if event == "approve" {
 			return Implementing, nil
 		}
 	case Implementing:
 		switch event {
-		case "ready_for_verification":
+		case "verification_ready":
 			return Verifying, nil
-		case "contract_issue":
-			if s.ContractRevision >= limits.MaxContractRevisions {
-				return Blocked, nil
-			}
-			return AwaitingApproval, nil
-		case "block":
-			return Blocked, nil
 		}
 	case Verifying:
 		switch event {
 		case "checks_passed":
-			return DoerDone, nil
-		case "checks_failed":
-			if s.AttemptCount >= limits.MaxAttemptsPerStep {
-				return DoerDone, nil
-			}
-			return NeedsChanges, nil
-		}
-	case NeedsChanges:
-		if event == "schedule_doer" {
-			return DispatchDoer, nil
-		}
-	case DoerDone:
-		if event == "schedule_planner" {
-			return DispatchPlanner, nil
-		}
-	case DispatchPlanner:
-		if event == "planner_claimed" {
-			return Evaluating, nil
-		}
-	case Evaluating:
-		switch event {
-		case "step_accepted":
-			if s.Step < s.TotalSteps {
-				return StepAccepted, nil
-			}
-			return FinalVerification, nil
-		case "needs_changes":
-			return NeedsChanges, nil
-		case "contract_issue":
-			if s.ContractRevision >= limits.MaxContractRevisions {
-				return Blocked, nil
-			}
-			return AwaitingApproval, nil
-		case "block":
-			return Blocked, nil
-		}
-	case StepAccepted:
-		if event == "schedule_doer" {
-			return DispatchDoer, nil
-		}
-	case FinalVerification:
-		switch event {
-		case "checks_passed":
 			return Complete, nil
-		case "checks_failed", "block":
+		case "checks_failed":
 			return Blocked, nil
 		}
 	case Complete, Blocked:
 		return Phase(""), fmt.Errorf("terminal phase %s cannot transition", s.Phase)
 	}
 	return Phase(""), fmt.Errorf("event %q is invalid from %s", event, s.Phase)
-}
-
-func eventPhase(event string) Phase {
-	if event == "review_rejected" || event == "block" {
-		return Blocked
-	}
-	return Phase("")
 }

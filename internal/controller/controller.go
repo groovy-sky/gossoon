@@ -41,7 +41,7 @@ func Load(root string) (Assets, error) {
 		}
 	}
 	assets.Profiles = make(map[string]config.Profile)
-	for _, name := range []string{"planner", "contract-reviewer", "executor", "implementation-reviewer"} {
+	for _, name := range []string{"planner", "executor"} {
 		var profile config.Profile
 		path := filepath.Join(root, "profiles", name+".json")
 		if err := config.DecodeFile(path, &profile); err != nil {
@@ -50,13 +50,13 @@ func Load(root string) (Assets, error) {
 		if profile.Role != name {
 			return assets, fmt.Errorf("%s role does not match filename", path)
 		}
-		if profile.Model != "nemotron" && profile.Model != "qwen" {
+		if profile.Model != "qwen" {
 			return assets, fmt.Errorf("%s has unsupported model %q", path, profile.Model)
 		}
 		assets.Profiles[name] = profile
 	}
 	assets.ModelHashes = make(map[string]string)
-	for _, name := range []string{"models/runtime.lock.json", "models/nemotron.lock.json", "models/qwen.lock.json"} {
+	for _, name := range []string{"models/runtime.lock.json", "models/qwen.lock.json", "models/nemotron.lock.json"} {
 		hash, err := evidence.HashFile(filepath.Join(root, name))
 		if err != nil {
 			return assets, err
@@ -67,7 +67,7 @@ func Load(root string) (Assets, error) {
 		return assets, err
 	}
 	assets.ModelLocks = make(map[string]config.ModelLock)
-	for _, name := range []string{"nemotron", "qwen"} {
+	for _, name := range []string{"qwen", "nemotron"} {
 		var lock config.ModelLock
 		if err := config.DecodeFile(filepath.Join(root, "models", name+".lock.json"), &lock); err != nil {
 			return assets, err
@@ -92,9 +92,18 @@ func (a Assets) Validate() error {
 	if a.Limits.MaxCycles <= 0 || a.Limits.MaxAttemptsPerStep <= 0 ||
 		a.Limits.MaxContractRevisions < 0 || a.Limits.MaxInferenceInputBytes <= 0 ||
 		a.Limits.MaxInferenceOutputBytes <= 0 || a.Limits.CheckTimeoutSeconds <= 0 ||
-		a.Limits.MaxTaskRequirements <= 0 || a.Limits.MaxRequirementBytes <= 0 ||
-		a.Limits.MaxTaskBytes <= 0 {
+		a.Limits.InferenceTimeoutSeconds <= 0 || a.Limits.WorkflowTimeoutMinutes < 30 ||
+		a.Limits.MaxModelRounds <= 0 || a.Limits.MaxToolCalls <= 0 ||
+		a.Limits.MaxTaskRequirements <= 0 || a.Limits.MaxPlanSteps <= 0 ||
+		a.Limits.MaxRequirementBytes <= 0 ||
+		a.Limits.MaxTaskBytes <= 0 || a.Limits.MaxArtifactBytes <= 0 {
 		return fmt.Errorf("execution limits must be positive")
+	}
+	for name, profile := range a.Profiles {
+		if profile.MaxOutputTokens <= 0 || profile.ContextTokens <= profile.MaxOutputTokens ||
+			profile.TimeoutSeconds <= 0 || profile.TimeoutSeconds > a.Limits.InferenceTimeoutSeconds {
+			return fmt.Errorf("%s profile has invalid token or timeout bounds", name)
+		}
 	}
 	for _, required := range []string{"read_files", "propose_edit", "request_checks"} {
 		if !a.Tools.Enabled(required) {
@@ -111,16 +120,14 @@ func (a Assets) Validate() error {
 		return fmt.Errorf("runtime base image must be digest pinned")
 	}
 	for name, lock := range a.ModelLocks {
-		if !regexp.MustCompile(`^[0-9a-f]{40}$`).MatchString(lock.GGUFRevision) {
-			return fmt.Errorf("%s GGUF revision is not immutable", name)
+		if lock.GGUFRevision != "latest" || lock.ChatTemplateRevision != "latest" {
+			return fmt.Errorf("%s model and chat-template revisions must track latest", name)
 		}
-		if !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(lock.SHA256) {
-			return fmt.Errorf("%s GGUF checksum is invalid", name)
+		if lock.SHA256 != "" || lock.ChatTemplateSHA256 != "" || lock.SizeBytes != 0 {
+			return fmt.Errorf("%s checksum and size are resolved during the image build", name)
 		}
-		if !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(lock.ChatTemplateSHA256) {
-			return fmt.Errorf("%s chat template checksum is invalid", name)
-		}
-		if lock.SizeBytes <= 0 || lock.License == "" || lock.ProvenanceURL == "" {
+		if lock.GGUFRepository == "" || lock.Filename == "" ||
+			lock.License == "" || lock.ProvenanceURL == "" {
 			return fmt.Errorf("%s lock is incomplete", name)
 		}
 		if lock.RuntimeSourceRevision != a.RuntimeLock.SourceRevision {
@@ -224,10 +231,10 @@ func RequireControllerPaths(root string) error {
 	paths := []string{
 		"README.md", "PLAN.md", "go.mod", "workspace/README.md",
 		"schemas/task.schema.json", "schemas/contract.schema.json",
-		"schemas/doer-result.schema.json", "schemas/review.schema.json",
+		"schemas/doer-result.schema.json", "schemas/plan-draft.schema.json",
+		"schemas/step-test-result.schema.json", "schemas/work-result.schema.json",
 		"schemas/evidence.schema.json", "schemas/state.schema.json",
-		"prompts/planner.txt", "prompts/contract-reviewer.txt",
-		"prompts/doer.txt", "prompts/implementation-reviewer.txt",
+		"prompts/planner.txt", "prompts/planner-test.txt", "prompts/doer.txt",
 		"docs/architecture.md", "docs/operations.md", "docs/security.md",
 		"scripts/model-acceptance.sh",
 		".github/ISSUE_TEMPLATE/gossoon-task.yml",

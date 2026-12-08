@@ -8,219 +8,29 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/groovy-sky/gossoon/internal/config"
+	"github.com/groovy-sky/gossoon/internal/contracts"
 )
 
-func TestRunInferValidatesAndRepairsContract(t *testing.T) {
+func TestRunPlanWritesTestFileAndAssemblesContract(t *testing.T) {
 	repoRoot := filepath.Clean(filepath.Join("..", ".."))
 	dir := t.TempDir()
-	taskPath := filepath.Join(dir, "task.json")
-	outPath := filepath.Join(dir, "contract.json")
-
-	taskJSON := `{
-  "task_id": "fixture-greeter",
-  "requirements": ["Return a greeting."],
-  "source_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-}`
-	if err := os.WriteFile(taskPath, []byte(taskJSON), 0o600); err != nil {
+	workspace := filepath.Join(dir, "workspace")
+	artifacts := filepath.Join(dir, "artifacts")
+	if err := os.MkdirAll(filepath.Join(workspace, "greeter"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-
-	invalidContract := `{
-  "schema_version": 1,
-  "task_id": "fixture-greeter",
-  "requirements": [{"id": "R1", "text": "Return a greeting."}],
-  "acceptance_tests": [{"id": "T1", "command_id": "go-test", "requirement_ids": ["R1"], "step": 1, "baseline": "fail"}],
-  "test_files": [{"path": "test_files/go_test_greeter.go", "content": "[placeholder]", "command_id": "go-test", "step": 1}],
-  "steps": [{"id": 1, "summary": "Implement", "editable_paths": ["workspace/fixture"], "check_ids": ["go-test"]}]
-}`
-	validContract := `{
-  "schema_version": 1,
-  "task_id": "fixture-greeter",
-  "requirements": [{"id": "R1", "text": "Return a greeting."}],
-  "acceptance_tests": [{"id": "T1", "command_id": "go-test", "requirement_ids": ["R1"], "step": 1, "baseline": "fail"}],
-  "test_files": [{"path": "workspace/fixture/greeter_test.go", "content": "package fixture\n", "command_id": "go-test", "step": 1}],
-  "steps": [{"id": 1, "summary": "Implement", "editable_paths": ["workspace/fixture"], "check_ids": ["go-test"]}]
-}`
+	taskPath := filepath.Join(dir, "task.json")
+	task := contracts.Task{
+		TaskID: "fixture", Requirements: []string{"Return a greeting."},
+		SourceRevision: strings.Repeat("a", 40),
+	}
+	writeTestJSON(t, taskPath, task)
 
 	calls := 0
-	var secondUserPrompt string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/apply-template":
-			_ = json.NewEncoder(w).Encode(map[string]any{"prompt": "rendered"})
-			return
-		case "/tokenize":
-			_ = json.NewEncoder(w).Encode(map[string]any{"tokens": []int{1, 2, 3}})
-			return
-		case "/v1/chat/completions":
-			calls++
-			var req struct {
-				Messages []struct {
-					Role    string `json:"role"`
-					Content string `json:"content"`
-				} `json:"messages"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-				t.Errorf("decode completion request: %v", err)
-			}
-			if calls == 2 && len(req.Messages) >= 2 {
-				secondUserPrompt = req.Messages[1].Content
-			}
-			content := invalidContract
-			if calls >= 2 {
-				content = validContract
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"choices": []any{map[string]any{
-					"message":       map[string]any{"role": "assistant", "content": content},
-					"finish_reason": "stop",
-				}},
-				"usage": map[string]any{"prompt_tokens": 10, "completion_tokens": 20},
-			})
-			return
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
-
-	err := runInfer([]string{
-		"--root", repoRoot,
-		"--endpoint", server.URL,
-		"--role", "planner",
-		"--prompt", filepath.Join(repoRoot, "prompts", "planner.txt"),
-		"--task", taskPath,
-		"--input", taskPath,
-		"--schema", filepath.Join(repoRoot, "schemas", "contract.schema.json"),
-		"--kind", "contract",
-		"--out", outPath,
-		"--max-attempts", "3",
-	})
-	if err != nil {
-		t.Fatalf("runInfer should succeed after repair retry: %v", err)
-	}
-	if calls != 2 {
-		t.Fatalf("expected 2 completion calls, got %d", calls)
-	}
-	if !strings.Contains(secondUserPrompt, "test_files/go_test_greeter.go") {
-		t.Errorf("expected repair feedback to include invalid path error, got: %s", secondUserPrompt)
-	}
-	if !strings.Contains(secondUserPrompt, "task_id: fixture-greeter") || !strings.Contains(secondUserPrompt, "- R1: Return a greeting.") {
-		t.Errorf("expected normalized plain-text task prompt, got: %s", secondUserPrompt)
-	}
-	if strings.Contains(secondUserPrompt, "source_revision") {
-		t.Errorf("expected source_revision to be filtered out of LLM prompt, got: %s", secondUserPrompt)
-	}
-	data, err := os.ReadFile(outPath)
-	if err != nil {
-		t.Fatalf("read output contract: %v", err)
-	}
-	if !strings.Contains(string(data), "workspace/fixture/greeter_test.go") {
-		t.Errorf("unexpected output contract: %s", data)
-	}
-}
-
-func TestRunInferRejectsPersistentlyInvalidContract(t *testing.T) {
-	repoRoot := filepath.Clean(filepath.Join("..", ".."))
-	dir := t.TempDir()
-	taskPath := filepath.Join(dir, "task.json")
-	outPath := filepath.Join(dir, "contract.json")
-
-	taskJSON := `{
-  "task_id": "fixture-greeter",
-  "requirements": ["Return a greeting."],
-  "source_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-}`
-	if err := os.WriteFile(taskPath, []byte(taskJSON), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	invalidContract := `{
-  "schema_version": 1,
-  "task_id": "fixture-greeter",
-  "requirements": [{"id": "R1", "text": "Return a greeting."}],
-  "acceptance_tests": [{"id": "T1", "command_id": "go-test", "requirement_ids": ["R1"], "step": 1, "baseline": "fail"}],
-  "test_files": [{"path": "test_files/go_test_greeter.go", "content": "[placeholder]", "command_id": "go-test", "step": 1}],
-  "steps": [{"id": 1, "summary": "Implement", "editable_paths": ["workspace/fixture"], "check_ids": ["go-test"]}]
-}`
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/apply-template":
-			_ = json.NewEncoder(w).Encode(map[string]any{"prompt": "rendered"})
-		case "/tokenize":
-			_ = json.NewEncoder(w).Encode(map[string]any{"tokens": []int{1, 2, 3}})
-		case "/v1/chat/completions":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"choices": []any{map[string]any{
-					"message":       map[string]any{"role": "assistant", "content": invalidContract},
-					"finish_reason": "stop",
-				}},
-				"usage": map[string]any{"prompt_tokens": 10, "completion_tokens": 20},
-			})
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
-
-	err := runInfer([]string{
-		"--root", repoRoot,
-		"--endpoint", server.URL,
-		"--role", "planner",
-		"--prompt", filepath.Join(repoRoot, "prompts", "planner.txt"),
-		"--input", taskPath,
-		"--schema", filepath.Join(repoRoot, "schemas", "contract.schema.json"),
-		"--kind", "contract",
-		"--out", outPath,
-		"--max-attempts", "2",
-	})
-	if err == nil {
-		t.Fatal("expected persistently invalid contract to fail")
-	}
-	if _, statErr := os.Stat(outPath); !os.IsNotExist(statErr) {
-		t.Fatalf("invalid contract must not be written to output path: %v", statErr)
-	}
-}
-
-func TestRunInferParsesPlainTextContractWithoutJSONSchema(t *testing.T) {
-	repoRoot := filepath.Clean(filepath.Join("..", ".."))
-	dir := t.TempDir()
-	taskPath := filepath.Join(dir, "task.json")
-	outPath := filepath.Join(dir, "contract.json")
-
-	taskJSON := `{
-  "task_id": "golang-cli-tetris",
-  "requirements": ["First requirement.", "Second requirement."],
-  "source_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-}`
-	if err := os.WriteFile(taskPath, []byte(taskJSON), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	modelOutput := `## STEP 1
-summary: Implement core game
-editable_paths: workspace/tetris
-check_ids: go-test
-
-## TEST T1
-step: 1
-command_id: go-test
-baseline: fail
-requirements: R1, R2
-
-## FILE workspace/tetris/game_test.go
-step: 1
-command_id: go-test
-` + "```go\n" + `package tetris
-
-import "testing"
-
-func TestGame(t *testing.T) {}
-` + "```\n"
-
-	var sawResponseFormat bool
-	calls := 0
+	testSource := "package greeter\n\nimport \"testing\"\n\nfunc TestGreet(t *testing.T) { t.Helper() }\n"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/apply-template":
@@ -229,303 +39,358 @@ func TestGame(t *testing.T) {}
 			_ = json.NewEncoder(w).Encode(map[string]any{"tokens": []int{1, 2, 3}})
 		case "/v1/chat/completions":
 			calls++
-			var req map[string]any
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-				t.Errorf("decode completion request: %v", err)
+			switch calls {
+			case 1:
+				_ = json.NewEncoder(w).Encode(modelResponse("draft ready", "stop", nil))
+			case 2:
+				_ = json.NewEncoder(w).Encode(modelResponse(`{"schema_version":1,"steps":[{"summary":"Implement greeting","editable_path":"workspace/greeter","requirement_ids":["R1"]}]}`, "stop", nil))
+			case 3:
+				arguments, _ := json.Marshal(map[string]any{
+					"path": "greeter/greeter_test.go", "content": testSource,
+				})
+				_ = json.NewEncoder(w).Encode(modelResponse("", "tool_calls", []any{
+					map[string]any{
+						"id": "write_test", "type": "function",
+						"function": map[string]any{"name": "coreutils_write_file", "arguments": string(arguments)},
+					},
+				}))
+			case 4:
+				_ = json.NewEncoder(w).Encode(modelResponse("test written", "stop", nil))
+			case 5:
+				_ = json.NewEncoder(w).Encode(modelResponse(`{"status":"ready","summary":"tests greeting","path":"workspace/greeter/greeter_test.go"}`, "stop", nil))
+			default:
+				t.Errorf("unexpected completion call %d", calls)
+				http.Error(w, "unexpected completion", http.StatusInternalServerError)
 			}
-			if _, hasRF := req["response_format"]; hasRF {
-				sawResponseFormat = true
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"choices": []any{map[string]any{
-					"message":       map[string]any{"role": "assistant", "content": modelOutput},
-					"finish_reason": "stop",
-				}},
-				"usage": map[string]any{"prompt_tokens": 10, "completion_tokens": 20},
-			})
 		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
 			http.NotFound(w, r)
 		}
 	}))
 	defer server.Close()
 
-	err := runInfer([]string{
+	if err := runPlan([]string{
 		"--root", repoRoot,
 		"--endpoint", server.URL,
-		"--role", "planner",
-		"--prompt", filepath.Join(repoRoot, "prompts", "planner.txt"),
 		"--task", taskPath,
-		"--input", taskPath,
-		"--schema", filepath.Join(repoRoot, "schemas", "contract.schema.json"),
-		"--kind", "contract",
-		"--out", outPath,
-	})
+		"--workspace-dir", workspace,
+		"--artifacts", artifacts,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	contractData, err := os.ReadFile(filepath.Join(artifacts, "contract.json"))
 	if err != nil {
-		t.Fatalf("runInfer should parse plain-text contract on first attempt: %v", err)
+		t.Fatal(err)
 	}
-	if calls != 1 {
-		t.Fatalf("expected 1 inference call, got %d", calls)
+	var contract contracts.Contract
+	if err := json.Unmarshal(contractData, &contract); err != nil {
+		t.Fatal(err)
 	}
-	if sawResponseFormat {
-		t.Errorf("contract inference must not send response_format JSON schema to the model")
+	if contract.Steps[0].ID != 1 || contract.AcceptanceTests[0].ID != "T1" {
+		t.Fatalf("controller IDs were not assigned: %+v", contract)
 	}
-	if err := runValidateContract([]string{"--task", taskPath, "--contract", outPath}); err != nil {
-		t.Fatalf("written contract failed validate-contract: %v", err)
+	if contract.TestFiles[0].Content != testSource {
+		t.Fatal("controller did not assemble the on-disk test content")
+	}
+	if _, err := os.Stat(filepath.Join(workspace, "greeter", "greeter_test.go")); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 5 {
+		t.Fatalf("completion calls = %d, want 5", calls)
 	}
 }
 
-func TestRunInferPlannerHydratesWorkspaceTestFileAndDoerSynthesizesWorkspaceEdits(t *testing.T) {
+func TestFileBackedWorkIsSynthesizedIntoProposal(t *testing.T) {
 	repoRoot := filepath.Clean(filepath.Join("..", ".."))
 	dir := t.TempDir()
 	baseRev := strings.Repeat("a", 40)
-
-	// 1. Planner writes valid Go test directly to workspace in-process via coreutils_write_file, then returns contract.
-	plannerWorkspace := filepath.Join(dir, "planner-workspace")
-	if err := os.MkdirAll(filepath.Join(plannerWorkspace, "greeter"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	validTestSrc := "package greeter\n\nimport \"testing\"\n\nfunc TestGreet(t *testing.T) {}\n"
-	taskPath := filepath.Join(dir, "task.json")
-	contractOut := filepath.Join(dir, "contract.json")
-	if err := os.WriteFile(taskPath, []byte(`{"task_id":"fixture-greeter","requirements":["Return a greeting."],"source_revision":"`+baseRev+`"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	plannerCalls := 0
-	var plannerToolCount int
-	plannerServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.URL.Path == "/tools":
-			t.Errorf("in-process MCP mode must not call remote /tools endpoint")
-			http.Error(w, "unexpected remote /tools call", http.StatusInternalServerError)
-		case r.URL.Path == "/apply-template":
-			_ = json.NewEncoder(w).Encode(map[string]any{"prompt": "rendered"})
-		case r.URL.Path == "/tokenize":
-			_ = json.NewEncoder(w).Encode(map[string]any{"tokens": []int{1, 2, 3}})
-		case r.URL.Path == "/v1/chat/completions":
-			plannerCalls++
-			var req struct {
-				Tools []any `json:"tools"`
-			}
-			_ = json.NewDecoder(r.Body).Decode(&req)
-			if plannerCalls == 1 {
-				plannerToolCount = len(req.Tools)
-				argsJSON, _ := json.Marshal(map[string]any{
-					"path":      "greeter/greeter_test.go",
-					"content":   validTestSrc,
-					"overwrite": true,
-				})
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"choices": []any{map[string]any{
-						"finish_reason": "tool_calls",
-						"message": map[string]any{
-							"role": "assistant",
-							"tool_calls": []any{map[string]any{
-								"id":       "call_1",
-								"type":     "function",
-								"function": map[string]any{"name": "coreutils_write_file", "arguments": string(argsJSON)},
-							}},
-						},
-					}},
-					"usage": map[string]any{"prompt_tokens": 100, "completion_tokens": 20},
-				})
-				return
-			}
-			if plannerCalls == 2 {
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"choices": []any{map[string]any{
-						"finish_reason": "stop",
-						"message":       map[string]any{"role": "assistant", "content": "Wrote test file."},
-					}},
-					"usage": map[string]any{"prompt_tokens": 140, "completion_tokens": 10},
-				})
-				return
-			}
-			// Final structured contract has broken Go in JSON; should hydrate from workspace disk file written in-process.
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"choices": []any{map[string]any{
-					"finish_reason": "stop",
-					"message": map[string]any{
-						"role": "assistant",
-						"content": `{
-  "schema_version": 1,
-  "task_id": "fixture-greeter",
-  "requirements": [{"id": "R1", "text": "Return a greeting."}],
-  "acceptance_tests": [{"id": "T1", "command_id": "go-test", "requirement_ids": ["R1"], "step": 1, "baseline": "fail"}],
-  "test_files": [{"path": "workspace/greeter/greeter_test.go", "content": "invalid go", "command_id": "go-test", "step": 1}],
-  "steps": [{"id": 1, "summary": "Implement", "editable_paths": ["workspace/greeter"], "check_ids": ["go-test"]}]
-}`,
-					},
-				}},
-				"usage": map[string]any{"prompt_tokens": 10, "completion_tokens": 20},
-			})
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer plannerServer.Close()
-
-	if err := runInfer([]string{
-		"--root", repoRoot,
-		"--endpoint", plannerServer.URL,
-		"--role", "planner",
-		"--prompt", filepath.Join(repoRoot, "prompts", "planner.txt"),
-		"--task", taskPath,
-		"--input", taskPath,
-		"--schema", filepath.Join(repoRoot, "schemas", "contract.schema.json"),
-		"--use-mcp-tools",
-		"--workspace-dir", plannerWorkspace,
-		"--kind", "contract",
-		"--out", contractOut,
-	}); err != nil {
-		t.Fatalf("planner runInfer failed: %v", err)
-	}
-	if plannerToolCount != 6 {
-		t.Fatalf("expected compact planner tool set of 6 tools, got %d", plannerToolCount)
-	}
-
-	// 2. Doer writes implementation in-process via coreutils_write_file and returns empty edits; runInfer synthesizes edits.
 	baseWorkspace := filepath.Join(dir, "base-workspace")
 	doerWorkspace := filepath.Join(dir, "doer-workspace")
-	if err := os.MkdirAll(filepath.Join(baseWorkspace, "greeter"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(doerWorkspace, "greeter"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	// Pre-materialized frozen test file (must be excluded from synthesized edits).
-	if err := os.WriteFile(filepath.Join(doerWorkspace, "greeter", "greeter_test.go"), []byte(validTestSrc), 0o444); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(baseWorkspace, "greeter", "existing.go"), []byte("package greeter\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(doerWorkspace, "greeter", "existing.go"), []byte("package greeter\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	doerInput := filepath.Join(dir, "doer-input.json")
-	proposalOut := filepath.Join(dir, "proposal.json")
-	if err := os.WriteFile(doerInput, []byte(`{"assigned_step":1}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	doerCalls := 0
-	var doerToolCount int
-	doerServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.URL.Path == "/tools":
-			t.Errorf("in-process MCP mode must not call remote /tools endpoint")
-			http.Error(w, "unexpected remote /tools call", http.StatusInternalServerError)
-		case r.URL.Path == "/apply-template":
-			_ = json.NewEncoder(w).Encode(map[string]any{"prompt": "rendered"})
-		case r.URL.Path == "/tokenize":
-			_ = json.NewEncoder(w).Encode(map[string]any{"tokens": []int{1, 2, 3}})
-		case r.URL.Path == "/v1/chat/completions":
-			doerCalls++
-			var req struct {
-				Tools []any `json:"tools"`
-			}
-			_ = json.NewDecoder(r.Body).Decode(&req)
-			if doerCalls == 1 {
-				doerToolCount = len(req.Tools)
-				newArgs, _ := json.Marshal(map[string]any{
-					"path":    "greeter/greeter.go",
-					"content": "package greeter\n\nfunc Greet() string { return \"hello\" }\n",
-				})
-				modArgs, _ := json.Marshal(map[string]any{
-					"path":      "greeter/existing.go",
-					"content":   "package greeter\n\nfunc Hello() string { return \"hi\" }\n",
-					"overwrite": true,
-				})
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"choices": []any{map[string]any{
-						"finish_reason": "tool_calls",
-						"message": map[string]any{
-							"role": "assistant",
-							"tool_calls": []any{
-								map[string]any{"id": "call_1", "type": "function", "function": map[string]any{"name": "coreutils_write_file", "arguments": string(newArgs)}},
-								map[string]any{"id": "call_2", "type": "function", "function": map[string]any{"name": "coreutils_write_file", "arguments": string(modArgs)}},
-							},
-						},
-					}},
-					"usage": map[string]any{"prompt_tokens": 100, "completion_tokens": 20},
-				})
-				return
-			}
-			if doerCalls == 2 {
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"choices": []any{map[string]any{
-						"finish_reason": "stop",
-						"message":       map[string]any{"role": "assistant", "content": "Wrote implementation files."},
-					}},
-					"usage": map[string]any{"prompt_tokens": 150, "completion_tokens": 10},
-				})
-				return
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"choices": []any{map[string]any{
-					"finish_reason": "stop",
-					"message": map[string]any{
-						"role":    "assistant",
-						"content": `{"status":"ready_for_verification","summary":"implemented greeter","edits":[],"check_ids":["go-test"]}`,
-					},
-				}},
-				"usage": map[string]any{"prompt_tokens": 10, "completion_tokens": 20},
-			})
-		default:
-			http.NotFound(w, r)
+	for _, root := range []string{baseWorkspace, doerWorkspace} {
+		if err := os.MkdirAll(filepath.Join(root, "greeter"), 0o755); err != nil {
+			t.Fatal(err)
 		}
-	}))
-	defer doerServer.Close()
-
-	if err := runInfer([]string{
-		"--root", repoRoot,
-		"--endpoint", doerServer.URL,
-		"--role", "executor",
-		"--prompt", filepath.Join(repoRoot, "prompts", "doer.txt"),
-		"--input", doerInput,
-		"--contract", contractOut,
-		"--schema", filepath.Join(repoRoot, "schemas", "doer-result.schema.json"),
-		"--use-mcp-tools",
-		"--workspace-dir", doerWorkspace,
-		"--base-workspace-dir", baseWorkspace,
-		"--base-revision", baseRev,
-		"--kind", "doer-result",
-		"--out", proposalOut,
-	}); err != nil {
-		t.Fatalf("doer runInfer failed: %v", err)
 	}
-	if doerToolCount != 7 {
-		t.Fatalf("expected compact executor tool set of 7 tools, got %d", doerToolCount)
+	existing := "package greeter\n"
+	for _, root := range []string{baseWorkspace, doerWorkspace} {
+		if err := os.WriteFile(filepath.Join(root, "greeter", "existing.go"), []byte(existing), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
-
-	// Verify synthesized proposal applies cleanly via trusted apply-proposal.
+	frozen := "package greeter\n\nimport \"testing\"\n\nfunc TestGreet(t *testing.T) { t.Helper() }\n"
+	if err := os.WriteFile(filepath.Join(doerWorkspace, "greeter", "greeter_test.go"), []byte(frozen), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	taskPath := filepath.Join(dir, "task.json")
+	contractPath := filepath.Join(dir, "contract.json")
+	proposalPath := filepath.Join(dir, "proposal.json")
+	task := contracts.Task{TaskID: "fixture", Requirements: []string{"Return a greeting."}, SourceRevision: baseRev}
+	contract := contracts.Contract{
+		SchemaVersion: 2,
+		TaskID:        task.TaskID,
+		Requirements:  []contracts.Requirement{{ID: "R1", Text: task.Requirements[0]}},
+		AcceptanceTests: []contracts.AcceptanceTest{{
+			ID: "T1", CommandID: "go-test", RequirementIDs: []string{"R1"}, Step: 1,
+		}},
+		TestFiles: []contracts.TestFile{{
+			Path: "workspace/greeter/greeter_test.go", Content: frozen, CommandID: "go-test", Step: 1,
+		}},
+		Steps: []contracts.Step{{
+			ID: 1, Summary: "Implement greeter", EditablePaths: []string{"workspace/greeter"},
+			CheckIDs: []string{"go-test", "go-vet", "module-tidy-check"},
+		}},
+	}
+	writeTestJSON(t, taskPath, task)
+	writeTestJSON(t, contractPath, contract)
+	if err := os.WriteFile(filepath.Join(doerWorkspace, "greeter", "greeter.go"),
+		[]byte("package greeter\n\nfunc Greet() string { return \"hello\" }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(doerWorkspace, "greeter", "existing.go"),
+		[]byte("package greeter\n\nfunc Hello() string { return \"hi\" }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	edits, err := synthesizeWorkspaceEdits(baseWorkspace, doerWorkspace, baseRev,
+		map[string]string{"workspace/greeter/greeter_test.go": frozen})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTestJSON(t, proposalPath, contracts.DoerResult{
+		Status: "ready_for_verification", Summary: "implemented greeter",
+		Edits: edits, CheckIDs: []string{"go-test"},
+	})
 	candidateRoot := filepath.Join(dir, "candidate")
 	if err := os.MkdirAll(filepath.Join(candidateRoot, "workspace", "greeter"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(candidateRoot, "workspace", "greeter", "existing.go"), []byte("package greeter\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(candidateRoot, "workspace", "greeter", "existing.go"), []byte(existing), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := runApplyProposal([]string{
 		"--root", candidateRoot,
 		"--control-root", repoRoot,
-		"--proposal", proposalOut,
+		"--proposal", proposalPath,
 		"--task", taskPath,
-		"--contract", contractOut,
-		"--step", "1",
+		"--contract", contractPath,
+		"--step", "0",
 		"--expected-revision", baseRev,
 		"--actual-revision", baseRev,
 	}); err != nil {
-		t.Fatalf("runApplyProposal failed on synthesized workspace edits: %v", err)
+		t.Fatal(err)
 	}
-	gotNew, err := os.ReadFile(filepath.Join(candidateRoot, "workspace", "greeter", "greeter.go"))
-	if err != nil || !strings.Contains(string(gotNew), "func Greet()") {
-		t.Fatalf("expected synthesized new file greeter.go, got %q err=%v", gotNew, err)
+	for path, substring := range map[string]string{
+		"greeter.go":  "func Greet()",
+		"existing.go": "func Hello()",
+	} {
+		data, err := os.ReadFile(filepath.Join(candidateRoot, "workspace", "greeter", path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(data), substring) {
+			t.Fatalf("%s does not contain %q", path, substring)
+		}
 	}
-	gotMod, err := os.ReadFile(filepath.Join(candidateRoot, "workspace", "greeter", "existing.go"))
-	if err != nil || !strings.Contains(string(gotMod), "func Hello()") {
-		t.Fatalf("expected synthesized modified file existing.go, got %q err=%v", gotMod, err)
+}
+
+func TestValidateStepTestResultRejectsOutsidePath(t *testing.T) {
+	root := t.TempDir()
+	inside := filepath.Join(root, "greeter")
+	if err := os.MkdirAll(inside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	result := contracts.StepTestResult{
+		Status: "ready", Summary: "test", Path: "workspace/other/test_test.go",
+	}
+	step := contracts.DraftStep{EditablePath: "workspace/greeter"}
+	if err := validateStepTestResult(result, step, root, nil, nil); err == nil {
+		t.Fatal("expected outside path to fail")
+	}
+}
+
+func TestValidateStepTestResultRejectsExistingFile(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "greeter")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	content := []byte("package greeter\n\nimport \"testing\"\n\nfunc TestGreet(t *testing.T) { t.Helper() }\n")
+	path := filepath.Join(dir, "greeter_test.go")
+	if err := os.WriteFile(path, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before, err := snapshotWorkspace(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := contracts.StepTestResult{
+		Status: "ready", Summary: "test", Path: "workspace/greeter/greeter_test.go",
+	}
+	step := contracts.DraftStep{EditablePath: "workspace/greeter"}
+	if err := validateStepTestResult(result, step, root, nil, before); err == nil {
+		t.Fatal("expected existing test file to fail")
+	}
+}
+
+func TestValidateStepTestResultRejectsExtraChanges(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "greeter"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	before, err := snapshotWorkspace(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testPath := filepath.Join(root, "greeter", "greeter_test.go")
+	if err := os.WriteFile(testPath,
+		[]byte("package greeter\n\nimport \"testing\"\n\nfunc TestGreet(t *testing.T) { t.Helper() }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "greeter", "implementation.go"),
+		[]byte("package greeter\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	result := contracts.StepTestResult{
+		Status: "ready", Summary: "test", Path: "workspace/greeter/greeter_test.go",
+	}
+	step := contracts.DraftStep{EditablePath: "workspace/greeter"}
+	if err := validateStepTestResult(result, step, root, nil, before); err == nil {
+		t.Fatal("expected extra planner-session change to fail")
+	}
+}
+
+func TestValidateStepWorkspaceChangesRejectsOtherPath(t *testing.T) {
+	root := t.TempDir()
+	for _, dir := range []string{"allowed", "other"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before, err := snapshotWorkspace(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "allowed", "good.go"), []byte("package allowed\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	step := contracts.Step{EditablePaths: []string{"workspace/allowed"}}
+	if err := validateStepWorkspaceChanges(root, before, step, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "other", "bad.go"), []byte("package other\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateStepWorkspaceChanges(root, before, step, nil); err == nil {
+		t.Fatal("expected out-of-step change to fail")
+	}
+}
+
+func TestRunVerifyRejectsCandidateTreeMutation(t *testing.T) {
+	root := t.TempDir()
+	contractPath := filepath.Join(t.TempDir(), "contract.json")
+	output := filepath.Join(t.TempDir(), "evidence.json")
+	for path, content := range map[string]string{
+		"go.mod":   "module example.com/mutation\n\ngo 1.24\n",
+		"value.go": "package mutation\n",
+		"value_test.go": `package mutation
+
+import (
+	"os"
+	"testing"
+)
+
+func TestMutation(t *testing.T) {
+	if err := os.WriteFile("created-by-test.txt", []byte("mutated"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+`,
+	} {
+		if err := os.WriteFile(filepath.Join(root, path), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(contractPath, []byte(`{"schema_version":2}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := runVerify([]string{
+		"--root", root,
+		"--checks", "go-test",
+		"--candidate-sha", "candidate",
+		"--contract", contractPath,
+		"--task-id", "mutation",
+		"--out", output,
+	})
+	if err == nil || !strings.Contains(err.Error(), "changed") {
+		t.Fatalf("tree mutation was not rejected: %v", err)
+	}
+}
+
+func TestRunVerifyRejectsOutputInsideCandidate(t *testing.T) {
+	root := t.TempDir()
+	contractPath := filepath.Join(t.TempDir(), "contract.json")
+	if err := os.WriteFile(contractPath, []byte(`{"schema_version":2}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := runVerify([]string{
+		"--root", root,
+		"--checks", "go-test",
+		"--candidate-sha", "candidate",
+		"--contract", contractPath,
+		"--task-id", "fixture",
+		"--out", filepath.Join(root, "evidence.json"),
+	})
+	if err == nil || !strings.Contains(err.Error(), "outside candidate root") {
+		t.Fatalf("inside output was not rejected: %v", err)
+	}
+}
+
+func TestOrchestrationContextLeavesWorkflowReserve(t *testing.T) {
+	limits := config.Limits{WorkflowTimeoutMinutes: 120}
+	ctx, cancel, err := orchestrationContext(limits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline, ok := ctx.Deadline()
+	cancel()
+	if !ok {
+		t.Fatal("orchestration context has no deadline")
+	}
+	remaining := time.Until(deadline)
+	if remaining < 99*time.Minute || remaining > 101*time.Minute {
+		t.Fatalf("deadline leaves %s, want 100 minutes", remaining)
+	}
+}
+
+func TestAppendFeedbackBoundsModelVisibleDiagnostics(t *testing.T) {
+	var b strings.Builder
+	appendFeedback(&b, strings.Repeat("x", maxFeedbackBytes*2))
+	if b.Len() > maxFeedbackBytes {
+		t.Fatalf("feedback length = %d, max %d", b.Len(), maxFeedbackBytes)
+	}
+}
+
+func writeTestJSON(t *testing.T, path string, value any) {
+	t.Helper()
+	data, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, append(data, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func modelResponse(content, finishReason string, toolCalls []any) map[string]any {
+	message := map[string]any{"role": "assistant", "content": content}
+	if len(toolCalls) > 0 {
+		message["tool_calls"] = toolCalls
+		delete(message, "content")
+	}
+	return map[string]any{
+		"choices": []any{map[string]any{
+			"finish_reason": finishReason,
+			"message":       message,
+		}},
+		"usage": map[string]any{"prompt_tokens": 100, "completion_tokens": 20},
 	}
 }

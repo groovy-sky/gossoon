@@ -25,19 +25,13 @@ func Resolve(ctx context.Context, client gh.Client, event Event, workflow string
 	expectedPhase := state.Phase("")
 	requiresApprovalRole := false
 	switch workflow + ":" + event.Label.Name {
-	case "planner:gossoon:plan":
+	case "agent:gossoon:plan":
 		result.Action = "start"
 		requiresApprovalRole = true
-	case "planner:gossoon:approved":
-		result.Action = "approve"
+	case "agent:gossoon:approved":
+		result.Action = "work"
 		expectedPhase = state.AwaitingApproval
 		requiresApprovalRole = true
-	case "planner:gossoon:review":
-		result.Action = "evaluate"
-		expectedPhase = state.DispatchPlanner
-	case "doer:gossoon:do":
-		result.Action = "do"
-		expectedPhase = state.DispatchDoer
 	default:
 		result.Reason = "label is not handled by this workflow"
 		return result, nil

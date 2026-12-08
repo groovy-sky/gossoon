@@ -9,48 +9,68 @@ func testLimits() Limits {
 	return Limits{MaxCycles: 20, MaxAttemptsPerStep: 3, MaxContractRevisions: 2}
 }
 
-func TestStateRequiresApprovalBeforeBaseline(t *testing.T) {
-	state, err := New("fixture", "11111111-1111-1111-1111-111111111111", "abc")
+func TestStateRequiresApprovalBeforeImplementation(t *testing.T) {
+	checkpoint, err := New("fixture", "11111111-1111-1111-1111-111111111111", "abc")
 	if err != nil {
 		t.Fatal(err)
 	}
 	now := time.Unix(1, 0)
-	for _, event := range []string{"contract_proposed", "review_approved", "baseline_valid"} {
-		if err := state.Advance(event, "", testLimits(), now); err != nil {
+	if err := checkpoint.Advance("plan_ready", "", testLimits(), now); err != nil {
+		t.Fatal(err)
+	}
+	if checkpoint.Phase != AwaitingApproval {
+		t.Fatalf("phase = %s, want %s", checkpoint.Phase, AwaitingApproval)
+	}
+	if err := checkpoint.Advance("verification_ready", "", testLimits(), now); err == nil {
+		t.Fatal("expected implementation transition before approval to fail")
+	}
+	if err := checkpoint.Advance("approve", "", testLimits(), now); err != nil {
+		t.Fatal(err)
+	}
+	if checkpoint.Phase != Implementing {
+		t.Fatalf("phase = %s, want %s", checkpoint.Phase, Implementing)
+	}
+}
+
+func TestStateCompletesOnlyAfterVerification(t *testing.T) {
+	checkpoint, err := New("fixture", "11111111-1111-1111-1111-111111111111", "abc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1, 0)
+	for _, event := range []string{"plan_ready", "approve", "verification_ready", "checks_passed"} {
+		if err := checkpoint.Advance(event, "", testLimits(), now); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if state.Phase != AwaitingApproval {
-		t.Fatalf("phase = %s, want %s", state.Phase, AwaitingApproval)
-	}
-	if err := state.Advance("baseline_valid", "", testLimits(), now); err == nil {
-		t.Fatal("expected baseline event before approval to fail")
+	if checkpoint.Phase != Complete {
+		t.Fatalf("phase = %s, want %s", checkpoint.Phase, Complete)
 	}
 }
 
 func TestStateBlocksAfterCycleLimit(t *testing.T) {
-	state, err := New("fixture", "11111111-1111-1111-1111-111111111111", "abc")
+	checkpoint, err := New("fixture", "11111111-1111-1111-1111-111111111111", "abc")
 	if err != nil {
 		t.Fatal(err)
 	}
-	state.CycleCount = 2
+	checkpoint.CycleCount = 2
 	limits := testLimits()
 	limits.MaxCycles = 2
-	if err := state.Advance("contract_proposed", "", limits, time.Unix(1, 0)); err != nil {
+	if err := checkpoint.Advance("plan_ready", "", limits, time.Unix(1, 0)); err != nil {
 		t.Fatal(err)
 	}
-	if state.Phase != Blocked {
-		t.Fatalf("phase = %s, want BLOCKED", state.Phase)
+	if checkpoint.Phase != Blocked {
+		t.Fatalf("phase = %s, want BLOCKED", checkpoint.Phase)
 	}
 }
 
 func TestStateRejectsBranchMismatch(t *testing.T) {
-	state, err := New("fixture", "11111111-1111-1111-1111-111111111111", "abc")
+	checkpoint, err := New("fixture", "11111111-1111-1111-1111-111111111111", "abc")
 	if err != nil {
 		t.Fatal(err)
 	}
-	state.StateBranch = "main"
-	if err := state.Validate(); err == nil {
+	checkpoint.StateBranch = "main"
+	if err := checkpoint.Validate(); err == nil {
 		t.Fatal("expected state branch mismatch to fail")
 	}
 }
@@ -63,7 +83,7 @@ func TestTaskGUIDIsDeterministicAndUsesTaskBytes(t *testing.T) {
 		t.Fatalf("same task generated different GUIDs: %s and %s", first, second)
 	}
 	if first == changed {
-		t.Fatalf("different task files generated the same GUID: %s", first)
+		t.Fatal("different task files generated the same GUID")
 	}
 	if !guidPattern.MatchString(first) {
 		t.Fatalf("task GUID %q is not UUID-shaped", first)
@@ -86,52 +106,13 @@ func TestIssueIdentityUsesRepositoryAndNumber(t *testing.T) {
 	}
 }
 
-func TestStateRequiresV2LabelTargets(t *testing.T) {
+func TestStateRejectsOldSchema(t *testing.T) {
 	checkpoint, err := New("issue-1", "11111111-1111-1111-1111-111111111111", "abc")
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkpoint.SchemaVersion = 1
-	if err := checkpoint.Validate(); err == nil {
-		t.Fatal("state v1 unexpectedly accepted")
-	}
 	checkpoint.SchemaVersion = 2
-	checkpoint.PendingDispatch = &PendingDispatch{Target: "agent-doer.yml"}
 	if err := checkpoint.Validate(); err == nil {
-		t.Fatal("workflow dispatch target unexpectedly accepted")
-	}
-}
-
-func TestStateSupportsCheckFailureAndNeedsChangesRetries(t *testing.T) {
-	checkpoint, err := New("issue-2", "11111111-1111-1111-1111-111111111111", "abc")
-	if err != nil {
-		t.Fatal(err)
-	}
-	checkpoint.IssueNumber = 2
-	checkpoint.Step = 1
-	checkpoint.TotalSteps = 1
-	checkpoint.AttemptCount = 1
-	now := time.Unix(1, 0)
-	for _, event := range []string{"contract_proposed", "review_approved", "baseline_valid", "approve", "schedule_doer"} {
-		if err := checkpoint.Advance(event, "", testLimits(), now); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, event := range []string{"doer_claimed", "ready_for_verification", "checks_failed"} {
-		if err := checkpoint.Advance(event, "", testLimits(), now); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if checkpoint.Phase != NeedsChanges {
-		t.Fatalf("phase after failed checks = %s", checkpoint.Phase)
-	}
-	checkpoint.AttemptCount++
-	for _, event := range []string{"schedule_doer", "doer_claimed", "ready_for_verification", "checks_passed", "schedule_planner", "planner_claimed", "needs_changes"} {
-		if err := checkpoint.Advance(event, "", testLimits(), now); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if checkpoint.Phase != NeedsChanges {
-		t.Fatalf("phase after implementation review = %s", checkpoint.Phase)
+		t.Fatal("state v2 unexpectedly accepted")
 	}
 }

@@ -1,108 +1,69 @@
 # Security
 
-## Trust boundary
+## Privilege boundaries
 
-Trusted:
+The single agent workflow has four trust zones:
 
-- protected `main` workflows, controller, schemas, prompts, profiles, policy,
-  and reviewed locks;
-- the released controller/verifier images;
-- short-lived GitHub App credentials in the `gossoon-persist` Environment;
-- issue label signals from users with repository triage rights;
-- human approval decisions;
-- the state ref after optimistic concurrency validation.
+1. `resolve` reads the issue and state with `contents: read` and `issues: read`.
+   It authorizes both `gossoon:plan` and `gossoon:approved`.
+2. `infer` reads trusted control state, starts one model container, and creates
+   untrusted artifacts. It has no repository write credential and cannot call
+   the GitHub App.
+3. `verify` has `permissions: {}`. It fetches public refs without a token and
+   executes in a networkless verifier container.
+4. `persist` is Environment-scoped. It mints the short-lived App token only
+   after authoritative evidence exists and performs CAS updates.
 
-Untrusted:
+Do not add the App private key, write token, or workflow permission to an
+earlier job.
 
-- task and issue text;
-- source comments and candidate files;
-- model reasoning, structured output, tool arguments, and reviews;
-- generated acceptance tests and reports;
-- Actions artifacts and all artifact-provided metadata.
+## Model filesystem boundary
 
-No untrusted value overrides controller policy or selects an arbitrary command.
+The model receives an in-process MCP server rooted at the candidate
+`workspace/`. It has no direct repository or host path access. The server
+rejects absolute paths, traversal, symlinks, oversized reads/writes, and
+unsupported tool arguments.
 
-Issue text is parsed only by `task-from-issue` from the event file and is
-frozen on the state branch during planning. Workflows never interpolate issue
-body or title into shell scripts. Applying a trigger label requires repository
-triage rights or higher; `gossoon:plan` and `gossoon:approved` additionally
-require a role listed in `policy/approvals.json`.
+The planner test session can write only through the bounded server, and the
+controller accepts only the one test file it names under the assigned step.
+Contract source is read from disk by the controller. Work sessions return no
+source in JSON; the controller synthesizes a diff after all file writes.
 
-## GitHub configuration
+Acceptance files are chmod read-only before implementation sessions.
 
-Configure two Environments:
+## Candidate execution
 
-- `ghcr-publish`: restricted to protected `main`, required for GHCR publishing.
-- `gossoon-persist`: restricted to protected `main`, with required reviewer
-  protection for consequential approval and persistence actions.
+In-run feedback and final verification run candidate code with:
 
-Create a GitHub App with only:
+- no network;
+- no GitHub token;
+- a read-only container root filesystem;
+- temporary Go caches;
+- dropped Linux capabilities;
+- `no-new-privileges`;
+- bounded output and per-check timeouts.
 
-- Actions: read;
-- Contents: read/write;
-- Pull requests: read/write.
-- Issues: read/write.
+Feedback evidence is not authoritative. It only helps the current model
+session fix a step. The final reusable verification job recreates the candidate
+from a Git ref, applies the proposal, and computes the tree hash.
 
-Do **not** grant Workflows permission or a bypass of `main` branch protection.
-Store its private key as `GOSSOON_APP_PRIVATE_KEY` in `gossoon-persist`, and
-store its app ID as `GOSSOON_APP_ID`. Never store the key as a plain repository
-secret.
+## Persistence rules
 
-No second workflow-maintenance App is needed. The controller no longer
-dispatches workflows and there is no generated task dropdown.
+- `main` is never checked out from untrusted candidate state for a workflow
+  definition.
+- The state and candidate refs are checked against their observed SHAs.
+- The contract, task, and draft must agree.
+- Evidence must bind task ID, step, candidate tree hash, contract hash, and the
+  complete trusted check set.
+- Every protected control-plane path must match the trusted tree byte-for-byte.
+- The completion pull request is created after the candidate and state commits.
+- The `done` label is the final issue API call.
 
-Add repository rulesets so only the persistence App may write:
+## Repository policy
 
-- `gossoon/state/**`;
-- `agent/**`.
+Protect `main` from direct pushes. Restrict `gossoon/state/**` and `agent/**`
+to the GitHub App. Do not grant the App Workflows or Actions write permission.
+It needs Issues, Contents, Pull requests, and Actions read access only.
 
-Prevent force deletion and direct unauthenticated ref creation. Protect `main`
-from the App and contributors. Push-triggered validation excludes the two
-agent ref namespaces.
-
-## Candidate execution boundary
-
-`verify-candidate.yml` has no GitHub permissions and passes no checkout token.
-It runs the candidate through a configured GHCR verifier container with:
-
-- `--network=none`;
-- `--cap-drop=ALL`;
-- `--security-opt=no-new-privileges`;
-- a read-only root filesystem;
-- only bounded temporary writable mounts;
-- trusted policy mounted read-only;
-- no Docker socket or host home mount.
-
-Image references may use tags (including implicit `latest`) or SHA-256
-digests. Prefer digest pins for the controller, verifier, models, and runtime:
-a mutable tag trusts whoever can update that tag and can change between jobs
-without a deployment-variable update.
-
-The controller rejects path traversal, absolute paths, symlinks, protected
-paths, stale revisions, duplicate/ambiguous replacements, over-limit files,
-and check IDs outside the assigned step.
-
-Offline Go verification starts with an empty/isolated module cache. The initial
-candidate therefore uses standard-library-only code unless all required modules
-are vendored and reviewed. Candidate branches cannot add a root `go.mod` or
-`go.sum`, and network access is unavailable during checks, so dependency
-downloads cannot bypass the policy.
-
-This is a process/container isolation boundary, not a hardware hypervisor
-boundary. Reassess the boundary before allowing dependencies or fixtures that
-load native code, invoke kernel interfaces, or require privileged access.
-
-## Artifact policy
-
-Artifacts are bounded and treated as evidence proposals. The trusted persistence
-job rechecks schemas, frozen hashes, branch heads, candidate tree hashes, and
-protected-path identity before commit. Artifact names and metadata never choose
-a workflow, branch, command, or file path. If retained evidence expires, the
-candidate must be reverified before acceptance.
-
-## Prompt injection
-
-All task and repository content is placed in separate user/data fields and is
-never interpolated into system prompts. The model has no authoritative state
-transition, token, shell, or Git mutation tool. Tool permissions are enforced
-in Go and independently by workflow/job boundaries.
+The `gossoon:plan` and `gossoon:approved` labels must be usable only by
+approval-authorized collaborators.

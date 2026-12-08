@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 	"time"
 
@@ -22,13 +24,12 @@ type PersistInitialOptions struct {
 	TaskPath         string
 	OriginalTaskPath string
 	ContractPath     string
-	ReviewPath       string
+	DraftPath        string
 	EvidencePath     string
 	SourceSHA        string
 	JobGUID          string
 	RuntimeDigest    string
 	ModelDigest      string
-	DoerModelDigest  string
 	ControllerDigest string
 	Repository       string
 	IssueNumber      int
@@ -42,6 +43,19 @@ func PersistInitial(ctx context.Context, client gh.Client, options PersistInitia
 	}
 	task, contract, err := ValidateContract(options.TaskPath, options.ContractPath)
 	if err != nil {
+		return "", err
+	}
+	if options.DraftPath == "" {
+		return "", fmt.Errorf("planner draft is required")
+	}
+	var draft contracts.Draft
+	if err := config.DecodeFile(options.DraftPath, &draft); err != nil {
+		return "", err
+	}
+	if err := draft.Validate(task, assets.Limits.MaxPlanSteps); err != nil {
+		return "", err
+	}
+	if err := contracts.ValidateDraftContract(draft, contract); err != nil {
 		return "", err
 	}
 	if task.SourceRevision != options.SourceSHA {
@@ -78,42 +92,43 @@ func PersistInitial(ctx context.Context, client gh.Client, options PersistInitia
 		}
 	}
 	if options.JobGUID != derivedJobGUID {
-		return "", fmt.Errorf("job_guid %q does not match task file hash-derived GUID %q", options.JobGUID, derivedJobGUID)
+		return "", fmt.Errorf("job_guid %q does not match derived GUID %q", options.JobGUID, derivedJobGUID)
 	}
-	var review contracts.Review
-	if err := config.DecodeFile(options.ReviewPath, &review); err != nil {
+	report, err := readEvidence(options.EvidencePath)
+	if err != nil {
 		return "", err
 	}
-	if err := review.Validate(); err != nil {
-		return "", err
-	}
-	if review.Verdict != "approve" {
-		return "", fmt.Errorf("contract review verdict is %q", review.Verdict)
-	}
-	var report evidence.Report
-	if err := config.DecodeFile(options.EvidencePath, &report); err != nil {
-		return "", err
+	if report.TaskID != task.TaskID || report.Step != 0 {
+		return "", fmt.Errorf("baseline evidence does not bind task %q step 0", task.TaskID)
 	}
 	contractHash, err := evidence.HashFile(options.ContractPath)
 	if err != nil {
 		return "", err
 	}
-	checks := activationChecks(contract, 0)
-	if err := evidence.Validate(report, report.CandidateRevision, contractHash, checks); err != nil {
+	if err := evidence.Validate(report, report.CandidateRevision, contractHash, activationChecks(contract)); err != nil {
 		return "", err
 	}
 	if report.CandidateRevision != "main-"+options.SourceSHA && report.CandidateRevision != options.SourceSHA {
 		return "", fmt.Errorf("baseline evidence candidate %q is not source revision", report.CandidateRevision)
 	}
-	if err := validateBaselineChecks(contract, report); err != nil {
+	if err := validateMeasuredBaseline(report); err != nil {
 		return "", err
+	}
+	if options.IssueNumber > 0 {
+		issue, err := client.GetIssue(ctx, options.IssueNumber)
+		if err != nil {
+			return "", err
+		}
+		if issue.State != "open" {
+			return "", fmt.Errorf("source issue %d is closed", options.IssueNumber)
+		}
 	}
 	mainRef, err := client.Ref(ctx, "main")
 	if err != nil {
 		return "", err
 	}
 	if mainRef.Object.SHA != options.SourceSHA {
-		return "", fmt.Errorf("main moved after inference: expected %q, found %q", options.SourceSHA, mainRef.Object.SHA)
+		return "", fmt.Errorf("main moved after planning: expected %q, found %q", options.SourceSHA, mainRef.Object.SHA)
 	}
 	checkpoint, err := state.New(task.TaskID, options.JobGUID, options.SourceSHA)
 	if err != nil {
@@ -139,54 +154,59 @@ func PersistInitial(ctx context.Context, client gh.Client, options PersistInitia
 	if err != nil {
 		return "", err
 	}
-	checkpoint.Provenance = make(map[string]string)
-	for role, file := range map[string]string{
-		"planner_prompt":                "prompts/planner.txt",
-		"contract_reviewer_prompt":      "prompts/contract-reviewer.txt",
-		"doer_prompt":                   "prompts/doer.txt",
-		"implementation_review_prompt":  "prompts/implementation-reviewer.txt",
-		"planner_profile":               "profiles/planner.json",
-		"contract_reviewer_profile":     "profiles/contract-reviewer.json",
-		"doer_profile":                  "profiles/executor.json",
-		"implementation_review_profile": "profiles/implementation-reviewer.json",
-	} {
-		hash, err := hashControlFile(options.Root, file)
-		if err != nil {
-			return "", err
-		}
-		checkpoint.Provenance[role] = hash
+	plannerTestPrompt, err := hashControlFile(options.Root, "prompts/planner-test.txt")
+	if err != nil {
+		return "", err
 	}
-	checkpoint.Provenance["planner_model_image"] = options.ModelDigest
-	checkpoint.Provenance["doer_model_image"] = options.DoerModelDigest
-	checkpoint.Provenance["runtime_image"] = options.RuntimeDigest
-	checkpoint.Provenance["controller_image"] = options.ControllerDigest
-	checkpoint.Provenance["task_file_sha256"] = evidence.HashBytes(originalTaskData)
+	doerPrompt, err := hashControlFile(options.Root, "prompts/doer.txt")
+	if err != nil {
+		return "", err
+	}
+	doerProfile, err := hashControlFile(options.Root, "profiles/executor.json")
+	if err != nil {
+		return "", err
+	}
+	checkpoint.Provenance = map[string]string{
+		"planner_prompt":      checkpoint.PromptRevision,
+		"planner_test_prompt": plannerTestPrompt,
+		"doer_prompt":         doerPrompt,
+		"planner_profile":     checkpoint.ProfileRevision,
+		"doer_profile":        doerProfile,
+		"model_image":         options.ModelDigest,
+		"runtime_image":       options.RuntimeDigest,
+		"controller_image":    options.ControllerDigest,
+		"task_file_sha256":    evidence.HashBytes(originalTaskData),
+	}
 	limits := state.Limits{
 		MaxCycles:            assets.Limits.MaxCycles,
 		MaxAttemptsPerStep:   assets.Limits.MaxAttemptsPerStep,
 		MaxContractRevisions: assets.Limits.MaxContractRevisions,
 	}
-	for _, event := range []string{"contract_proposed", "review_approved", "baseline_valid"} {
-		if err := checkpoint.Advance(event, "evidence/"+event+".json", limits, time.Now()); err != nil {
-			return "", err
-		}
+	if err := checkpoint.Advance("plan_ready", "evidence/baseline.json", limits, time.Now()); err != nil {
+		return "", err
 	}
 	checkpoint.NextAction = "await maintainer approval"
 	if err := checkpoint.Validate(); err != nil {
 		return "", err
 	}
-	if err := client.CreateBranch(ctx, checkpoint.CandidateBranch, options.SourceSHA); err != nil {
-		return "", fmt.Errorf("create candidate branch: %w", err)
+	candidateRef, err := client.Ref(ctx, checkpoint.CandidateBranch)
+	switch {
+	case err == nil && candidateRef.Object.SHA != options.SourceSHA:
+		return "", fmt.Errorf("candidate branch already exists at %q", candidateRef.Object.SHA)
+	case err == nil:
+		// A prior run may have created the branch before state persistence failed.
+	case !gh.IsNotFound(err):
+		return "", fmt.Errorf("read candidate branch: %w", err)
+	default:
+		if err := client.CreateBranch(ctx, checkpoint.CandidateBranch, options.SourceSHA); err != nil {
+			return "", fmt.Errorf("create candidate branch: %w", err)
+		}
 	}
 	contractData, err := os.ReadFile(options.ContractPath)
 	if err != nil {
 		return "", err
 	}
 	taskData, err := os.ReadFile(options.TaskPath)
-	if err != nil {
-		return "", err
-	}
-	reviewData, err := os.ReadFile(options.ReviewPath)
 	if err != nil {
 		return "", err
 	}
@@ -198,21 +218,24 @@ func PersistInitial(ctx context.Context, client gh.Client, options PersistInitia
 	if err != nil {
 		return "", err
 	}
-	commitSHA, err := client.CreateOrphanBranch(ctx, checkpoint.StateBranch,
-		"gossoon: freeze contract for "+task.TaskID,
-		append([]gh.File{
-			{Path: "requirements.json", Content: taskData},
-			{Path: "task-source.json", Content: originalTaskData},
-			{Path: "contract.json", Content: contractData},
-			{Path: "PLAN.md", Content: []byte(renderStatePlan(*checkpoint))},
-			{Path: "state.json", Content: append(stateData, '\n')},
-			{Path: "reviews/contract-review.json", Content: reviewData},
-			{Path: "evidence/baseline.json", Content: evidenceData},
-		}, acceptanceFiles(contract)...))
+	files := append([]gh.File{
+		{Path: "requirements.json", Content: taskData},
+		{Path: "task-source.json", Content: originalTaskData},
+		{Path: "contract.json", Content: contractData},
+		{Path: "PLAN.md", Content: []byte(renderStatePlan(*checkpoint))},
+		{Path: "state.json", Content: append(stateData, '\n')},
+		{Path: "evidence/baseline.json", Content: evidenceData},
+	}, acceptanceFiles(contract)...)
+	draftData, err := os.ReadFile(options.DraftPath)
 	if err != nil {
 		return "", err
 	}
-
+	files = append(files, gh.File{Path: "draft.json", Content: draftData})
+	commitSHA, err := client.CreateOrphanBranch(ctx, checkpoint.StateBranch,
+		"gossoon: freeze contract for "+task.TaskID, files)
+	if err != nil {
+		return "", err
+	}
 	if checkpoint.IssueNumber > 0 {
 		if err := signalIssue(ctx, client, *checkpoint, commitSHA, options.RunURL,
 			"gossoon:awaiting-approval", &contract); err != nil {
@@ -222,100 +245,18 @@ func PersistInitial(ctx context.Context, client gh.Client, options PersistInitia
 	return commitSHA, nil
 }
 
-func acceptanceFiles(contract contracts.Contract) []gh.File {
-	files := make([]gh.File, 0, len(contract.TestFiles))
-	for _, test := range contract.TestFiles {
-		name := strings.ReplaceAll(test.Path, "/", "__")
-		files = append(files, gh.File{
-			Path:    "acceptance/" + evidence.HashBytes([]byte(test.Path))[:16] + "-" + filepath.Base(name),
-			Content: []byte(test.Content),
-		})
-	}
-	return files
-}
-
-type PersistApprovalOptions struct {
-	JobGUID          string
-	ExpectedStateSHA string
-	ControlRoot      string
-	Actor            string
-	RunURL           string
-}
-
-func PersistApproval(ctx context.Context, client gh.Client, options PersistApprovalOptions) (string, error) {
-	assets, err := Load(options.ControlRoot)
-	if err != nil {
-		return "", err
-	}
-	branch := "gossoon/state/" + options.JobGUID
-	ref, err := client.Ref(ctx, branch)
-	if err != nil {
-		return "", err
-	}
-	if ref.Object.SHA != options.ExpectedStateSHA {
-		return "", fmt.Errorf("state ref moved: expected %q, found %q", options.ExpectedStateSHA, ref.Object.SHA)
-	}
-	data, err := client.FileAtRef(ctx, options.ExpectedStateSHA, "state.json")
-	if err != nil {
-		return "", err
-	}
-	var checkpoint state.State
-	if err := config.Decode(data, &checkpoint); err != nil {
-		return "", err
-	}
-	if checkpoint.JobGUID != options.JobGUID || checkpoint.Phase != state.AwaitingApproval {
-		return "", fmt.Errorf("state is not awaiting approval")
-	}
-	limits := state.Limits{
-		MaxCycles:            assets.Limits.MaxCycles,
-		MaxAttemptsPerStep:   assets.Limits.MaxAttemptsPerStep,
-		MaxContractRevisions: assets.Limits.MaxContractRevisions,
-	}
-	if err := checkpoint.Advance("approve", "", limits, time.Now()); err != nil {
-		return "", err
-	}
-	if len(checkpoint.History) > 0 {
-		checkpoint.History[len(checkpoint.History)-1].Actor = options.Actor
-	}
-	checkpoint.Step = 1
-	checkpoint.AttemptCount = 1
-	if err := checkpoint.Advance("schedule_doer", "", limits, time.Now()); err != nil {
-		return "", err
-	}
-	key := fmt.Sprintf("%s:%s:%d:%d", checkpoint.JobGUID, "doer", checkpoint.Step, checkpoint.CycleCount)
-	checkpoint.PendingDispatch = &state.PendingDispatch{
-		Target: "gossoon:do", Timestamp: time.Now().UTC().Format(time.RFC3339),
-		IdempotencyKey: key, ExpectedStateSHA: options.ExpectedStateSHA, DispatchAttempts: 1,
-	}
-	checkpoint.NextAction = "signal assigned step"
-	stateData, err := json.MarshalIndent(checkpoint, "", "  ")
-	if err != nil {
-		return "", err
-	}
-	newSHA, err := client.CommitFiles(ctx, branch, options.ExpectedStateSHA, "gossoon: approve contract and assign step 1", []gh.File{
-		{Path: "state.json", Content: append(stateData, '\n')},
-		{Path: "PLAN.md", Content: []byte(renderStatePlan(checkpoint))},
-	})
-	if err != nil {
-		return "", err
-	}
-	if err := signalIssue(ctx, client, checkpoint, newSHA, options.RunURL, "gossoon:do", nil); err != nil {
-		return "", err
-	}
-	return newSHA, nil
-}
-
-type PersistStepOptions struct {
+type PersistWorkOptions struct {
 	ControlRoot      string
 	CandidateRoot    string
 	JobGUID          string
 	ExpectedStateSHA string
 	ProposalPath     string
 	EvidencePath     string
+	Actor            string
 	RunURL           string
 }
 
-func PersistStep(ctx context.Context, client gh.Client, options PersistStepOptions) (string, error) {
+func PersistWork(ctx context.Context, client gh.Client, options PersistWorkOptions) (string, error) {
 	assets, err := Load(options.ControlRoot)
 	if err != nil {
 		return "", err
@@ -336,20 +277,50 @@ func PersistStep(ctx context.Context, client gh.Client, options PersistStepOptio
 	if err := config.Decode(stateData, &checkpoint); err != nil {
 		return "", err
 	}
-	if checkpoint.JobGUID != options.JobGUID || checkpoint.Phase != state.DispatchDoer {
-		return "", fmt.Errorf("state %s is not awaiting a doer claim", checkpoint.Phase)
+	if checkpoint.JobGUID != options.JobGUID || checkpoint.Phase != state.AwaitingApproval {
+		return "", fmt.Errorf("state %s is not awaiting maintainer approval", checkpoint.Phase)
+	}
+	mainRef, err := client.Ref(ctx, "main")
+	if err != nil {
+		return "", err
+	}
+	if mainRef.Object.SHA != checkpoint.SourceRevision {
+		return "", fmt.Errorf("main moved after approval: expected %q, found %q",
+			checkpoint.SourceRevision, mainRef.Object.SHA)
+	}
+	if checkpoint.IssueNumber > 0 {
+		issue, err := client.GetIssue(ctx, checkpoint.IssueNumber)
+		if err != nil {
+			return "", err
+		}
+		if issue.State != "open" {
+			return "", fmt.Errorf("source issue %d is closed", checkpoint.IssueNumber)
+		}
+	}
+	taskData, err := client.FileAtRef(ctx, options.ExpectedStateSHA, "requirements.json")
+	if err != nil {
+		return "", err
 	}
 	contractData, err := client.FileAtRef(ctx, options.ExpectedStateSHA, "contract.json")
 	if err != nil {
 		return "", err
 	}
-	contractPath := filepath.Join(os.TempDir(), fmt.Sprintf("gossoon-contract-%s.json", options.JobGUID))
-	if err := os.WriteFile(contractPath, contractData, 0o600); err != nil {
+	var task contracts.Task
+	if err := config.Decode(taskData, &task); err != nil {
 		return "", err
 	}
-	defer os.Remove(contractPath)
+	if err := task.Validate(); err != nil {
+		return "", err
+	}
 	var contract contracts.Contract
 	if err := config.Decode(contractData, &contract); err != nil {
+		return "", err
+	}
+	knownChecks := map[string]struct{}{}
+	for _, id := range activationChecks(contract) {
+		knownChecks[id] = struct{}{}
+	}
+	if err := contract.Validate(task, knownChecks); err != nil {
 		return "", err
 	}
 	contractHash := evidence.HashBytes(contractData)
@@ -364,25 +335,30 @@ func PersistStep(ctx context.Context, client gh.Client, options PersistStepOptio
 		return "", err
 	}
 	if proposal.Status != "ready_for_verification" {
-		return "", fmt.Errorf("proposal status %q has no candidate commit", proposal.Status)
+		return "", fmt.Errorf("proposal status %q is not ready", proposal.Status)
 	}
-	var report evidence.Report
-	if err := config.DecodeFile(options.EvidencePath, &report); err != nil {
+	if err := validateFinalProposal(proposal, contract, checkpoint.CandidateRevision, options.CandidateRoot); err != nil {
 		return "", err
+	}
+	report, err := readEvidence(options.EvidencePath)
+	if err != nil {
+		return "", err
+	}
+	if report.TaskID != task.TaskID || report.Step != 0 {
+		return "", fmt.Errorf("final evidence does not bind task %q step 0", task.TaskID)
 	}
 	treeHash, err := evidence.HashTree(options.CandidateRoot)
 	if err != nil {
 		return "", err
 	}
-	expectedChecks := activationChecksForStep(contract, checkpoint.Step)
-	if err := evidence.Validate(report, treeHash, contractHash, expectedChecks); err != nil {
+	if err := evidence.Validate(report, treeHash, contractHash, activationChecks(contract)); err != nil {
 		return "", err
+	}
+	if !report.Passed {
+		return "", fmt.Errorf("final verification did not pass")
 	}
 	if err := compareProtectedTrees(options.ControlRoot, options.CandidateRoot, assets.Protected); err != nil {
 		return "", err
-	}
-	if checkpoint.Step < 1 || checkpoint.Step > len(contract.Steps) {
-		return "", fmt.Errorf("state step %d is outside contract", checkpoint.Step)
 	}
 	candidateRef, err := client.Ref(ctx, checkpoint.CandidateBranch)
 	if err != nil {
@@ -398,17 +374,14 @@ func PersistStep(ctx context.Context, client gh.Client, options PersistStepOptio
 			return "", fmt.Errorf("proposal edits %q more than once", edit.FilePath)
 		}
 		seen[edit.FilePath] = true
-		data, err := os.ReadFile(filepath.Join(options.CandidateRoot, filepath.FromSlash(edit.FilePath)))
+		content, err := os.ReadFile(filepath.Join(options.CandidateRoot, filepath.FromSlash(edit.FilePath)))
 		if err != nil {
 			return "", fmt.Errorf("read applied edit %s: %w", edit.FilePath, err)
 		}
-		files = append(files, gh.File{Path: edit.FilePath, Content: data})
-	}
-	if len(files) == 0 {
-		return "", fmt.Errorf("ready proposal has no edits")
+		files = append(files, gh.File{Path: edit.FilePath, Content: content})
 	}
 	candidateSHA, err := client.CommitFiles(ctx, checkpoint.CandidateBranch, checkpoint.CandidateRevision,
-		fmt.Sprintf("gossoon: step %d attempt %d", checkpoint.Step, checkpoint.AttemptCount), files)
+		"gossoon: complete "+checkpoint.TaskID, files)
 	if err != nil {
 		return "", err
 	}
@@ -417,44 +390,22 @@ func PersistStep(ctx context.Context, client gh.Client, options PersistStepOptio
 		MaxAttemptsPerStep:   assets.Limits.MaxAttemptsPerStep,
 		MaxContractRevisions: assets.Limits.MaxContractRevisions,
 	}
-	currentAttempt := checkpoint.AttemptCount
-	for _, event := range []string{"doer_claimed", "ready_for_verification"} {
-		if err := checkpoint.Advance(event, "", limits, time.Now()); err != nil {
-			return "", err
-		}
+	if err := checkpoint.Advance("approve", "", limits, time.Now()); err != nil {
+		return "", err
 	}
-	target := ""
-	if report.Passed {
-		for _, event := range []string{"checks_passed", "schedule_planner"} {
-			if err := checkpoint.Advance(event, "evidence/"+stepEvidenceName(checkpoint.Step, checkpoint.AttemptCount), limits, time.Now()); err != nil {
-				return "", err
-			}
-		}
-		target = "gossoon:review"
-	} else if checkpoint.AttemptCount < assets.Limits.MaxAttemptsPerStep {
-		if err := checkpoint.Advance("checks_failed", "", limits, time.Now()); err != nil {
-			return "", err
-		}
-		checkpoint.AttemptCount++
-		if err := checkpoint.Advance("schedule_doer", "", limits, time.Now()); err != nil {
-			return "", err
-		}
-		target = "gossoon:do"
-	} else {
-		for _, event := range []string{"checks_failed", "schedule_planner"} {
-			if err := checkpoint.Advance(event, "", limits, time.Now()); err != nil {
-				return "", err
-			}
-		}
-		target = "gossoon:review"
+	if len(checkpoint.History) > 0 {
+		checkpoint.History[len(checkpoint.History)-1].Actor = options.Actor
 	}
+	if err := checkpoint.Advance("verification_ready", "evidence/final.json", limits, time.Now()); err != nil {
+		return "", err
+	}
+	if err := checkpoint.Advance("checks_passed", "evidence/final.json", limits, time.Now()); err != nil {
+		return "", err
+	}
+	checkpoint.Step = checkpoint.TotalSteps
+	checkpoint.AttemptCount = 1
 	checkpoint.CandidateRevision = candidateSHA
-	key := fmt.Sprintf("%s:%s:%d:%d", checkpoint.JobGUID, target, checkpoint.Step, checkpoint.CycleCount)
-	checkpoint.PendingDispatch = &state.PendingDispatch{
-		Target: target, Timestamp: time.Now().UTC().Format(time.RFC3339),
-		IdempotencyKey: key, ExpectedStateSHA: options.ExpectedStateSHA, DispatchAttempts: 1,
-	}
-	checkpoint.NextAction = "signal " + target
+	checkpoint.NextAction = "human review and merge the pull request"
 	updatedState, err := json.MarshalIndent(checkpoint, "", "  ")
 	if err != nil {
 		return "", err
@@ -467,271 +418,157 @@ func PersistStep(ctx context.Context, client gh.Client, options PersistStepOptio
 	if err != nil {
 		return "", err
 	}
-	baseName := stepEvidenceName(checkpoint.Step, currentAttempt)
-	stateSHA, err := client.CommitFiles(ctx, stateBranch, options.ExpectedStateSHA, "gossoon: persist verified step", []gh.File{
-		{Path: "state.json", Content: append(updatedState, '\n')},
-		{Path: "PLAN.md", Content: []byte(renderStatePlan(checkpoint))},
-		{Path: "evidence/" + baseName, Content: evidenceData},
-		{Path: "proposals/" + baseName, Content: proposalData},
-	})
+	stateSHA, err := client.CommitFiles(ctx, stateBranch, options.ExpectedStateSHA,
+		"gossoon: persist completed work", []gh.File{
+			{Path: "state.json", Content: append(updatedState, '\n')},
+			{Path: "PLAN.md", Content: []byte(renderStatePlan(checkpoint))},
+			{Path: "proposals/final.json", Content: proposalData},
+			{Path: "evidence/final.json", Content: evidenceData},
+		})
 	if err != nil {
 		return "", err
 	}
-	if err := signalIssue(ctx, client, checkpoint, stateSHA, options.RunURL, target, nil); err != nil {
-		return "", err
-	}
-	return stateSHA, nil
-}
-
-type PersistEvaluationOptions struct {
-	ControlRoot      string
-	CandidateRoot    string
-	JobGUID          string
-	ExpectedStateSHA string
-	ReviewPath       string
-	EvidencePath     string
-	RunURL           string
-}
-
-func PersistEvaluation(ctx context.Context, client gh.Client, options PersistEvaluationOptions) (string, error) {
-	assets, err := Load(options.ControlRoot)
-	if err != nil {
-		return "", err
-	}
-	stateBranch := "gossoon/state/" + options.JobGUID
-	stateRef, err := client.Ref(ctx, stateBranch)
-	if err != nil {
-		return "", err
-	}
-	if stateRef.Object.SHA != options.ExpectedStateSHA {
-		return "", fmt.Errorf("state ref moved: expected %q, found %q", options.ExpectedStateSHA, stateRef.Object.SHA)
-	}
-	stateData, err := client.FileAtRef(ctx, options.ExpectedStateSHA, "state.json")
-	if err != nil {
-		return "", err
-	}
-	var checkpoint state.State
-	if err := config.Decode(stateData, &checkpoint); err != nil {
-		return "", err
-	}
-	if checkpoint.JobGUID != options.JobGUID || checkpoint.Phase != state.DispatchPlanner {
-		return "", fmt.Errorf("state %s is not awaiting planner evaluation", checkpoint.Phase)
-	}
-	contractData, err := client.FileAtRef(ctx, options.ExpectedStateSHA, "contract.json")
-	if err != nil {
-		return "", err
-	}
-	contractHash := evidence.HashBytes(contractData)
-	if contractHash != checkpoint.ContractSHA256 {
-		return "", fmt.Errorf("frozen contract hash changed")
-	}
-	var contract contracts.Contract
-	if err := config.Decode(contractData, &contract); err != nil {
-		return "", err
-	}
-	var review contracts.Review
-	if err := config.DecodeFile(options.ReviewPath, &review); err != nil {
-		return "", err
-	}
-	if err := review.Validate(); err != nil {
-		return "", err
-	}
-	var report evidence.Report
-	if err := config.DecodeFile(options.EvidencePath, &report); err != nil {
-		return "", err
-	}
-	expectedChecks := activationChecksForStep(contract, checkpoint.Step)
-	if err := evidence.Validate(report, checkpoint.CandidateRevision, contractHash, expectedChecks); err != nil {
-		return "", err
-	}
-	if err := compareProtectedTrees(options.ControlRoot, options.CandidateRoot, assets.Protected); err != nil {
-		return "", err
-	}
-	limits := state.Limits{
-		MaxCycles:            assets.Limits.MaxCycles,
-		MaxAttemptsPerStep:   assets.Limits.MaxAttemptsPerStep,
-		MaxContractRevisions: assets.Limits.MaxContractRevisions,
-	}
-	if err := checkpoint.Advance("planner_claimed", "", limits, time.Now()); err != nil {
-		return "", err
-	}
-	evaluatedStep := checkpoint.Step
-	evaluatedAttempt := checkpoint.AttemptCount
-	target := ""
-	switch review.Verdict {
-	case "approve":
-		if err := checkpoint.Advance("step_accepted", "", limits, time.Now()); err != nil {
-			return "", err
-		}
-		if !report.Passed {
-			return "", fmt.Errorf("review approved but verification failed")
-		}
-		switch checkpoint.Phase {
-		case state.StepAccepted:
-			checkpoint.Step++
-			checkpoint.AttemptCount = 1
-			if err := checkpoint.Advance("schedule_doer", "", limits, time.Now()); err != nil {
-				return "", err
-			}
-			target = "gossoon:do"
-		case state.FinalVerification:
-			if err := checkpoint.Advance("checks_passed", "evidence/final.json", limits, time.Now()); err != nil {
-				return "", err
-			}
-		default:
-			return "", fmt.Errorf("unexpected post-review phase %s", checkpoint.Phase)
-		}
-	case "needs_changes":
-		if checkpoint.AttemptCount >= assets.Limits.MaxAttemptsPerStep {
-			if err := checkpoint.Advance("block", "review/implementation.json", limits, time.Now()); err != nil {
-				return "", err
-			}
-		} else {
-			if err := checkpoint.Advance("needs_changes", "", limits, time.Now()); err != nil {
-				return "", err
-			}
-			checkpoint.AttemptCount++
-			if err := checkpoint.Advance("schedule_doer", "", limits, time.Now()); err != nil {
-				return "", err
-			}
-			target = "gossoon:do"
-		}
-	case "contract_issue":
-		if err := checkpoint.Advance("contract_issue", "review/implementation.json", limits, time.Now()); err != nil {
-			return "", err
-		}
-	case "blocked":
-		if err := checkpoint.Advance("block", "review/implementation.json", limits, time.Now()); err != nil {
-			return "", err
-		}
-	}
-	phaseLabel := ""
-	switch checkpoint.Phase {
-	case state.Complete:
-		phaseLabel = "gossoon:done"
-	case state.Blocked:
-		phaseLabel = "gossoon:blocked"
-	case state.AwaitingApproval:
-		phaseLabel = "gossoon:awaiting-approval"
-	}
-	checkpoint.NextAction = "task " + strings.ToLower(string(checkpoint.Phase))
-	key := ""
-	if target != "" {
-		key = fmt.Sprintf("%s:%s:%d:%d", checkpoint.JobGUID, target, checkpoint.Step, checkpoint.CycleCount)
-		checkpoint.PendingDispatch = &state.PendingDispatch{
-			Target: target, Timestamp: time.Now().UTC().Format(time.RFC3339),
-			IdempotencyKey: key, ExpectedStateSHA: options.ExpectedStateSHA, DispatchAttempts: 1,
-		}
-		checkpoint.NextAction = "signal " + target
-		phaseLabel = target
-	} else {
-		checkpoint.PendingDispatch = nil
-	}
-	stateBytes, err := json.MarshalIndent(checkpoint, "", "  ")
-	if err != nil {
-		return "", err
-	}
-	reviewBytes, err := os.ReadFile(options.ReviewPath)
-	if err != nil {
-		return "", err
-	}
-	evidenceBytes, err := os.ReadFile(options.EvidencePath)
-	if err != nil {
-		return "", err
-	}
-	reviewName := fmt.Sprintf("reviews/implementation-step-%02d.json", evaluatedStep)
-	stateSHA, err := client.CommitFiles(ctx, stateBranch, options.ExpectedStateSHA, "gossoon: persist implementation review", []gh.File{
-		{Path: "state.json", Content: append(stateBytes, '\n')},
-		{Path: "PLAN.md", Content: []byte(renderStatePlan(checkpoint))},
-		{Path: reviewName, Content: reviewBytes},
-		{Path: "evidence/evaluation-" + stepEvidenceName(evaluatedStep, evaluatedAttempt), Content: evidenceBytes},
-	})
-	if err != nil {
-		return "", err
-	}
-	if checkpoint.Phase == state.Complete && checkpoint.IssueNumber > 0 {
+	if checkpoint.IssueNumber > 0 {
 		_, err := client.CreatePullRequest(ctx, checkpoint.CandidateBranch,
 			"Gossoon: complete "+checkpoint.TaskID,
 			fmt.Sprintf("Closes #%d\n\nAutomated implementation for `%s`.", checkpoint.IssueNumber, checkpoint.TaskID))
 		if err != nil {
 			return "", fmt.Errorf("create completion pull request: %w", err)
 		}
-	}
-	if phaseLabel != "" {
-		if err := signalIssue(ctx, client, checkpoint, stateSHA, options.RunURL, phaseLabel, &contract); err != nil {
+		if err := signalIssue(ctx, client, checkpoint, stateSHA, options.RunURL, "gossoon:done", &contract); err != nil {
 			return "", err
 		}
 	}
 	return stateSHA, nil
 }
 
-func activationChecks(contract contracts.Contract, step int) []string {
+func validateFinalProposal(proposal contracts.DoerResult, contract contracts.Contract,
+	baseRevision, candidateRoot string) error {
+	if !sameSet(proposal.CheckIDs, activationChecks(contract)) {
+		return fmt.Errorf("proposal checks do not match the frozen contract")
+	}
+	allowed := map[string]bool{}
+	for _, step := range contract.Steps {
+		for _, editable := range step.EditablePaths {
+			allowed[editable] = true
+		}
+	}
+	frozen := map[string]bool{}
+	for _, test := range contract.TestFiles {
+		frozen[test.Path] = true
+	}
 	seen := map[string]bool{}
-	var ids []string
-	for _, test := range contract.AcceptanceTests {
-		if step == 0 || test.Step <= step {
-			seen[test.CommandID] = true
+	for _, edit := range proposal.Edits {
+		if seen[edit.FilePath] {
+			return fmt.Errorf("proposal edits %q more than once", edit.FilePath)
 		}
-	}
-	for id := range seen {
-		ids = append(ids, id)
-	}
-	return ids
-}
-
-func activationChecksForStep(contract contracts.Contract, step int) []string {
-	seen := map[string]bool{}
-	var ids []string
-	if step < 1 || step > len(contract.Steps) {
-		return ids
-	}
-	for _, id := range contract.Steps[step-1].CheckIDs {
-		seen[id] = true
-	}
-	for _, test := range contract.AcceptanceTests {
-		if test.Step <= step {
-			seen[test.CommandID] = true
+		seen[edit.FilePath] = true
+		clean := path.Clean(edit.FilePath)
+		if clean != edit.FilePath || !strings.HasPrefix(clean, "workspace/") {
+			return fmt.Errorf("proposal path %q is unsafe", edit.FilePath)
 		}
-	}
-	for id := range seen {
-		ids = append(ids, id)
-	}
-	return ids
-}
-
-func stepEvidenceName(step, attempt int) string {
-	return fmt.Sprintf("step-%02d-attempt-%02d.json", step, attempt)
-}
-
-func validateBaselineChecks(contract contracts.Contract, report evidence.Report) error {
-	expectedBaselinePass := true
-	expectedFailures := make(map[string]bool)
-	explicitPass := make(map[string]bool)
-	for _, test := range contract.AcceptanceTests {
-		if test.Baseline == "fail" {
-			expectedBaselinePass = false
-			expectedFailures[test.CommandID] = true
-		} else if test.Baseline == "pass" {
-			explicitPass[test.CommandID] = true
+		if frozen[clean] {
+			return fmt.Errorf("proposal attempts to edit frozen acceptance test %q", clean)
 		}
-	}
-	for _, check := range report.Checks {
-		failed := check.ExitCode != 0 || check.TimedOut || check.Truncated
-		if failed == expectedFailures[check.ID] {
-			continue
+		underAllowedPath := false
+		for root := range allowed {
+			if clean == root || strings.HasPrefix(clean, strings.TrimSuffix(root, "/")+"/") {
+				underAllowedPath = true
+				break
+			}
 		}
-		// Unimplemented baseline acceptance tests may fail Go compilation, causing go-vet
-		// to exit non-zero alongside an expected go-test baseline failure.
-		if check.ID == "go-vet" && expectedFailures["go-test"] && !explicitPass["go-vet"] &&
-			failed && !check.TimedOut && !check.Truncated {
-			continue
+		if !underAllowedPath {
+			return fmt.Errorf("proposal path %q is outside contract editable paths", clean)
 		}
-		return fmt.Errorf("baseline check %s failed=%t; contract expected failed=%t", check.ID, failed, expectedFailures[check.ID])
-	}
-	if report.Passed != expectedBaselinePass {
-		return fmt.Errorf("baseline result %t does not match contract expectation %t", report.Passed, expectedBaselinePass)
+		if edit.BaseRevision != baseRevision {
+			return fmt.Errorf("proposal base %q differs from candidate %q", edit.BaseRevision, baseRevision)
+		}
+		if len(edit.Replacements) != 1 {
+			return fmt.Errorf("proposal path %q must contain one whole-file replacement", clean)
+		}
+		content, err := os.ReadFile(filepath.Join(candidateRoot, filepath.FromSlash(clean)))
+		if err != nil {
+			return fmt.Errorf("read applied proposal path %q: %w", clean, err)
+		}
+		if string(content) != edit.Replacements[0].New {
+			return fmt.Errorf("applied proposal path %q differs from declared replacement", clean)
+		}
 	}
 	return nil
+}
+
+func sameSet(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	values := make(map[string]bool, len(a))
+	for _, value := range a {
+		values[value] = true
+	}
+	for _, value := range b {
+		if !values[value] {
+			return false
+		}
+	}
+	return true
+}
+
+func readEvidence(path string) (evidence.Report, error) {
+	var report evidence.Report
+	if err := config.DecodeFile(path, &report); err != nil {
+		return report, err
+	}
+	return report, nil
+}
+
+func validateMeasuredBaseline(report evidence.Report) error {
+	goTestFailed := false
+	for _, check := range report.Checks {
+		if check.TimedOut || check.Truncated {
+			return fmt.Errorf("baseline check %s timed out or was truncated", check.ID)
+		}
+		switch check.ID {
+		case "go-test":
+			goTestFailed = check.ExitCode != 0
+		case "module-tidy-check":
+			if check.ExitCode != 0 {
+				return fmt.Errorf("baseline module-tidy-check unexpectedly failed")
+			}
+		}
+	}
+	if !goTestFailed {
+		return fmt.Errorf("baseline go-test must fail before an implementation is approved")
+	}
+	return nil
+}
+
+func acceptanceFiles(contract contracts.Contract) []gh.File {
+	files := make([]gh.File, 0, len(contract.TestFiles))
+	for _, test := range contract.TestFiles {
+		files = append(files, gh.File{
+			Path:    "acceptance/" + evidence.HashBytes([]byte(test.Path))[:16] + "-" + filepath.Base(test.Path),
+			Content: []byte(test.Content),
+		})
+	}
+	return files
+}
+
+func activationChecks(contract contracts.Contract) []string {
+	seen := map[string]bool{}
+	for _, test := range contract.AcceptanceTests {
+		seen[test.CommandID] = true
+	}
+	for _, step := range contract.Steps {
+		for _, id := range step.CheckIDs {
+			seen[id] = true
+		}
+	}
+	ids := make([]string, 0, len(seen))
+	for id := range seen {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
 }
 
 func compareProtectedTrees(controlRoot, candidateRoot string, paths config.ProtectedPaths) error {
@@ -800,11 +637,11 @@ func hashControlFile(root, name string) (string, error) {
 }
 
 func hashPolicy(root string) (string, error) {
-	var hashes []string
 	entries, err := os.ReadDir(filepath.Join(root, "policy"))
 	if err != nil {
 		return "", err
 	}
+	hashes := make([]string, 0, len(entries))
 	for _, entry := range entries {
 		if entry.IsDir() {
 			continue
@@ -860,8 +697,7 @@ func renderStatusComment(checkpoint state.State, stateSHA, runURL string, contra
 	}
 	fmt.Fprintf(&b, "- Next action: %s\n", checkpoint.NextAction)
 	if checkpoint.Phase == state.AwaitingApproval && contract != nil {
-		b.WriteString("\n### Contract steps\n\n")
-		b.WriteString("```text\n")
+		b.WriteString("\n### Contract steps\n\n```text\n")
 		for _, step := range contract.Steps {
 			fmt.Fprintf(&b, "Step %d: %s\n", step.ID, boundedInline(step.Summary))
 		}

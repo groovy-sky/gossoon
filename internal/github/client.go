@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
-	"sort"
 	"strings"
 )
 
@@ -69,8 +68,6 @@ var PhaseLabels = []string{
 	"gossoon:plan",
 	"gossoon:awaiting-approval",
 	"gossoon:approved",
-	"gossoon:do",
-	"gossoon:review",
 	"gossoon:done",
 	"gossoon:blocked",
 }
@@ -325,48 +322,6 @@ func (c Client) CreatePullRequest(ctx context.Context, branch, title, body strin
 		"title": title, "head": branch, "base": "main", "body": body,
 	}, &result)
 	return result.Number, err
-}
-
-type WorkflowRun struct {
-	ID         int64  `json:"id"`
-	Name       string `json:"name"`
-	Status     string `json:"status"`
-	Conclusion string `json:"conclusion"`
-}
-
-func (c Client) FindIssueWorkflowRun(ctx context.Context, issueNumber int, target string) ([]WorkflowRun, error) {
-	query := url.Values{}
-	query.Set("per_page", "100")
-	var result struct {
-		WorkflowRuns []WorkflowRun `json:"workflow_runs"`
-	}
-	if err := c.doJSON(ctx, http.MethodGet, "/actions/runs?"+query.Encode(), nil, &result); err != nil {
-		return nil, err
-	}
-	names := map[string]string{
-		"gossoon:do":     fmt.Sprintf("Doer #%d (gossoon:do)", issueNumber),
-		"gossoon:review": fmt.Sprintf("Planner #%d (gossoon:review)", issueNumber),
-	}
-	expected, ok := names[target]
-	if !ok {
-		return nil, fmt.Errorf("target %q has no workflow run name", target)
-	}
-	var matches []WorkflowRun
-	for _, run := range result.WorkflowRuns {
-		if run.Name == expected {
-			matches = append(matches, run)
-		}
-	}
-	return matches, nil
-}
-
-func (c Client) StateBranches(ctx context.Context) ([]Ref, error) {
-	var refs []Ref
-	if err := c.doJSON(ctx, http.MethodGet, "/git/matching-refs/heads/gossoon/state/", nil, &refs); err != nil {
-		return nil, err
-	}
-	sort.Slice(refs, func(i, j int) bool { return refs[i].Ref < refs[j].Ref })
-	return refs, nil
 }
 
 func (c Client) doJSON(ctx context.Context, method, path string, body, dst any) error {

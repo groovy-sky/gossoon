@@ -119,7 +119,7 @@ func (c Client) CompleteStructuredMessages(ctx context.Context, profile config.P
 		return StructuredResult{}, err
 	}
 	if err := config.Decode(result.Raw, dst); err != nil {
-		return StructuredResult{}, fmt.Errorf("%w: %v", ErrInvalidModelOutput, err)
+		return result, fmt.Errorf("%w: %v", ErrInvalidModelOutput, err)
 	}
 	return result, nil
 }

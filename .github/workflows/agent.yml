@@ -1,0 +1,271 @@
+name: Gossoon agent
+run-name: "Agent #${{ github.event.issue.number }} (${{ github.event.label.name }})"
+
+on:
+  issues:
+    types: [labeled]
+
+permissions:
+  contents: read
+  issues: read
+
+concurrency:
+  group: ${{ (github.event.label.name == 'gossoon:plan' || github.event.label.name == 'gossoon:approved') && format('gossoon-issue-{0}', github.event.issue.number) || format('gossoon-event-{0}', github.run_id) }}
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    if: github.event.issue.state == 'open' && (github.event.label.name == 'gossoon:plan' || github.event.label.name == 'gossoon:approved')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: read
+    outputs:
+      proceed: ${{ steps.resolve.outputs.proceed }}
+      action: ${{ steps.resolve.outputs.action }}
+      task_id: ${{ steps.resolve.outputs.task_id }}
+      job_guid: ${{ steps.resolve.outputs.job_guid }}
+      state_sha: ${{ steps.resolve.outputs.state_sha }}
+      issue_number: ${{ steps.resolve.outputs.issue_number }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Resolve issue signal
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          go run ./cmd/gossoon resolve-issue \
+            --root . --workflow agent \
+            --event "$GITHUB_EVENT_PATH" \
+            --github-output "$GITHUB_OUTPUT"
+
+  infer:
+    if: needs.resolve.outputs.proceed == 'true'
+    needs: resolve
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    outputs:
+      candidate_sha: ${{ steps.prepare.outputs.candidate_sha }}
+      model_digest: ${{ steps.orchestrate.outputs.model_digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: main
+          persist-credentials: false
+          path: control
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: needs.resolve.outputs.action == 'work'
+        with:
+          ref: ${{ needs.resolve.outputs.state_sha }}
+          persist-credentials: false
+          path: state
+      - name: Prepare bounded run
+        id: prepare
+        env:
+          ACTION: ${{ needs.resolve.outputs.action }}
+          TASK_ID: ${{ needs.resolve.outputs.task_id }}
+          JOB_GUID: ${{ needs.resolve.outputs.job_guid }}
+          STATE_SHA: ${{ needs.resolve.outputs.state_sha }}
+        working-directory: control
+        run: |
+          mkdir -p artifacts
+          if [ "$ACTION" = start ]; then
+            go run ./cmd/gossoon task-from-issue \
+              --root . --event "$GITHUB_EVENT_PATH" \
+              --source-revision "$GITHUB_SHA" \
+              --out artifacts/task-source.json
+            cp artifacts/task-source.json artifacts/task.json
+            cp -a workspace "$RUNNER_TEMP/planner-workspace"
+            echo "candidate_sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+          else
+            test "$(git -C "$GITHUB_WORKSPACE/state" rev-parse HEAD)" = "$STATE_SHA"
+            test "$(jq -r .task_id "$GITHUB_WORKSPACE/state/state.json")" = "$TASK_ID"
+            test "$(jq -r .job_guid "$GITHUB_WORKSPACE/state/state.json")" = "$JOB_GUID"
+            test "$(jq -r .phase "$GITHUB_WORKSPACE/state/state.json")" = AWAITING_APPROVAL
+            test "$(jq -r .source_revision "$GITHUB_WORKSPACE/state/state.json")" = "$GITHUB_SHA"
+            cp "$GITHUB_WORKSPACE/state/requirements.json" artifacts/task.json
+            cp "$GITHUB_WORKSPACE/state/task-source.json" artifacts/task-source.json
+            cp "$GITHUB_WORKSPACE/state/contract.json" artifacts/contract.json
+            candidate_sha=$(jq -r .candidate_revision "$GITHUB_WORKSPACE/state/state.json")
+            git init "$GITHUB_WORKSPACE/candidate"
+            git -C "$GITHUB_WORKSPACE/candidate" fetch --depth=1 \
+              "https://github.com/${GITHUB_REPOSITORY}.git" "$candidate_sha"
+            git -C "$GITHUB_WORKSPACE/candidate" checkout --detach "$candidate_sha"
+            mkdir -p "$RUNNER_TEMP/work-candidate"
+            cp -a "$GITHUB_WORKSPACE/candidate/." "$RUNNER_TEMP/work-candidate/"
+            echo "candidate_sha=$candidate_sha" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Validate image references
+        env:
+          MODEL_IMAGE: ${{ vars.GOSSOON_QWEN_IMAGE }}
+          VERIFIER_IMAGE: ${{ vars.GOSSOON_VERIFIER_IMAGE }}
+        run: |
+          [[ "$MODEL_IMAGE" =~ ^ghcr\.io/[a-z0-9._-]+(/[a-z0-9._-]+)+(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(@sha256:[0-9a-f]{64})?$ ]]
+          [[ "$VERIFIER_IMAGE" =~ ^ghcr\.io/[a-z0-9._-]+(/[a-z0-9._-]+)+(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(@sha256:[0-9a-f]{64})?$ ]]
+      - name: Plan or implement
+        id: orchestrate
+        env:
+          ACTION: ${{ needs.resolve.outputs.action }}
+          MODEL_IMAGE: ${{ vars.GOSSOON_QWEN_IMAGE }}
+          VERIFIER_IMAGE: ${{ vars.GOSSOON_VERIFIER_IMAGE }}
+          CANDIDATE_SHA: ${{ steps.prepare.outputs.candidate_sha }}
+        working-directory: control
+        run: |
+          docker pull "$MODEL_IMAGE"
+          docker pull "$VERIFIER_IMAGE"
+          model_digest=$(docker image inspect --format='{{index .RepoDigests 0}}' "$MODEL_IMAGE")
+          echo "model_digest=$model_digest" >> "$GITHUB_OUTPUT"
+          model_container=$(docker run -d --rm --network=host "$MODEL_IMAGE")
+          trap 'docker stop "$model_container" >/dev/null 2>&1 || true' EXIT
+          bash scripts/wait-for-model.sh "$model_container"
+          if [ "$ACTION" = start ]; then
+            go run ./cmd/gossoon plan \
+              --root . --task artifacts/task.json \
+              --workspace-dir "$RUNNER_TEMP/planner-workspace" \
+              --artifacts artifacts
+          else
+            go run ./cmd/gossoon work \
+              --root . --task artifacts/task.json \
+              --contract artifacts/contract.json \
+              --candidate-root "$RUNNER_TEMP/work-candidate" \
+              --base-root "$GITHUB_WORKSPACE/candidate" \
+              --base-revision "$CANDIDATE_SHA" \
+              --verifier-image "$VERIFIER_IMAGE" \
+              --artifacts artifacts \
+              --out artifacts/proposal.json
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: proposal
+          path: control/artifacts/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: failure()
+        with:
+          name: proposal-debug
+          path: control/artifacts/
+          if-no-files-found: ignore
+
+  verify:
+    if: needs.resolve.outputs.proceed == 'true'
+    needs: [resolve, infer]
+    uses: ./.github/workflows/verify-candidate.yml
+    with:
+      candidate_sha: ${{ needs.infer.outputs.candidate_sha }}
+      check_ids: go-test,go-vet,module-tidy-check
+      task_id: ${{ needs.resolve.outputs.task_id }}
+      step: "0"
+      evidence_name: evidence
+      apply_proposal: ${{ needs.resolve.outputs.action == 'work' }}
+
+  persist:
+    if: needs.resolve.outputs.proceed == 'true' && needs.verify.result == 'success'
+    needs: [resolve, infer, verify]
+    runs-on: ubuntu-24.04
+    environment: gossoon-persist
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: main
+          persist-credentials: false
+          path: control
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          name: proposal
+          path: artifacts
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          name: evidence
+          path: evidence
+      - name: Prepare verified candidate
+        if: needs.resolve.outputs.action == 'work'
+        env:
+          CANDIDATE_SHA: ${{ needs.infer.outputs.candidate_sha }}
+        working-directory: control
+        run: |
+          git init "$GITHUB_WORKSPACE/candidate"
+          git -C "$GITHUB_WORKSPACE/candidate" fetch --depth=1 \
+            "https://github.com/${GITHUB_REPOSITORY}.git" "$CANDIDATE_SHA"
+          git -C "$GITHUB_WORKSPACE/candidate" checkout --detach "$CANDIDATE_SHA"
+          go run ./cmd/gossoon apply-proposal \
+            --root "$GITHUB_WORKSPACE/candidate" --control-root . \
+            --proposal "$GITHUB_WORKSPACE/artifacts/proposal.json" \
+            --task "$GITHUB_WORKSPACE/artifacts/task.json" \
+            --contract "$GITHUB_WORKSPACE/artifacts/contract.json" \
+            --step 0 --expected-revision "$CANDIDATE_SHA" \
+            --actual-revision "$CANDIDATE_SHA"
+          go run ./cmd/gossoon materialize-acceptance \
+            --contract "$GITHUB_WORKSPACE/artifacts/contract.json" \
+            --root "$GITHUB_WORKSPACE/candidate"
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+        id: app-token
+        with:
+          app-id: ${{ vars.GOSSOON_APP_ID }}
+          private-key: ${{ secrets.GOSSOON_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+      - name: Persist state and signal
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          ACTION: ${{ needs.resolve.outputs.action }}
+          JOB_GUID: ${{ needs.resolve.outputs.job_guid }}
+          ISSUE_NUMBER: ${{ needs.resolve.outputs.issue_number }}
+          EXPECTED_STATE_SHA: ${{ needs.resolve.outputs.state_sha }}
+          MODEL_IMAGE: ${{ needs.infer.outputs.model_digest }}
+          CONTROLLER_IMAGE: ${{ vars.GOSSOON_CONTROLLER_IMAGE }}
+          RUNTIME_IMAGE: ${{ vars.GOSSOON_RUNTIME_IMAGE }}
+          RUN_URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        working-directory: control
+        run: |
+          [[ "$MODEL_IMAGE" =~ ^ghcr\.io/[a-z0-9._-]+(/[a-z0-9._-]+)+(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(@sha256:[0-9a-f]{64})?$ ]]
+          [[ "$CONTROLLER_IMAGE" =~ ^ghcr\.io/[a-z0-9._-]+(/[a-z0-9._-]+)+(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(@sha256:[0-9a-f]{64})?$ ]]
+          [[ "$RUNTIME_IMAGE" =~ ^ghcr\.io/[a-z0-9._-]+(/[a-z0-9._-]+)+(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(@sha256:[0-9a-f]{64})?$ ]]
+          docker pull "$CONTROLLER_IMAGE"
+          controller_digest=$(docker image inspect --format='{{index .RepoDigests 0}}' "$CONTROLLER_IMAGE")
+          if [ "$ACTION" = start ]; then
+            docker run --rm \
+              --env GH_TOKEN --env GITHUB_REPOSITORY --env GITHUB_ACTOR \
+              --volume "$GITHUB_WORKSPACE/control:/control:ro" \
+              --volume "$GITHUB_WORKSPACE/artifacts:/artifacts:ro" \
+              --volume "$GITHUB_WORKSPACE/evidence:/evidence:ro" \
+              "$CONTROLLER_IMAGE" persist-initial \
+              --root /control \
+              --task /artifacts/task.json \
+              --task-source /artifacts/task-source.json \
+              --contract /artifacts/contract.json \
+              --draft /artifacts/draft.json \
+              --evidence /evidence/evidence.json \
+              --source-sha "$GITHUB_SHA" \
+              --job-guid "$JOB_GUID" \
+              --issue-number "$ISSUE_NUMBER" \
+              --runtime-digest "$RUNTIME_IMAGE" \
+              --model-digest "$MODEL_IMAGE" \
+              --controller-digest "$controller_digest" \
+              --run-url "$RUN_URL"
+          else
+            docker run --rm \
+              --env GH_TOKEN --env GITHUB_REPOSITORY --env GITHUB_ACTOR \
+              --volume "$GITHUB_WORKSPACE/control:/control:ro" \
+              --volume "$GITHUB_WORKSPACE/candidate:/candidate:ro" \
+              --volume "$GITHUB_WORKSPACE/artifacts:/artifacts:ro" \
+              --volume "$GITHUB_WORKSPACE/evidence:/evidence:ro" \
+              "$CONTROLLER_IMAGE" persist-work \
+              --control-root /control \
+              --candidate-root /candidate \
+              --job-guid "$JOB_GUID" \
+              --expected-state-sha "$EXPECTED_STATE_SHA" \
+              --proposal /artifacts/proposal.json \
+              --evidence /evidence/evidence.json \
+              --run-url "$RUN_URL"
+          fi

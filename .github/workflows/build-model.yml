@@ -25,16 +25,66 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Validate GHCR runtime reference and pinned model inputs
+      - name: Resolve latest model content
+        id: source
         env:
           LOCK: ${{ inputs.lock }}
           RUNTIME: ${{ inputs.runtime_image }}
           MODEL: ${{ inputs.model }}
         run: |
-          case "$MODEL" in nemotron|qwen) ;; *) exit 1 ;; esac
+          case "$MODEL" in qwen|nemotron) ;; *) exit 1 ;; esac
           test "$LOCK" = "models/$MODEL.lock.json"
           [[ "$RUNTIME" =~ ^ghcr\.io/[a-z0-9._-]+(/[a-z0-9._-]+)+(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(@sha256:[0-9a-f]{64})?$ ]]
-          jq -e '.schema_version == 1 and (.sha256 | test("^[0-9a-f]{64}$")) and (.gguf_revision | length == 40)' "$LOCK"
+          jq -e '
+            .schema_version == 1 and
+            (.gguf_repository | type == "string" and length > 0) and
+            (.filename | type == "string" and length > 0) and
+            .gguf_revision == "latest" and
+            .chat_template_revision == "latest"
+          ' "$LOCK" >/dev/null
+          repository=$(jq -er .gguf_repository "$LOCK")
+          filename=$(jq -er .filename "$LOCK")
+          metadata=$(curl --fail --silent --show-error --location \
+            "https://huggingface.co/api/models/$repository/revision/main")
+          revision=$(jq -er '.sha | select(test("^[0-9a-f]{40}$"))' <<<"$metadata")
+          tree=$(curl --fail --silent --show-error --location \
+            "https://huggingface.co/api/models/$repository/tree/$revision?recursive=false&expand=false")
+          model_sha256=$(jq -er --arg filename "$filename" '
+            .[] | select(.path == $filename) | .lfs.oid |
+            select(test("^[0-9a-f]{64}$"))
+          ' <<<"$tree")
+          model_size=$(jq -er --arg filename "$filename" '
+            .[] | select(.path == $filename) | .lfs.size |
+            select(type == "number" and . > 0)
+          ' <<<"$tree")
+          chat_template_sha256=$(
+            jq -j '.gguf.chat_template | select(type == "string" and length > 0)' <<<"$metadata" |
+              sha256sum | awk '{print $1}'
+          )
+          test ${#chat_template_sha256} -eq 64
+          model_url="https://huggingface.co/$repository/resolve/$revision/$filename?download=true"
+          headers=$(curl --fail --silent --show-error --location --head "$model_url")
+          actual_size=$(printf '%s\n' "$headers" | awk '
+            tolower($1) == "content-length:" {
+              gsub("\r", "", $2)
+              size = $2
+            }
+            tolower($1) == "x-linked-size:" {
+              gsub("\r", "", $2)
+              size = $2
+            }
+            END { print size }
+          ')
+          test "$actual_size" = "$model_size"
+          {
+            echo "repository=$repository"
+            echo "revision=$revision"
+            echo "revision_short=${revision:0:12}"
+            echo "filename=$filename"
+            echo "model_sha256=$model_sha256"
+            echo "model_size=$model_size"
+            echo "chat_template_sha256=$chat_template_sha256"
+          } >> "$GITHUB_OUTPUT"
       - name: Disk hygiene
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android
@@ -55,26 +105,22 @@ jobs:
             echo "::error::Model lock quantization must produce a valid tag prefix of 1-87 characters"
             exit 1
           fi
-          {
-            echo "repository=$(jq -r .gguf_repository "$LOCK")"
-            echo "revision=$(jq -r .gguf_revision "$LOCK")"
-            echo "filename=$(jq -r .filename "$LOCK")"
-            echo "sha256=$(jq -r .sha256 "$LOCK")"
-            echo "tag=$tag"
-          } >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         id: build
         with:
           context: .
           file: containers/model.Dockerfile
           push: true
-          tags: ghcr.io/${{ github.repository_owner }}/gossoon-${{ inputs.model }}:${{ steps.lock.outputs.tag }}-${{ github.sha }}
+          tags: ghcr.io/${{ github.repository_owner }}/gossoon-${{ inputs.model }}:${{ steps.lock.outputs.tag }}-${{ steps.source.outputs.revision_short }}-${{ github.sha }}
           build-args: |
             RUNTIME_IMAGE=${{ inputs.runtime_image }}
-            MODEL_REPOSITORY=${{ steps.lock.outputs.repository }}
-            MODEL_REVISION=${{ steps.lock.outputs.revision }}
-            MODEL_FILENAME=${{ steps.lock.outputs.filename }}
-            MODEL_SHA256=${{ steps.lock.outputs.sha256 }}
+            MODEL_REPOSITORY=${{ steps.source.outputs.repository }}
+            MODEL_REVISION=${{ steps.source.outputs.revision }}
+            MODEL_FILENAME=${{ steps.source.outputs.filename }}
+            MODEL_SHA256=${{ steps.source.outputs.model_sha256 }}
+            MODEL_SIZE=${{ steps.source.outputs.model_size }}
+            CHAT_TEMPLATE_SHA256=${{ steps.source.outputs.chat_template_sha256 }}
             MODEL_NAME=${{ inputs.model }}
             MODEL_LOCK=${{ inputs.lock }}
           provenance: mode=max
@@ -90,4 +136,7 @@ jobs:
           DIGEST: ${{ steps.build.outputs.digest }}
         run: docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE@$DIGEST"
       - name: Record model digest
-        run: echo "${{ steps.build.outputs.digest }}"
+        run: |
+          echo "source_revision=${{ steps.source.outputs.revision }}"
+          echo "model_sha256=${{ steps.source.outputs.model_sha256 }}"
+          echo "image_digest=${{ steps.build.outputs.digest }}"

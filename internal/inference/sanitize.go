@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"path"
 	"sort"
 	"strings"
 	"unicode"
@@ -12,20 +11,6 @@ import (
 	"github.com/groovy-sky/gossoon/internal/contracts"
 	"github.com/groovy-sky/gossoon/internal/state"
 )
-
-type plannerReviseInput struct {
-	Task             *contracts.Task     `json:"task"`
-	PreviousContract *contracts.Contract `json:"previous_contract"`
-	ReviewFeedback   *contracts.Review   `json:"review_feedback"`
-}
-
-type reviewBundleInput struct {
-	State         *state.State        `json:"state"`
-	Task          *contracts.Task     `json:"task"`
-	Contract      *contracts.Contract `json:"contract"`
-	Step          int                 `json:"step"`
-	CandidateDiff string              `json:"candidate_diff"`
-}
 
 type doerBundleInput struct {
 	State          *state.State        `json:"state"`
@@ -49,13 +34,12 @@ var filteredGenericKeys = map[string]bool{
 	"runtime_digest":    true,
 	"model_digest":      true,
 	"provenance":        true,
-	"pending_dispatch":  true,
 	"history":           true,
 }
 
 // SanitizePromptInput parses a JSON inference input payload, strips internal
-// controller metadata and unsafe control characters, unescapes embedded code,
-// and returns normalized plain text suitable for querying an LLM.
+// controller metadata and unsafe control characters, then returns normalized
+// plain text suitable for querying an LLM.
 func SanitizePromptInput(kind string, raw []byte, authoritativeTask *contracts.Task) string {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
@@ -75,10 +59,6 @@ func SanitizePromptInput(kind string, raw []byte, authoritativeTask *contracts.T
 		if text, ok := formatContractInput(trimmed, authoritativeTask); ok {
 			return text
 		}
-	case "review":
-		if text, ok := formatReviewInput(trimmed); ok {
-			return text
-		}
 	case "doer-result":
 		if text, ok := formatDoerInput(trimmed); ok {
 			return text
@@ -89,28 +69,6 @@ func SanitizePromptInput(kind string, raw []byte, authoritativeTask *contracts.T
 }
 
 func formatContractInput(raw []byte, authoritativeTask *contracts.Task) (string, bool) {
-	var revise plannerReviseInput
-	if err := json.Unmarshal(raw, &revise); err == nil &&
-		(revise.Task != nil || revise.PreviousContract != nil || revise.ReviewFeedback != nil) {
-		var b strings.Builder
-		task := authoritativeTask
-		if task == nil {
-			task = revise.Task
-		}
-		if task != nil && (task.TaskID != "" || len(task.Requirements) > 0) {
-			writeTaskSection(&b, *task)
-		}
-		if revise.ReviewFeedback != nil {
-			writeReviewSection(&b, "Review Feedback", *revise.ReviewFeedback)
-		}
-		if revise.PreviousContract != nil {
-			writeContractSection(&b, "Previous Contract", *revise.PreviousContract)
-		}
-		if out := strings.TrimSpace(b.String()); out != "" {
-			return out, true
-		}
-	}
-
 	var task contracts.Task
 	if err := json.Unmarshal(raw, &task); err == nil && (task.TaskID != "" || len(task.Requirements) > 0) {
 		if authoritativeTask != nil && authoritativeTask.TaskID != "" {
@@ -122,58 +80,6 @@ func formatContractInput(raw []byte, authoritativeTask *contracts.Task) (string,
 	}
 
 	return "", false
-}
-
-func formatReviewInput(raw []byte) (string, bool) {
-	var bundle reviewBundleInput
-	if err := json.Unmarshal(raw, &bundle); err != nil {
-		return "", false
-	}
-	if bundle.Task == nil && bundle.Contract == nil && bundle.State == nil && bundle.CandidateDiff == "" && bundle.Step == 0 {
-		return "", false
-	}
-
-	var b strings.Builder
-	if bundle.Task != nil {
-		writeTaskSection(&b, *bundle.Task)
-	}
-	if bundle.State != nil || bundle.Step > 0 {
-		writeSectionHeader(&b, "Review Target")
-		step := bundle.Step
-		if step == 0 && bundle.State != nil {
-			step = bundle.State.Step
-		}
-		if step > 0 {
-			if bundle.State != nil && bundle.State.TotalSteps > 0 {
-				fmt.Fprintf(&b, "step: %d of %d\n", step, bundle.State.TotalSteps)
-			} else {
-				fmt.Fprintf(&b, "step: %d\n", step)
-			}
-		}
-		if bundle.State != nil {
-			if bundle.State.Phase != "" {
-				fmt.Fprintf(&b, "phase: %s\n", sanitizeInline(string(bundle.State.Phase)))
-			}
-			if bundle.State.AttemptCount > 0 {
-				fmt.Fprintf(&b, "attempt: %d\n", bundle.State.AttemptCount)
-			}
-			if bundle.State.CycleCount > 0 {
-				fmt.Fprintf(&b, "cycle: %d\n", bundle.State.CycleCount)
-			}
-		}
-	}
-	if bundle.Contract != nil {
-		title := "Proposed Contract"
-		if bundle.CandidateDiff != "" || bundle.Step > 0 {
-			title = "Approved Contract"
-		}
-		writeContractSection(&b, title, *bundle.Contract)
-	}
-	if diff := sanitizeMultiline(bundle.CandidateDiff); diff != "" {
-		writeSectionHeader(&b, "Candidate Diff")
-		writeCodeFence(&b, "diff", diff)
-	}
-	return strings.TrimSpace(b.String()), true
 }
 
 func formatDoerInput(raw []byte) (string, bool) {
@@ -247,28 +153,6 @@ func writeTaskSection(b *strings.Builder, task contracts.Task) {
 	}
 }
 
-func writeReviewSection(b *strings.Builder, title string, review contracts.Review) {
-	writeSectionHeader(b, title)
-	if verdict := sanitizeInline(review.Verdict); verdict != "" {
-		fmt.Fprintf(b, "verdict: %s\n", verdict)
-	}
-	if len(review.Findings) > 0 {
-		b.WriteString("\n## Findings\n")
-		for _, f := range review.Findings {
-			loc := ""
-			if fp := sanitizeInline(f.FilePath); fp != "" {
-				loc = fmt.Sprintf(" (%s)", fp)
-			}
-			fmt.Fprintf(b, "- [%s] %s%s: %s\n",
-				sanitizeInline(f.Severity),
-				sanitizeInline(f.RequirementID),
-				loc,
-				sanitizeInline(f.Summary),
-			)
-		}
-	}
-}
-
 func writeContractSection(b *strings.Builder, title string, contract contracts.Contract) {
 	writeSectionHeader(b, title)
 	if len(contract.Steps) > 0 {
@@ -289,11 +173,10 @@ func writeContractSection(b *strings.Builder, title string, contract contracts.C
 		}
 		b.WriteString("## Acceptance Tests\n")
 		for _, test := range contract.AcceptanceTests {
-			fmt.Fprintf(b, "- %s: step=%d, command_id=%s, baseline=%s, requirements=%s\n",
+			fmt.Fprintf(b, "- %s: step=%d, command_id=%s, requirements=%s\n",
 				sanitizeInline(test.ID),
 				test.Step,
 				sanitizeInline(test.CommandID),
-				sanitizeInline(test.Baseline),
 				strings.Join(sanitizeSlice(test.RequirementIDs), ", "),
 			)
 		}
@@ -302,13 +185,7 @@ func writeContractSection(b *strings.Builder, title string, contract contracts.C
 		b.WriteString("\n## Test Files\n")
 		for _, tf := range contract.TestFiles {
 			cleanPath := sanitizeInline(tf.Path)
-			content := tf.Content
-			if strings.HasSuffix(path.Clean(cleanPath), ".go") {
-				if repaired, ok := contracts.RepairDoubleEscapedGo(cleanPath, content); ok {
-					content = repaired
-				}
-			}
-			content = sanitizeMultiline(content)
+			content := sanitizeMultiline(tf.Content)
 			fmt.Fprintf(b, "### %s (step=%d, command_id=%s)\n", cleanPath, tf.Step, sanitizeInline(tf.CommandID))
 			lang := ""
 			if strings.HasSuffix(cleanPath, ".go") {

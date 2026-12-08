@@ -44,6 +44,7 @@ type Limits struct {
 	WorkflowTimeoutMinutes  int `json:"workflow_timeout_minutes"`
 	MaxArtifactBytes        int `json:"max_artifact_bytes"`
 	MaxTaskRequirements     int `json:"max_task_requirements"`
+	MaxPlanSteps            int `json:"max_plan_steps"`
 	MaxRequirementBytes     int `json:"max_requirement_bytes"`
 	MaxTaskBytes            int `json:"max_task_bytes"`
 }

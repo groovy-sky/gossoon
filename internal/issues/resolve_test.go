@@ -43,7 +43,7 @@ func TestResolvePlanRequiresAuthorizedSender(t *testing.T) {
 	result, err := Resolve(context.Background(), gh.Client{
 		Owner: "owner", Repository: "repo", Token: "token",
 		BaseURL: server.URL, HTTPClient: server.Client(),
-	}, plannerEvent("gossoon:plan"), "planner", []string{"maintain", "admin"})
+	}, plannerEvent("gossoon:plan"), "agent", []string{"maintain", "admin"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,17 +86,17 @@ func TestResolveApprovedRequiresMatchingState(t *testing.T) {
 	result, err := Resolve(context.Background(), gh.Client{
 		Owner: "owner", Repository: "repo", Token: "token",
 		BaseURL: server.URL, HTTPClient: server.Client(),
-	}, event, "planner", []string{"maintain", "admin"})
+	}, event, "agent", []string{"maintain", "admin"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !result.Proceed || result.Action != "approve" || result.StateSHA != "state-sha" {
+	if !result.Proceed || result.Action != "work" || result.StateSHA != "state-sha" {
 		t.Fatalf("result = %+v", result)
 	}
 }
 
 func TestResolveUnrelatedLabelIsNoOp(t *testing.T) {
-	result, err := Resolve(context.Background(), gh.Client{}, plannerEvent("enhancement"), "doer", nil)
+	result, err := Resolve(context.Background(), gh.Client{}, plannerEvent("enhancement"), "agent", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +122,7 @@ func TestResolveApprovedRejectsUnauthorizedSender(t *testing.T) {
 	result, err := Resolve(context.Background(), gh.Client{
 		Owner: "owner", Repository: "repo", Token: "token",
 		BaseURL: server.URL, HTTPClient: server.Client(),
-	}, plannerEvent("gossoon:approved"), "planner", []string{"maintain", "admin"})
+	}, plannerEvent("gossoon:approved"), "agent", []string{"maintain", "admin"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +136,7 @@ func TestResolveOutOfOrderPhaseIsNoOp(t *testing.T) {
 	guid, _ := state.IssueGUID(event.Repository.FullName, event.Issue.Number)
 	checkpoint, _ := state.New("issue-12", guid, "main-sha")
 	checkpoint.IssueNumber = 12
-	checkpoint.Phase = state.DispatchPlanner
+	checkpoint.Phase = state.Implementing
 	data, _ := json.Marshal(checkpoint)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -159,7 +159,7 @@ func TestResolveOutOfOrderPhaseIsNoOp(t *testing.T) {
 	result, err := Resolve(context.Background(), gh.Client{
 		Owner: "owner", Repository: "repo", Token: "token",
 		BaseURL: server.URL, HTTPClient: server.Client(),
-	}, event, "planner", []string{"maintain", "admin"})
+	}, event, "agent", []string{"maintain", "admin"})
 	if err != nil {
 		t.Fatal(err)
 	}

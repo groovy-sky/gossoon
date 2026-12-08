@@ -1,62 +1,82 @@
 # gossoon
 
 `gossoon` is a GitHub-native, test-first software-development agent. A trusted
-Go controller separates model proposals from authoritative state transitions,
-uses a two-ref layout for state and candidate code, and runs candidate
-verification without repository credentials or network access.
+Go controller owns planning state, contract assembly, proposal boundaries, and
+persistence. The model writes files in a bounded workspace; it does not embed
+source code or acceptance-test files in a contract response.
 
-This repository is the trusted control plane. The initial model-editable target
-is [`workspace/`](workspace/). Production policy never authorizes models to
-change workflows, schemas, policy, prompts, model locks, or controller code.
+One model, Qwen3-4B-Instruct, is used for two roles. Planner and implementation
+work always run in fresh conversations. `plan` first creates a small JSON draft,
+then opens one isolated test-writing session per step. `work` opens one
+implementation session per step and feeds networkless verifier output back into
+that step's session.
 
 ## Commands
 
 ```sh
 go run ./cmd/gossoon validate --root .
 go run ./cmd/gossoon start --task task.json --state state.json
-go run ./cmd/gossoon task-guid --task task.json
-go run ./cmd/gossoon task-from-issue --event event.json \
-  --source-revision "$(git rev-parse HEAD)" --out task.json
+go run ./cmd/gossoon plan --root . --task task.json \
+  --workspace-dir /tmp/workspace --artifacts artifacts
+go run ./cmd/gossoon work --root . --task task.json \
+  --contract contract.json --candidate-root /tmp/candidate \
+  --base-root /path/to/base --base-revision <sha> \
+  --verifier-image ghcr.io/example/gossoon-verifier@sha256:<digest>
 go run ./cmd/gossoon verify --root . --checks go-test,go-vet \
-  --candidate-sha "$(git rev-parse HEAD)" --out evidence.json
+  --contract contract.json --candidate-sha "$(git rev-parse HEAD)" \
+  --out /tmp/gossoon-evidence.json
 ```
 
-Local `start` derives `job_guid` from the exact task-file SHA-256 when
-`--job-guid` is omitted. Production jobs use issue-derived identity:
-`task_id` is `issue-<number>` and `job_guid` is the UUID derived from
-`<owner>/<repo>#<number>`.
+## Issue flow
 
-Create a task from the Gossoon issue form and add `gossoon:plan`. The Planner
-freezes a contract and switches the issue to `gossoon:awaiting-approval`.
-Maintainer labels then drive approval, Doer work, Planner evaluation, and
-completion. State on `gossoon/state/<job-guid>` remains authoritative; labels
-only wake workflows.
+Maintainers drive the only two human-triggered labels:
 
-Run local verification with:
+1. Add `gossoon:plan`. The agent freezes requirements, assembles disk-backed
+   tests, measures the baseline, and stores an approval checkpoint.
+2. Review the contract comment and add `gossoon:approved`. One workflow run
+   implements every step, verifies the final proposal, commits the candidate
+   branch, and opens a pull request.
 
-```sh
-go test ./...
-go vet ./...
-```
+The remaining phase labels (`gossoon:awaiting-approval`, `gossoon:done`, and
+`gossoon:blocked`) are controller status. Labels wake the workflow; the state
+branch remains authoritative.
+
+## Trust boundary
+
+- `workspace/` is the only model-editable tree.
+- Model sessions return small JSON records and write source or tests through
+  the bounded `coreutils_*` MCP server.
+- Step IDs, test IDs, check IDs, requirement mappings, and contract assembly
+  are controller-owned.
+- In-job checks are disposable feedback in `--network=none` verifier
+  containers.
+- A separate `verify-candidate.yml` job produces the authoritative evidence.
+- A GitHub App token is minted only in the `gossoon-persist` environment after
+  verification.
 
 ## Layout
 
-- `cmd/gossoon`: trusted command-line controller
-- `cmd/coreutils-mcp`: standalone bounded coreutils MCP server binary bundled in
-  model images at `/usr/local/bin/coreutils-mcp`
-- `internal/`: state, contract, inference, tool, coreutils MCP, evidence,
-  verification, and GitHub orchestration
-- `schemas/`: strict controller data schemas
-- `policy/`: non-overridable execution and approval limits
-- `profiles/`, `prompts/`: versioned role configuration
-- `models/`: checksum-pinned model and runtime inputs
-- `containers/`, `.github/workflows/`: reproducible images and Actions control
-  plane
+- `cmd/gossoon`: trusted CLI and Go orchestration for `plan` and `work`
+- `internal/contracts`: draft and contract assembly and validation
+- `internal/controller`: protected paths, evidence, and authoritative
+  persistence
+- `internal/inference`, `internal/mcpserver`: bounded model/tool boundary
+- `.github/workflows/agent.yml`: the single issue-driven agent workflow
+- `.github/workflows/verify-candidate.yml`: isolated final verification
+- `schemas/`, `policy/`, `profiles/`, `prompts/`: versioned control-plane data
+- `models/qwen.lock.json`, `models/nemotron.lock.json`: latest-tracking model
+  selectors; each build resolves and checksums the current immutable source
 - `workspace/`: the only candidate-editable tree
-- `docs/`: architecture, operations, and security documentation
+- `docs/`: architecture, operations, and security
 
-See [PLAN.md](PLAN.md) for the roadmap and remaining live-repository cutover
-steps. See [docs/architecture.md](docs/architecture.md)
-for the control/state design, [docs/security.md](docs/security.md) for the
-required repository/App/ruleset setup, and [docs/operations.md](docs/operations.md)
-for image publication, approval, and recovery procedures.
+The agent uses Qwen at runtime. Nemotron remains available as a separately
+buildable and acceptance-tested model image.
+
+Run local validation with:
+
+```sh
+go mod tidy
+git diff --exit-code -- go.mod go.sum
+go vet ./...
+go test -race ./...
+```

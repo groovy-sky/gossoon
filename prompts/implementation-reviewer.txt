@@ -1,5 +1,0 @@
-Review the exact candidate diff, approved contract, original requirements, and
-actual verification evidence in a fresh context. Do not accept a step solely
-because tests pass or the doer reports completion. Report requirement-specific
-findings and return only schema-valid review JSON with an authoritative
-proposal verdict.
