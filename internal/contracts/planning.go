@@ -29,6 +29,16 @@ type WorkResult struct {
 	Summary string `json:"summary"`
 }
 
+func (d *Draft) Normalize() {
+	for i := range d.Steps {
+		trimmed := strings.TrimSpace(d.Steps[i].EditablePath)
+		for len(trimmed) > 1 && strings.HasSuffix(trimmed, "/") {
+			trimmed = strings.TrimSuffix(trimmed, "/")
+		}
+		d.Steps[i].EditablePath = trimmed
+	}
+}
+
 func (d Draft) Validate(task Task, maxSteps int) error {
 	if d.SchemaVersion != 1 {
 		return fmt.Errorf("unsupported draft schema_version %d", d.SchemaVersion)

@@ -84,6 +84,7 @@ func runPlan(args []string) error {
 			ctx, profile, withFinalInstruction(draftConversation,
 				"Return only the schema-valid draft JSON. Do not emit source code, tests, or IDs."), draftSchema, &draft)
 		if completeErr == nil {
+			draft.Normalize()
 			completeErr = draft.Validate(task, assets.Limits.MaxPlanSteps)
 		}
 		if err := writeAttemptArtifact(*outputDir, "draft", attempt, result.Raw, completeErr); err != nil {
@@ -113,6 +114,9 @@ func runPlan(args []string) error {
 	usedPaths := map[string]bool{}
 	for i, step := range draft.Steps {
 		stepNumber := i + 1
+		if err := ensureWorkspaceDir(*workspaceDir, step.EditablePath); err != nil {
+			return fmt.Errorf("prepare step %d directory %q: %w", stepNumber, step.EditablePath, err)
+		}
 		workspaceBefore, err := snapshotWorkspace(*workspaceDir)
 		if err != nil {
 			return err
@@ -251,6 +255,11 @@ func runWork(args []string) error {
 		}
 		if err := freezeAcceptanceFiles(*candidateRoot, contract); err != nil {
 			return err
+		}
+		for _, editable := range step.EditablePaths {
+			if err := ensureWorkspaceDir(filepath.Join(*candidateRoot, "workspace"), editable); err != nil {
+				return fmt.Errorf("prepare step %d directory %q: %w", stepNumber, editable, err)
+			}
 		}
 		stepWorkspaceBefore, err := snapshotWorkspace(filepath.Join(*candidateRoot, "workspace"))
 		if err != nil {
@@ -474,6 +483,38 @@ func validateStepTestResult(result contracts.StepTestResult, step contracts.Draf
 		}
 		if _, existed := before[clean]; existed {
 			return fmt.Errorf("test %q already existed before this planner session", clean)
+		}
+	}
+	return nil
+}
+
+func ensureWorkspaceDir(workspaceRoot, editablePath string) error {
+	clean := filepath.ToSlash(filepath.Clean(editablePath))
+	if clean != editablePath || (clean != "workspace" && !strings.HasPrefix(clean, "workspace/")) {
+		return fmt.Errorf("non-workspace path %q", editablePath)
+	}
+	if clean == "workspace" {
+		return nil
+	}
+	relative := strings.TrimPrefix(clean, "workspace/")
+	current := workspaceRoot
+	for _, part := range strings.Split(relative, "/") {
+		current = filepath.Join(current, part)
+		info, err := os.Lstat(current)
+		if err == nil {
+			if info.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("path %q traverses symlink", editablePath)
+			}
+			if !info.IsDir() {
+				return nil
+			}
+			continue
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if err := os.Mkdir(current, 0o755); err != nil {
+			return err
 		}
 	}
 	return nil

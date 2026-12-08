@@ -19,7 +19,7 @@ func TestRunPlanWritesTestFileAndAssemblesContract(t *testing.T) {
 	dir := t.TempDir()
 	workspace := filepath.Join(dir, "workspace")
 	artifacts := filepath.Join(dir, "artifacts")
-	if err := os.MkdirAll(filepath.Join(workspace, "greeter"), 0o755); err != nil {
+	if err := os.MkdirAll(workspace, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	taskPath := filepath.Join(dir, "task.json")
@@ -43,7 +43,7 @@ func TestRunPlanWritesTestFileAndAssemblesContract(t *testing.T) {
 			case 1:
 				_ = json.NewEncoder(w).Encode(modelResponse("draft ready", "stop", nil))
 			case 2:
-				_ = json.NewEncoder(w).Encode(modelResponse(`{"schema_version":1,"steps":[{"summary":"Implement greeting","editable_path":"workspace/greeter","requirement_ids":["R1"]}]}`, "stop", nil))
+				_ = json.NewEncoder(w).Encode(modelResponse(`{"schema_version":1,"steps":[{"summary":"Implement greeting","editable_path":"workspace/greeter/","requirement_ids":["R1"]}]}`, "stop", nil))
 			case 3:
 				arguments, _ := json.Marshal(map[string]any{
 					"path": "greeter/greeter_test.go", "content": testSource,

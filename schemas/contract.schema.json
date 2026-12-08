@@ -67,7 +67,7 @@
           "editable_paths": {
             "type": "array",
             "minItems": 1,
-            "items": {"type": "string", "pattern": "^workspace(/[A-Za-z0-9._/-]+)?$"}
+            "items": {"type": "string", "pattern": "^workspace(/[A-Za-z0-9._-]+)*$"}
           },
           "check_ids": {
             "type": "array",
