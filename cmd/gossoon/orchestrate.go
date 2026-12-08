@@ -129,13 +129,24 @@ func runPlan(args []string) error {
 			{Role: "user", Content: assignment},
 		}
 		for attempt := 1; attempt <= assets.Limits.MaxAttemptsPerStep; attempt++ {
+			firstRoundTool := ""
+			if attempt > 1 {
+				firstRoundTool = "coreutils_write_file"
+			}
 			conversation, err = runToolLoopScoped(ctx, &client, profile, conversation,
-				*workspaceDir, defaultRoleMCPTools("planner"), assets.Limits, toolDir, targetToolPath)
+				*workspaceDir, defaultRoleMCPTools("planner"), assets.Limits, toolDir, targetToolPath, true, true, firstRoundTool)
 			if err != nil {
 				return fmt.Errorf("test session for step %d: %w", stepNumber, err)
 			}
 			stepResult, completeErr := detectWrittenStepTest(*workspaceDir, step, usedPaths, workspaceBefore, targetToolPath)
-			rawResult, _ := json.Marshal(stepResult)
+			artifactPayload := map[string]any{"result": stepResult}
+			if stepResult.Path != "" {
+				rel := strings.TrimPrefix(stepResult.Path, "workspace/")
+				if content, readErr := os.ReadFile(filepath.Join(*workspaceDir, filepath.FromSlash(rel))); readErr == nil {
+					artifactPayload["file_content"] = string(content)
+				}
+			}
+			rawResult, _ := json.Marshal(artifactPayload)
 			if err := writeAttemptArtifact(*outputDir, fmt.Sprintf("step-%02d-test", stepNumber), attempt, rawResult, completeErr); err != nil {
 				return err
 			}
@@ -407,26 +418,29 @@ func startToolConversation(ctx context.Context, client *inference.Client, profil
 
 func runToolLoop(ctx context.Context, client *inference.Client, profile config.Profile,
 	conversation []inference.Message, workspaceDir string, allowed []string, limits config.Limits) ([]inference.Message, error) {
-	return runToolLoopScoped(ctx, client, profile, conversation, workspaceDir, allowed, limits, "", "")
+	return runToolLoopScoped(ctx, client, profile, conversation, workspaceDir, allowed, limits, "", "", false, false, "")
 }
 
 func runToolLoopScoped(ctx context.Context, client *inference.Client, profile config.Profile,
 	conversation []inference.Message, workspaceDir string, allowed []string, limits config.Limits,
-	allowedWriteDir, suggestedFile string) ([]inference.Message, error) {
+	allowedWriteDir, suggestedFile string, requireGoTest, autoOverwrite bool, firstRoundTool string) ([]inference.Message, error) {
 	server, err := mcpserver.New(workspaceDir, mcpserver.DefaultLimits(), log.New(io.Discard, "", 0))
 	if err != nil {
 		return nil, err
 	}
 	messages, toolCalls, err := client.RunToolLoop(ctx, profile, conversation, inference.ToolLoopOptions{
-		Prefix:       "coreutils_",
-		AllowedTools: allowed,
-		MaxRounds:    limits.MaxModelRounds,
-		MaxToolCalls: limits.MaxToolCalls,
+		Prefix:         "coreutils_",
+		AllowedTools:   allowed,
+		MaxRounds:      limits.MaxModelRounds,
+		MaxToolCalls:   limits.MaxToolCalls,
+		FirstRoundTool: firstRoundTool,
 		LocalExecutor: &localMCPExecutor{
 			server:          server,
 			workspaceDir:    workspaceDir,
 			allowedWriteDir: allowedWriteDir,
 			suggestedFile:   suggestedFile,
+			requireGoTest:   requireGoTest,
+			autoOverwrite:   autoOverwrite,
 		},
 	})
 	fmt.Fprintf(os.Stderr, "gossoon: MCP tool phase finished (%d tool call(s))\n", toolCalls)

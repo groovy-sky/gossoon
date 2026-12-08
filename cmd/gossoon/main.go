@@ -306,6 +306,8 @@ type localMCPExecutor struct {
 	workspaceDir    string
 	allowedWriteDir string
 	suggestedFile   string
+	requireGoTest   bool
+	autoOverwrite   bool
 }
 
 func (e *localMCPExecutor) DiscoverTools(_ context.Context, prefix string, allowed []string) ([]any, error) {
@@ -346,7 +348,7 @@ func (e *localMCPExecutor) ExecuteTool(ctx context.Context, name, rawArgs string
 	} else if trimmed != "" {
 		params = json.RawMessage(trimmed)
 	}
-	normalizedParams, loggedPath, scopeErr := normalizeMCPToolParams(toolName, params, e.workspaceDir, e.allowedWriteDir, e.suggestedFile)
+	normalizedParams, loggedPath, scopeErr := normalizeMCPToolParams(toolName, params, e.workspaceDir, e.allowedWriteDir, e.suggestedFile, e.requireGoTest, e.autoOverwrite)
 	if scopeErr != nil {
 		fmt.Fprintf(os.Stderr, "gossoon: tool %s path=%q rejected=%s\n", toolName, loggedPath, scopeErr.Error())
 		return "", scopeErr
@@ -360,7 +362,7 @@ func (e *localMCPExecutor) ExecuteTool(ctx context.Context, name, rawArgs string
 	return res.Text(), nil
 }
 
-func normalizeMCPToolParams(toolName string, raw json.RawMessage, workspaceDir, allowedWriteDir, suggestedFile string) (json.RawMessage, string, error) {
+func normalizeMCPToolParams(toolName string, raw json.RawMessage, workspaceDir, allowedWriteDir, suggestedFile string, requireGoTest, autoOverwrite bool) (json.RawMessage, string, error) {
 	var args map[string]any
 	if err := json.Unmarshal(raw, &args); err != nil || args == nil {
 		return raw, "", nil
@@ -393,6 +395,23 @@ func normalizeMCPToolParams(toolName string, raw json.RawMessage, workspaceDir, 
 						hint = fmt.Sprintf(" (for example %q)", suggestedFile)
 					}
 					return raw, loggedPath, fmt.Errorf("write_file path %q must be inside %q%s", target, allowedWriteDir, hint)
+				}
+			}
+			if requireGoTest {
+				if !strings.HasSuffix(clean, "_test.go") {
+					return raw, loggedPath, fmt.Errorf("planner test path %q must end with _test.go", target)
+				}
+				content, _ := args["content"].(string)
+				if err := contracts.ValidateGoTest(clean, content); err != nil {
+					return raw, loggedPath, fmt.Errorf("invalid Go test in %q: %w; include at least one non-empty func Test...(t *testing.T) with real Go assertions (not empty or comments-only stubs)", target, err)
+				}
+			}
+			if autoOverwrite {
+				if _, hasOverwrite := args["overwrite"]; !hasOverwrite {
+					if _, hasAppend := args["append"]; !hasAppend {
+						args["overwrite"] = true
+						changed = true
+					}
 				}
 			}
 			if workspaceDir != "" && !strings.HasPrefix(clean, "/") && clean != ".." && !strings.HasPrefix(clean, "../") {

@@ -52,11 +52,12 @@ type ToolExecutor interface {
 }
 
 type ToolLoopOptions struct {
-	Prefix        string
-	AllowedTools  []string
-	MaxRounds     int
-	MaxToolCalls  int
-	LocalExecutor ToolExecutor
+	Prefix         string
+	AllowedTools   []string
+	MaxRounds      int
+	MaxToolCalls   int
+	LocalExecutor  ToolExecutor
+	FirstRoundTool string
 }
 
 type Request struct {
@@ -550,10 +551,17 @@ func (c Client) RunToolLoop(ctx context.Context, profile config.Profile, initial
 			break
 		}
 
+		var toolChoice any = "auto"
+		if round == 0 && opts.FirstRoundTool != "" {
+			toolChoice = map[string]any{
+				"type":     "function",
+				"function": map[string]any{"name": opts.FirstRoundTool},
+			}
+		}
 		request := Request{
 			Messages:      messages,
 			Tools:         tools,
-			ToolChoice:    "auto",
+			ToolChoice:    toolChoice,
 			Temperature:   profile.Temperature,
 			TopP:          profile.TopP,
 			MinP:          profile.MinP,

@@ -411,6 +411,8 @@ func TestLocalMCPExecutorNormalizesWorkspacePrefixAndCreatesParents(t *testing.T
 		workspaceDir:    workspace,
 		allowedWriteDir: "tetris/src/game",
 		suggestedFile:   "tetris/src/game/step_01_test.go",
+		requireGoTest:   true,
+		autoOverwrite:   true,
 	}
 	outsideArgs, _ := json.Marshal(map[string]any{
 		"path":    "tetris/src/game_test.go",
@@ -418,6 +420,23 @@ func TestLocalMCPExecutorNormalizesWorkspacePrefixAndCreatesParents(t *testing.T
 	})
 	if _, err := scoped.ExecuteTool(context.Background(), "coreutils_write_file", string(outsideArgs)); err == nil || !strings.Contains(err.Error(), "tetris/src/game/step_01_test.go") {
 		t.Fatalf("expected out-of-scope write_file to be rejected with hint, got err=%v", err)
+	}
+	stubArgs, _ := json.Marshal(map[string]any{
+		"path":    "tetris/src/game/step_01_test.go",
+		"content": "package game\n\nimport \"testing\"\n\nfunc TestStub(t *testing.T) {\n\t// TODO\n}\n",
+	})
+	if _, err := scoped.ExecuteTool(context.Background(), "coreutils_write_file", string(stubArgs)); err == nil || !strings.Contains(err.Error(), "contains no runnable Go test") {
+		t.Fatalf("expected comments-only test stub to be rejected in write_file, got err=%v", err)
+	}
+	validArgs, _ := json.Marshal(map[string]any{
+		"path":    "tetris/src/game/step_01_test.go",
+		"content": "package game\n\nimport \"testing\"\n\nfunc TestMove(t *testing.T) {\n\tt.Helper()\n}\n",
+	})
+	for attempt := 0; attempt < 2; attempt++ {
+		out, err := scoped.ExecuteTool(context.Background(), "coreutils_write_file", string(validArgs))
+		if err != nil || strings.Contains(out, `"success":false`) {
+			t.Fatalf("expected valid Go test write attempt %d to succeed with autoOverwrite, got out=%s err=%v", attempt+1, out, err)
+		}
 	}
 }
 
