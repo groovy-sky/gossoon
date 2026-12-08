@@ -15,13 +15,13 @@ type ModelLock struct {
 	GGUFRepository                string `json:"gguf_repository"`
 	GGUFRevision                  string `json:"gguf_revision"`
 	Filename                      string `json:"filename"`
-	SHA256                        string `json:"sha256"`
+	SHA256                        string `json:"sha256,omitempty"`
 	SizeBytes                     int64  `json:"size_bytes"`
 	Quantization                  string `json:"quantization"`
 	RuntimeSourceRevision         string `json:"runtime_source_revision"`
 	RuntimeDigest                 string `json:"runtime_digest"`
 	ChatTemplateRevision          string `json:"chat_template_revision"`
-	ChatTemplateSHA256            string `json:"chat_template_sha256"`
+	ChatTemplateSHA256            string `json:"chat_template_sha256,omitempty"`
 	License                       string `json:"license"`
 	LicenseURL                    string `json:"license_url"`
 	ProvenanceURL                 string `json:"provenance_url"`
