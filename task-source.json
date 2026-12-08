@@ -1,0 +1,12 @@
+{
+  "task_id": "issue-2",
+  "requirements": [
+    "Implement a terminal-based Tetris game in Go under workspace/tetris.",
+    "Support falling, rotation, movement, collision detection, line clearing, scoring, and game-over handling.",
+    "Provide keyboard controls for left, right, rotate, soft drop, hard drop, and quit.",
+    "Keep rendering and game logic separate and covered by deterministic Go unit tests.",
+    "Document how to run the game and controls in workspace/tetris/README.md.",
+    "The game must run with go run ./workspace/tetris/cmd/tetris from the repository root."
+  ],
+  "source_revision": "b32a1c35be4b3c9d0b0be3f74a15050acff6dc53"
+}

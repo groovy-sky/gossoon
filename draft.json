@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "steps": [
+    {
+      "summary": "Set up project structure with core directories for game logic, rendering, and tests.",
+      "editable_path": "workspace/tetris/src/game",
+      "requirement_ids": [
+        "R1",
+        "R2"
+      ]
+    },
+    {
+      "summary": "Implement keyboard input handling and control mapping in the main game loop.",
+      "editable_path": "workspace/tetris/src/input",
+      "requirement_ids": [
+        "R3"
+      ]
+    },
+    {
+      "summary": "Develop collision detection logic for piece movement and grid interactions.",
+      "editable_path": "workspace/tetris/src/collision",
+      "requirement_ids": [
+        "R2",
+        "R3"
+      ]
+    },
+    {
+      "summary": "Implement line clearing, scoring, and game-over conditions in the game state manager.",
+      "editable_path": "workspace/tetris/src/gamestate",
+      "requirement_ids": [
+        "R2",
+        "R4"
+      ]
+    },
+    {
+      "summary": "Create a terminal rendering module to display the board and current piece.",
+      "editable_path": "workspace/tetris/src/render",
+      "requirement_ids": [
+        "R1",
+        "R2"
+      ]
+    },
+    {
+      "summary": "Generate README.md with instructions to run the game from repository root using go run command.",
+      "editable_path": "workspace/tetris",
+      "requirement_ids": [
+        "R3",
+        "R5",
+        "R6"
+      ]
+    }
+  ]
+}
