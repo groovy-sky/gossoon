@@ -76,6 +76,24 @@ func TestDraftRequiresEveryRequirement(t *testing.T) {
 	}
 }
 
+func TestDraftNormalizeStripsSlashesAndFileNames(t *testing.T) {
+	draft := Draft{
+		SchemaVersion: 1,
+		Steps: []DraftStep{
+			{Summary: "a", EditablePath: "workspace/tetris/", RequirementIDs: []string{"R1"}},
+			{Summary: "b", EditablePath: "workspace/tetris/README.md", RequirementIDs: []string{"R2"}},
+			{Summary: "c", EditablePath: "workspace/tetris/cmd/tetris/main.go", RequirementIDs: []string{"R3"}},
+		},
+	}
+	draft.Normalize()
+	want := []string{"workspace/tetris", "workspace/tetris", "workspace/tetris/cmd/tetris"}
+	for i, w := range want {
+		if draft.Steps[i].EditablePath != w {
+			t.Errorf("step %d editable_path = %q, want %q", i+1, draft.Steps[i].EditablePath, w)
+		}
+	}
+}
+
 func TestBuildContractReadsTestFilesFromDisk(t *testing.T) {
 	root := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(root, "fixture"), 0o755); err != nil {

@@ -6,7 +6,7 @@
   "required": ["status", "summary", "path"],
   "properties": {
     "status": {"const": "ready"},
-    "summary": {"type": "string", "minLength": 1},
+    "summary": {"type": "string", "minLength": 1, "maxLength": 240},
     "path": {"type": "string", "pattern": "^workspace/[A-Za-z0-9._/-]+_test\\.go$"}
   }
 }

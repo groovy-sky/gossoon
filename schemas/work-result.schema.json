@@ -6,6 +6,6 @@
   "required": ["status", "summary"],
   "properties": {
     "status": {"const": "ready_for_verification"},
-    "summary": {"type": "string", "minLength": 1}
+    "summary": {"type": "string", "minLength": 1, "maxLength": 240}
   }
 }

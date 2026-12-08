@@ -116,7 +116,7 @@ func (c Client) CompleteStructuredMessages(ctx context.Context, profile config.P
 	}
 	result, err := c.completeMessages(ctx, profile, messages, responseFormat)
 	if err != nil {
-		return StructuredResult{}, err
+		return result, err
 	}
 	if err := config.Decode(result.Raw, dst); err != nil {
 		return result, fmt.Errorf("%w: %v", ErrInvalidModelOutput, err)
@@ -217,22 +217,23 @@ func (c Client) completeMessages(ctx context.Context, profile config.Profile, me
 	if choice.FinishReason == "" {
 		return StructuredResult{}, fmt.Errorf("completion is missing finish_reason")
 	}
-	if choice.FinishReason == "length" {
-		return StructuredResult{}, fmt.Errorf("completion was truncated")
-	}
-	if choice.FinishReason != "stop" {
-		return StructuredResult{}, fmt.Errorf("unexpected finish_reason %q", choice.FinishReason)
-	}
-	if completion.Usage.PromptTokens+profile.MaxOutputTokens > profile.ContextTokens-c.SafetyTokens {
-		return StructuredResult{}, fmt.Errorf("inference token budget exceeded: prompt=%d output=%d context=%d safety=%d",
-			completion.Usage.PromptTokens, profile.MaxOutputTokens, profile.ContextTokens, c.SafetyTokens)
-	}
-	return StructuredResult{
+	result := StructuredResult{
 		Raw:              []byte(choice.Message.Content),
 		PromptTokens:     completion.Usage.PromptTokens,
 		CompletionTokens: completion.Usage.CompletionTokens,
 		FinishReason:     choice.FinishReason,
-	}, nil
+	}
+	if choice.FinishReason == "length" {
+		return result, fmt.Errorf("completion was truncated")
+	}
+	if choice.FinishReason != "stop" {
+		return result, fmt.Errorf("unexpected finish_reason %q", choice.FinishReason)
+	}
+	if completion.Usage.PromptTokens+profile.MaxOutputTokens > profile.ContextTokens-c.SafetyTokens {
+		return result, fmt.Errorf("inference token budget exceeded: prompt=%d output=%d context=%d safety=%d",
+			completion.Usage.PromptTokens, profile.MaxOutputTokens, profile.ContextTokens, c.SafetyTokens)
+	}
+	return result, nil
 }
 
 func (c Client) CountChatTokens(ctx context.Context, messages []Message) (int, error) {

@@ -104,6 +104,12 @@ func runPlan(args []string) error {
 	if err := writeJSONFile(filepath.Join(*outputDir, "draft.json"), draft); err != nil {
 		return err
 	}
+	fmt.Fprintf(os.Stderr, "gossoon: draft validated (%d step(s))\n", len(draft.Steps))
+
+	statusProfile := profile
+	if statusProfile.MaxOutputTokens > 512 {
+		statusProfile.MaxOutputTokens = 512
+	}
 
 	draftData, err := json.Marshal(draft)
 	if err != nil {
@@ -132,7 +138,7 @@ func runPlan(args []string) error {
 		}
 		for attempt := 1; attempt <= assets.Limits.MaxAttemptsPerStep; attempt++ {
 			result, completeErr := client.CompleteStructuredMessages(
-				ctx, profile, withFinalInstruction(conversation,
+				ctx, statusProfile, withFinalInstruction(conversation,
 					"Return only the JSON result naming the one Go test file you wrote."), testSchema, &results[i])
 			if completeErr == nil {
 				completeErr = validateStepTestResult(results[i], step, *workspaceDir, usedPaths, workspaceBefore)
@@ -141,6 +147,7 @@ func runPlan(args []string) error {
 				return err
 			}
 			if completeErr == nil {
+				fmt.Fprintf(os.Stderr, "gossoon: step %d/%d test accepted (%s)\n", stepNumber, len(draft.Steps), results[i].Path)
 				usedPaths[results[i].Path] = true
 				relative := strings.TrimPrefix(results[i].Path, "workspace/")
 				if err := os.Chmod(filepath.Join(*workspaceDir, filepath.FromSlash(relative)), 0o444); err != nil {
@@ -152,6 +159,8 @@ func runPlan(args []string) error {
 				return fmt.Errorf("step %d test failed after %d attempts: %w",
 					stepNumber, attempt, completeErr)
 			}
+			fmt.Fprintf(os.Stderr, "gossoon: step %d/%d test attempt %d/%d failed: %v\n",
+				stepNumber, len(draft.Steps), attempt, assets.Limits.MaxAttemptsPerStep, completeErr)
 			conversation = append(conversation,
 				inference.Message{Role: "assistant", Content: sanitizeAttempt(result.Raw)},
 				inference.Message{Role: "user", Content: "Repair the test file for this step. Controller errors:\n" +
@@ -231,6 +240,10 @@ func runWork(args []string) error {
 	}
 	client := newInferenceClient(assets, *endpoint)
 	profile := assets.Profiles["executor"]
+	statusProfile := profile
+	if statusProfile.MaxOutputTokens > 512 {
+		statusProfile.MaxOutputTokens = 512
+	}
 	taskText := inference.SanitizePromptInput("contract", taskData, &task)
 	doerInput, err := marshalDoerInput(task, contract)
 	if err != nil {
@@ -283,7 +296,7 @@ func runWork(args []string) error {
 		stepPassed := false
 		for attempt := 1; attempt <= assets.Limits.MaxAttemptsPerStep; attempt++ {
 			result, completeErr := client.CompleteStructuredMessages(
-				ctx, profile, withFinalInstruction(conversation,
+				ctx, statusProfile, withFinalInstruction(conversation,
 					"Return only the work-result JSON. Source code belongs in workspace files, not JSON."), workSchema, &work)
 			if completeErr == nil {
 				completeErr = validateWorkResult(work)

@@ -15,7 +15,7 @@
         "additionalProperties": false,
         "required": ["summary", "editable_path", "requirement_ids"],
         "properties": {
-          "summary": {"type": "string", "minLength": 1},
+          "summary": {"type": "string", "minLength": 1, "maxLength": 240},
           "editable_path": {"type": "string", "pattern": "^workspace(/[A-Za-z0-9._-]+)*$"},
           "requirement_ids": {
             "type": "array",

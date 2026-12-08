@@ -35,6 +35,15 @@ func (d *Draft) Normalize() {
 		for len(trimmed) > 1 && strings.HasSuffix(trimmed, "/") {
 			trimmed = strings.TrimSuffix(trimmed, "/")
 		}
+		if trimmed != "workspace" && strings.HasPrefix(trimmed, "workspace/") {
+			base := filepath.Base(trimmed)
+			if strings.Contains(base, ".") && !strings.HasPrefix(base, ".") {
+				parent := filepath.ToSlash(filepath.Dir(trimmed))
+				if parent == "workspace" || strings.HasPrefix(parent, "workspace/") {
+					trimmed = parent
+				}
+			}
+		}
 		d.Steps[i].EditablePath = trimmed
 	}
 }
