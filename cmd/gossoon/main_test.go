@@ -407,12 +407,13 @@ func TestLocalMCPExecutorNormalizesWorkspacePrefixAndCreatesParents(t *testing.T
 	}
 
 	scoped := &localMCPExecutor{
-		server:          srv,
-		workspaceDir:    workspace,
-		allowedWriteDir: "tetris/src/game",
-		suggestedFile:   "tetris/src/game/step_01_test.go",
-		requireGoTest:   true,
-		autoOverwrite:   true,
+		server:           srv,
+		workspaceDir:     workspace,
+		allowedWriteDirs: []string{"tetris/src/game"},
+		frozenPaths:      map[string]bool{"tetris/src/game/frozen_test.go": true},
+		suggestedFile:    "tetris/src/game/step_01_test.go",
+		requireGoTest:    true,
+		autoOverwrite:    true,
 	}
 	outsideArgs, _ := json.Marshal(map[string]any{
 		"path":    "tetris/src/game_test.go",
@@ -420,6 +421,31 @@ func TestLocalMCPExecutorNormalizesWorkspacePrefixAndCreatesParents(t *testing.T
 	})
 	if _, err := scoped.ExecuteTool(context.Background(), "coreutils_write_file", string(outsideArgs)); err == nil || !strings.Contains(err.Error(), "tetris/src/game/step_01_test.go") {
 		t.Fatalf("expected out-of-scope write_file to be rejected with hint, got err=%v", err)
+	}
+	outsideMkdirArgs, _ := json.Marshal(map[string]any{
+		"path": "tetris/src/collision",
+	})
+	if _, err := scoped.ExecuteTool(context.Background(), "coreutils_mkdir", string(outsideMkdirArgs)); err == nil || !strings.Contains(err.Error(), "tetris/src/game") {
+		t.Fatalf("expected out-of-scope mkdir to be rejected, got err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(workspace, "tetris", "src", "collision")); !os.IsNotExist(err) {
+		t.Fatalf("expected rejected mkdir not to create directory, stat err=%v", err)
+	}
+	frozenWriteArgs, _ := json.Marshal(map[string]any{
+		"path":    "tetris/src/game/frozen_test.go",
+		"content": "package game\n\nimport \"testing\"\n\nfunc TestFrozen(t *testing.T) { t.Helper() }\n",
+	})
+	if _, err := scoped.ExecuteTool(context.Background(), "coreutils_write_file", string(frozenWriteArgs)); err == nil || !strings.Contains(err.Error(), "frozen acceptance test") {
+		t.Fatalf("expected write_file to frozen test to be rejected, got err=%v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(workspace, "tetris", "src", "game"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	insideMkdirArgs, _ := json.Marshal(map[string]any{
+		"path": "tetris/src/game/internal",
+	})
+	if out, err := scoped.ExecuteTool(context.Background(), "coreutils_mkdir", string(insideMkdirArgs)); err != nil || strings.Contains(out, `"success":false`) {
+		t.Fatalf("expected in-scope mkdir to succeed, got out=%s err=%v", out, err)
 	}
 	stubArgs, _ := json.Marshal(map[string]any{
 		"path":    "tetris/src/game/step_01_test.go",

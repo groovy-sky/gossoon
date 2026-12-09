@@ -302,12 +302,13 @@ func defaultRoleMCPTools(role string) []string {
 }
 
 type localMCPExecutor struct {
-	server          *mcpserver.Server
-	workspaceDir    string
-	allowedWriteDir string
-	suggestedFile   string
-	requireGoTest   bool
-	autoOverwrite   bool
+	server           *mcpserver.Server
+	workspaceDir     string
+	allowedWriteDirs []string
+	frozenPaths      map[string]bool
+	suggestedFile    string
+	requireGoTest    bool
+	autoOverwrite    bool
 }
 
 func (e *localMCPExecutor) DiscoverTools(_ context.Context, prefix string, allowed []string) ([]any, error) {
@@ -348,7 +349,9 @@ func (e *localMCPExecutor) ExecuteTool(ctx context.Context, name, rawArgs string
 	} else if trimmed != "" {
 		params = json.RawMessage(trimmed)
 	}
-	normalizedParams, loggedPath, scopeErr := normalizeMCPToolParams(toolName, params, e.workspaceDir, e.allowedWriteDir, e.suggestedFile, e.requireGoTest, e.autoOverwrite)
+	normalizedParams, loggedPath, scopeErr := normalizeMCPToolParams(
+		toolName, params, e.workspaceDir, e.allowedWriteDirs, e.frozenPaths, e.suggestedFile, e.requireGoTest, e.autoOverwrite,
+	)
 	if scopeErr != nil {
 		fmt.Fprintf(os.Stderr, "gossoon: tool %s path=%q rejected=%s\n", toolName, loggedPath, scopeErr.Error())
 		return "", scopeErr
@@ -362,7 +365,11 @@ func (e *localMCPExecutor) ExecuteTool(ctx context.Context, name, rawArgs string
 	return res.Text(), nil
 }
 
-func normalizeMCPToolParams(toolName string, raw json.RawMessage, workspaceDir, allowedWriteDir, suggestedFile string, requireGoTest, autoOverwrite bool) (json.RawMessage, string, error) {
+func normalizeMCPToolParams(
+	toolName string, raw json.RawMessage, workspaceDir string,
+	allowedWriteDirs []string, frozenPaths map[string]bool,
+	suggestedFile string, requireGoTest, autoOverwrite bool,
+) (json.RawMessage, string, error) {
 	var args map[string]any
 	if err := json.Unmarshal(raw, &args); err != nil || args == nil {
 		return raw, "", nil
@@ -384,19 +391,56 @@ func normalizeMCPToolParams(toolName string, raw json.RawMessage, workspaceDir, 
 			loggedPath = rewritten
 		}
 	}
-	if toolName == "write_file" {
-		if target, ok := args["path"].(string); ok && target != "" {
-			clean := filepath.ToSlash(filepath.Clean(target))
-			if allowedWriteDir != "" && allowedWriteDir != "." {
-				prefix := strings.TrimSuffix(allowedWriteDir, "/") + "/"
-				if !strings.HasPrefix(clean, prefix) {
-					hint := ""
-					if suggestedFile != "" {
-						hint = fmt.Sprintf(" (for example %q)", suggestedFile)
-					}
-					return raw, loggedPath, fmt.Errorf("write_file path %q must be inside %q%s", target, allowedWriteDir, hint)
+	checkMutatingPath := func(target string, checkFrozen bool) error {
+		if target == "" {
+			return nil
+		}
+		clean := filepath.ToSlash(filepath.Clean(target))
+		if len(allowedWriteDirs) > 0 && !isPathWithinAllowedDirs(clean, allowedWriteDirs) {
+			hint := ""
+			if suggestedFile != "" {
+				hint = fmt.Sprintf(" (for example %q)", suggestedFile)
+			}
+			return fmt.Errorf("%s path %q must be inside %s%s", toolName, target, formatAllowedDirs(allowedWriteDirs), hint)
+		}
+		if checkFrozen && frozenPaths[clean] {
+			return fmt.Errorf("%s path %q is a frozen acceptance test and cannot be modified", toolName, target)
+		}
+		return nil
+	}
+	switch toolName {
+	case "mkdir":
+		if target, ok := args["path"].(string); ok {
+			if err := checkMutatingPath(target, false); err != nil {
+				return raw, loggedPath, err
+			}
+		}
+	case "touch", "rm":
+		if target, ok := args["path"].(string); ok {
+			if err := checkMutatingPath(target, true); err != nil {
+				return raw, loggedPath, err
+			}
+		}
+	case "cp":
+		if target, ok := args["destination"].(string); ok {
+			if err := checkMutatingPath(target, true); err != nil {
+				return raw, loggedPath, err
+			}
+		}
+	case "mv":
+		for _, key := range []string{"source", "destination"} {
+			if target, ok := args[key].(string); ok {
+				if err := checkMutatingPath(target, true); err != nil {
+					return raw, loggedPath, err
 				}
 			}
+		}
+	case "write_file":
+		if target, ok := args["path"].(string); ok && target != "" {
+			if err := checkMutatingPath(target, true); err != nil {
+				return raw, loggedPath, err
+			}
+			clean := filepath.ToSlash(filepath.Clean(target))
 			if requireGoTest {
 				if !strings.HasSuffix(clean, "_test.go") {
 					return raw, loggedPath, fmt.Errorf("planner test path %q must end with _test.go", target)
@@ -430,6 +474,33 @@ func normalizeMCPToolParams(toolName string, raw json.RawMessage, workspaceDir, 
 		return raw, loggedPath, nil
 	}
 	return encoded, loggedPath, nil
+}
+
+func isPathWithinAllowedDirs(clean string, allowedDirs []string) bool {
+	if strings.HasPrefix(clean, "/") || clean == ".." || strings.HasPrefix(clean, "../") {
+		return false
+	}
+	for _, dir := range allowedDirs {
+		if dir == "" {
+			continue
+		}
+		cleanDir := filepath.ToSlash(filepath.Clean(dir))
+		if cleanDir == "." {
+			return true
+		}
+		if clean == cleanDir || strings.HasPrefix(clean, strings.TrimSuffix(cleanDir, "/")+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func formatAllowedDirs(dirs []string) string {
+	quoted := make([]string, 0, len(dirs))
+	for _, dir := range dirs {
+		quoted = append(quoted, fmt.Sprintf("%q", dir))
+	}
+	return strings.Join(quoted, ", ")
 }
 
 func stripWorkspacePrefix(p string) string {

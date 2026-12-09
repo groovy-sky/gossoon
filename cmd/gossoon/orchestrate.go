@@ -134,7 +134,14 @@ func runPlan(args []string) error {
 				firstRoundTool = "coreutils_write_file"
 			}
 			conversation, err = runToolLoopScoped(ctx, &client, profile, conversation,
-				*workspaceDir, defaultRoleMCPTools("planner"), assets.Limits, toolDir, targetToolPath, true, true, firstRoundTool)
+				*workspaceDir, defaultRoleMCPTools("planner"), assets.Limits,
+				mcpToolScope{
+					allowedWriteDirs: []string{toolDir},
+					suggestedFile:    targetToolPath,
+					requireGoTest:    true,
+					autoOverwrite:    true,
+					firstRoundTool:   firstRoundTool,
+				})
 			if err != nil {
 				return fmt.Errorf("test session for step %d: %w", stepNumber, err)
 			}
@@ -255,8 +262,10 @@ func runWork(args []string) error {
 		return err
 	}
 	frozen := make(map[string]string, len(contract.TestFiles))
+	frozenToolPaths := make(map[string]bool, len(contract.TestFiles))
 	for _, test := range contract.TestFiles {
 		frozen[test.Path] = test.Content
+		frozenToolPaths[stripWorkspacePrefix(test.Path)] = true
 	}
 	for i, step := range contract.Steps {
 		stepNumber := i + 1
@@ -269,22 +278,33 @@ func runWork(args []string) error {
 		if err := freezeAcceptanceFiles(*candidateRoot, contract); err != nil {
 			return err
 		}
+		allowedWriteDirs := make([]string, 0, len(step.EditablePaths))
 		for _, editable := range step.EditablePaths {
 			if err := ensureWorkspaceDir(filepath.Join(*candidateRoot, "workspace"), editable); err != nil {
 				return fmt.Errorf("prepare step %d directory %q: %w", stepNumber, editable, err)
 			}
+			allowedWriteDirs = append(allowedWriteDirs, stripWorkspacePrefix(editable))
+		}
+		stepScope := mcpToolScope{
+			allowedWriteDirs: allowedWriteDirs,
+			frozenPaths:      frozenToolPaths,
+			autoOverwrite:    true,
 		}
 		stepWorkspaceBefore, err := snapshotWorkspace(filepath.Join(*candidateRoot, "workspace"))
 		if err != nil {
 			return err
 		}
-		assignment := fmt.Sprintf("%s\n\n## Approved Contract\n%s\n\n## Assignment\nstep: %d of %d\nsummary: %s\neditable_paths: %s\nchecks: %s\nworkspace_files: %s",
+		assignment := fmt.Sprintf("%s\n\n## Approved Contract\n%s\n\n## Assignment\nstep: %d of %d\nsummary: %s\neditable_paths: %s\ntool_editable_paths: %s\nchecks: %s\nworkspace_files: %s",
 			taskText, contractText, stepNumber, len(contract.Steps), step.Summary,
-			strings.Join(step.EditablePaths, ", "), strings.Join(step.CheckIDs, ", "),
-			strings.Join(workspaceFiles, ", "))
-		conversation, err := startToolConversation(
-			ctx, &client, profile, string(prompt), assignment,
-			filepath.Join(*candidateRoot, "workspace"), defaultRoleMCPTools("executor"), assets.Limits)
+			strings.Join(step.EditablePaths, ", "), strings.Join(allowedWriteDirs, ", "),
+			strings.Join(step.CheckIDs, ", "), strings.Join(workspaceFiles, ", "))
+		conversation := []inference.Message{
+			{Role: "system", Content: string(prompt)},
+			{Role: "user", Content: assignment},
+		}
+		conversation, err = runToolLoopScoped(
+			ctx, &client, profile, conversation,
+			filepath.Join(*candidateRoot, "workspace"), defaultRoleMCPTools("executor"), assets.Limits, stepScope)
 		if err != nil {
 			return fmt.Errorf("start work session for step %d: %w", stepNumber, err)
 		}
@@ -312,8 +332,8 @@ func runWork(args []string) error {
 					inference.Message{Role: "assistant", Content: sanitizeAttempt(result.Raw)},
 					inference.Message{Role: "user", Content: "Repair the work result. Controller errors:\n" + sanitizeAttempt([]byte(completeErr.Error()))},
 				)
-				conversation, err = runToolLoop(ctx, &client, profile, conversation,
-					filepath.Join(*candidateRoot, "workspace"), defaultRoleMCPTools("executor"), assets.Limits)
+				conversation, err = runToolLoopScoped(ctx, &client, profile, conversation,
+					filepath.Join(*candidateRoot, "workspace"), defaultRoleMCPTools("executor"), assets.Limits, stepScope)
 				if err != nil {
 					return err
 				}
@@ -349,8 +369,8 @@ func runWork(args []string) error {
 				inference.Message{Role: "assistant", Content: sanitizeAttempt(result.Raw)},
 				inference.Message{Role: "user", Content: "The isolated feedback checks did not pass. Fix the implementation using this evidence as data:\n" + feedback},
 			)
-			conversation, err = runToolLoop(ctx, &client, profile, conversation,
-				filepath.Join(*candidateRoot, "workspace"), defaultRoleMCPTools("executor"), assets.Limits)
+			conversation, err = runToolLoopScoped(ctx, &client, profile, conversation,
+				filepath.Join(*candidateRoot, "workspace"), defaultRoleMCPTools("executor"), assets.Limits, stepScope)
 			if err != nil {
 				return err
 			}
@@ -416,14 +436,23 @@ func startToolConversation(ctx context.Context, client *inference.Client, profil
 	return runToolLoop(ctx, client, profile, conversation, workspaceDir, allowed, limits)
 }
 
+type mcpToolScope struct {
+	allowedWriteDirs []string
+	frozenPaths      map[string]bool
+	suggestedFile    string
+	requireGoTest    bool
+	autoOverwrite    bool
+	firstRoundTool   string
+}
+
 func runToolLoop(ctx context.Context, client *inference.Client, profile config.Profile,
 	conversation []inference.Message, workspaceDir string, allowed []string, limits config.Limits) ([]inference.Message, error) {
-	return runToolLoopScoped(ctx, client, profile, conversation, workspaceDir, allowed, limits, "", "", false, false, "")
+	return runToolLoopScoped(ctx, client, profile, conversation, workspaceDir, allowed, limits, mcpToolScope{})
 }
 
 func runToolLoopScoped(ctx context.Context, client *inference.Client, profile config.Profile,
 	conversation []inference.Message, workspaceDir string, allowed []string, limits config.Limits,
-	allowedWriteDir, suggestedFile string, requireGoTest, autoOverwrite bool, firstRoundTool string) ([]inference.Message, error) {
+	scope mcpToolScope) ([]inference.Message, error) {
 	server, err := mcpserver.New(workspaceDir, mcpserver.DefaultLimits(), log.New(io.Discard, "", 0))
 	if err != nil {
 		return nil, err
@@ -433,14 +462,15 @@ func runToolLoopScoped(ctx context.Context, client *inference.Client, profile co
 		AllowedTools:   allowed,
 		MaxRounds:      limits.MaxModelRounds,
 		MaxToolCalls:   limits.MaxToolCalls,
-		FirstRoundTool: firstRoundTool,
+		FirstRoundTool: scope.firstRoundTool,
 		LocalExecutor: &localMCPExecutor{
-			server:          server,
-			workspaceDir:    workspaceDir,
-			allowedWriteDir: allowedWriteDir,
-			suggestedFile:   suggestedFile,
-			requireGoTest:   requireGoTest,
-			autoOverwrite:   autoOverwrite,
+			server:           server,
+			workspaceDir:     workspaceDir,
+			allowedWriteDirs: scope.allowedWriteDirs,
+			frozenPaths:      scope.frozenPaths,
+			suggestedFile:    scope.suggestedFile,
+			requireGoTest:    scope.requireGoTest,
+			autoOverwrite:    scope.autoOverwrite,
 		},
 	})
 	fmt.Fprintf(os.Stderr, "gossoon: MCP tool phase finished (%d tool call(s))\n", toolCalls)
