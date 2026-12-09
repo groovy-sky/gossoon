@@ -121,37 +121,47 @@ func runPlan(args []string) error {
 		toolDir := stripWorkspacePrefix(step.EditablePath)
 		targetRepoPath := step.EditablePath + fmt.Sprintf("/step_%02d_test.go", stepNumber)
 		targetToolPath := stripWorkspacePrefix(targetRepoPath)
-		assignment := fmt.Sprintf("%s\n\n## Approved Draft\n%s\n\n## Assigned Step\nnumber: %d\nsummary: %s\neditable_path: %s\ntool_directory: %s\ntarget_test_file: %s\nrequirements: %s",
-			taskText, draftText, stepNumber, step.Summary, step.EditablePath, toolDir, targetToolPath,
+		pkgName := inferGoPackageName(step.EditablePath)
+		assignment := fmt.Sprintf("%s\n\n## Approved Draft\n%s\n\n## Assigned Step\nnumber: %d\nsummary: %s\neditable_path: %s\ntool_directory: %s\ntarget_test_file: %s\npackage_name: %s\nrequirements: %s",
+			taskText, draftText, stepNumber, step.Summary, step.EditablePath, toolDir, targetToolPath, pkgName,
 			strings.Join(step.RequirementIDs, ", "))
-		conversation := []inference.Message{
-			{Role: "system", Content: string(testPrompt)},
-			{Role: "user", Content: assignment},
-		}
+		var lastErr error
 		for attempt := 1; attempt <= assets.Limits.MaxAttemptsPerStep; attempt++ {
-			firstRoundTool := ""
-			if attempt > 1 {
-				firstRoundTool = "coreutils_write_file"
+			userPrompt := assignment
+			if lastErr != nil {
+				userPrompt = fmt.Sprintf("%s\n\n## Previous Attempt Error\n%s\n\nCall coreutils_write_file now with path %q and a concise, syntactically valid Go test file in `package %s` that imports `\"testing\"` and defines at least one non-empty `func Test...(t *testing.T)` with assertions (`t.Errorf` or `t.Fatalf`). Do not write implementation-only code or `// +build ignore`.",
+					assignment, sanitizeAttempt([]byte(lastErr.Error())), targetToolPath, pkgName)
 			}
-			conversation, err = runToolLoopScoped(ctx, &client, profile, conversation,
-				*workspaceDir, defaultRoleMCPTools("planner"), assets.Limits,
+			conversation := []inference.Message{
+				{Role: "system", Content: string(testPrompt)},
+				{Role: "user", Content: userPrompt},
+			}
+			var execOutcome mcpToolOutcome
+			_, execOutcome, err = runToolLoopScopedWithOutcome(ctx, &client, profile, conversation,
+				*workspaceDir, []string{"write_file"}, assets.Limits,
 				mcpToolScope{
 					allowedWriteDirs: []string{toolDir},
 					suggestedFile:    targetToolPath,
 					requireGoTest:    true,
 					autoOverwrite:    true,
-					firstRoundTool:   firstRoundTool,
+					firstRoundTool:   "coreutils_write_file",
+					maxRounds:        1,
 				})
 			if err != nil {
 				return fmt.Errorf("test session for step %d: %w", stepNumber, err)
 			}
 			stepResult, completeErr := detectWrittenStepTest(*workspaceDir, step, usedPaths, workspaceBefore, targetToolPath)
+			if completeErr != nil && execOutcome.lastRejectErr != nil {
+				completeErr = execOutcome.lastRejectErr
+			}
 			artifactPayload := map[string]any{"result": stepResult}
 			if stepResult.Path != "" {
 				rel := strings.TrimPrefix(stepResult.Path, "workspace/")
 				if content, readErr := os.ReadFile(filepath.Join(*workspaceDir, filepath.FromSlash(rel))); readErr == nil {
 					artifactPayload["file_content"] = string(content)
 				}
+			} else if execOutcome.lastRejectedContent != "" {
+				artifactPayload["rejected_content"] = execOutcome.lastRejectedContent
 			}
 			rawResult, _ := json.Marshal(artifactPayload)
 			if err := writeAttemptArtifact(*outputDir, fmt.Sprintf("step-%02d-test", stepNumber), attempt, rawResult, completeErr); err != nil {
@@ -173,11 +183,7 @@ func runPlan(args []string) error {
 			}
 			fmt.Fprintf(os.Stderr, "gossoon: step %d/%d test attempt %d/%d failed: %v\n",
 				stepNumber, len(draft.Steps), attempt, assets.Limits.MaxAttemptsPerStep, completeErr)
-			conversation = append(conversation, inference.Message{
-				Role: "user",
-				Content: fmt.Sprintf("Repair the test file for this step. Controller errors:\n%s\nCall coreutils_write_file now with path %q (set overwrite: true if updating it) and complete runnable Go test code.",
-					sanitizeAttempt([]byte(completeErr.Error())), targetToolPath),
-			})
+			lastErr = completeErr
 		}
 	}
 	contract, err := contracts.BuildContract(task, draft, results, *workspaceDir, verification.IDs())
@@ -443,6 +449,12 @@ type mcpToolScope struct {
 	requireGoTest    bool
 	autoOverwrite    bool
 	firstRoundTool   string
+	maxRounds        int
+}
+
+type mcpToolOutcome struct {
+	lastRejectErr       error
+	lastRejectedContent string
 }
 
 func runToolLoop(ctx context.Context, client *inference.Client, profile config.Profile,
@@ -453,28 +465,62 @@ func runToolLoop(ctx context.Context, client *inference.Client, profile config.P
 func runToolLoopScoped(ctx context.Context, client *inference.Client, profile config.Profile,
 	conversation []inference.Message, workspaceDir string, allowed []string, limits config.Limits,
 	scope mcpToolScope) ([]inference.Message, error) {
+	messages, _, err := runToolLoopScopedWithOutcome(ctx, client, profile, conversation, workspaceDir, allowed, limits, scope)
+	return messages, err
+}
+
+func runToolLoopScopedWithOutcome(ctx context.Context, client *inference.Client, profile config.Profile,
+	conversation []inference.Message, workspaceDir string, allowed []string, limits config.Limits,
+	scope mcpToolScope) ([]inference.Message, mcpToolOutcome, error) {
 	server, err := mcpserver.New(workspaceDir, mcpserver.DefaultLimits(), log.New(io.Discard, "", 0))
 	if err != nil {
-		return nil, err
+		return nil, mcpToolOutcome{}, err
+	}
+	maxRounds := limits.MaxModelRounds
+	if scope.maxRounds > 0 && scope.maxRounds < maxRounds {
+		maxRounds = scope.maxRounds
+	}
+	executor := &localMCPExecutor{
+		server:           server,
+		workspaceDir:     workspaceDir,
+		allowedWriteDirs: scope.allowedWriteDirs,
+		frozenPaths:      scope.frozenPaths,
+		suggestedFile:    scope.suggestedFile,
+		requireGoTest:    scope.requireGoTest,
+		autoOverwrite:    scope.autoOverwrite,
 	}
 	messages, toolCalls, err := client.RunToolLoop(ctx, profile, conversation, inference.ToolLoopOptions{
 		Prefix:         "coreutils_",
 		AllowedTools:   allowed,
-		MaxRounds:      limits.MaxModelRounds,
+		MaxRounds:      maxRounds,
 		MaxToolCalls:   limits.MaxToolCalls,
 		FirstRoundTool: scope.firstRoundTool,
-		LocalExecutor: &localMCPExecutor{
-			server:           server,
-			workspaceDir:     workspaceDir,
-			allowedWriteDirs: scope.allowedWriteDirs,
-			frozenPaths:      scope.frozenPaths,
-			suggestedFile:    scope.suggestedFile,
-			requireGoTest:    scope.requireGoTest,
-			autoOverwrite:    scope.autoOverwrite,
-		},
+		LocalExecutor:  executor,
 	})
 	fmt.Fprintf(os.Stderr, "gossoon: MCP tool phase finished (%d tool call(s))\n", toolCalls)
-	return messages, err
+	return messages, mcpToolOutcome{
+		lastRejectErr:       executor.lastRejectErr,
+		lastRejectedContent: executor.lastRejectedContent,
+	}, err
+}
+
+func inferGoPackageName(editablePath string) string {
+	clean := filepath.ToSlash(filepath.Clean(editablePath))
+	if clean == "" || clean == "." || clean == "workspace" {
+		return "main"
+	}
+	base := filepath.Base(clean)
+	var b strings.Builder
+	for i, r := range base {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || r == '_' || (i > 0 && r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		}
+	}
+	name := strings.ToLower(b.String())
+	if name == "" {
+		return "main"
+	}
+	return name
 }
 
 func detectWrittenStepTest(workspaceRoot string, step contracts.DraftStep,

@@ -302,13 +302,15 @@ func defaultRoleMCPTools(role string) []string {
 }
 
 type localMCPExecutor struct {
-	server           *mcpserver.Server
-	workspaceDir     string
-	allowedWriteDirs []string
-	frozenPaths      map[string]bool
-	suggestedFile    string
-	requireGoTest    bool
-	autoOverwrite    bool
+	server              *mcpserver.Server
+	workspaceDir        string
+	allowedWriteDirs    []string
+	frozenPaths         map[string]bool
+	suggestedFile       string
+	requireGoTest       bool
+	autoOverwrite       bool
+	lastRejectErr       error
+	lastRejectedContent string
 }
 
 func (e *localMCPExecutor) DiscoverTools(_ context.Context, prefix string, allowed []string) ([]any, error) {
@@ -353,6 +355,15 @@ func (e *localMCPExecutor) ExecuteTool(ctx context.Context, name, rawArgs string
 		toolName, params, e.workspaceDir, e.allowedWriteDirs, e.frozenPaths, e.suggestedFile, e.requireGoTest, e.autoOverwrite,
 	)
 	if scopeErr != nil {
+		e.lastRejectErr = scopeErr
+		if toolName == "write_file" {
+			var parsed map[string]any
+			if err := json.Unmarshal(params, &parsed); err == nil {
+				if content, ok := parsed["content"].(string); ok {
+					e.lastRejectedContent = content
+				}
+			}
+		}
 		fmt.Fprintf(os.Stderr, "gossoon: tool %s path=%q rejected=%s\n", toolName, loggedPath, scopeErr.Error())
 		return "", scopeErr
 	}

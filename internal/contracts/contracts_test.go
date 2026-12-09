@@ -57,6 +57,15 @@ func TestContractValidationRejectsNonGoPlaceholderTestFile(t *testing.T) {
 	}
 }
 
+func TestValidateGoTestRejectsIgnoreBuildTag(t *testing.T) {
+	for _, header := range []string{"// +build ignore\n\n", "//go:build ignore\n\n"} {
+		content := header + "package fixture\n\nimport \"testing\"\n\nfunc TestIgnored(t *testing.T) { t.Helper() }\n"
+		if err := ValidateGoTest("workspace/fixture/step_01_test.go", content); err == nil {
+			t.Fatalf("expected ignore build tag %q to be rejected", header)
+		}
+	}
+}
+
 func TestDraftRequiresEveryRequirement(t *testing.T) {
 	task := Task{TaskID: "fixture", Requirements: []string{"one", "two"}, SourceRevision: "abc"}
 	draft := Draft{

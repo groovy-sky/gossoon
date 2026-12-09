@@ -58,8 +58,6 @@ func TestRunPlanWritesTestFileAndAssemblesContract(t *testing.T) {
 						"function": map[string]any{"name": "coreutils_write_file", "arguments": string(arguments)},
 					},
 				}))
-			case 4:
-				_ = json.NewEncoder(w).Encode(modelResponse("test written", "stop", nil))
 			default:
 				t.Errorf("unexpected completion call %d", calls)
 				http.Error(w, "unexpected completion", http.StatusInternalServerError)
@@ -97,8 +95,110 @@ func TestRunPlanWritesTestFileAndAssemblesContract(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(workspace, "greeter", "greeter_test.go")); err != nil {
 		t.Fatal(err)
 	}
+	if calls != 3 {
+		t.Fatalf("completion calls = %d, want 3", calls)
+	}
+}
+
+func TestRunPlanRetriesWithFreshPromptAfterRejectedGoTest(t *testing.T) {
+	repoRoot := filepath.Clean(filepath.Join("..", ".."))
+	dir := t.TempDir()
+	workspace := filepath.Join(dir, "workspace")
+	artifacts := filepath.Join(dir, "artifacts")
+	if err := os.MkdirAll(workspace, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	taskPath := filepath.Join(dir, "task.json")
+	task := contracts.Task{
+		TaskID: "fixture", Requirements: []string{"Return a greeting."},
+		SourceRevision: strings.Repeat("a", 40),
+	}
+	writeTestJSON(t, taskPath, task)
+
+	calls := 0
+	badSource := "package greeter\n\nfunc Greet() string { return \"hi\" }\n"
+	goodSource := "package greeter\n\nimport \"testing\"\n\nfunc TestGreet(t *testing.T) {\n\tif false {\n\t\tt.Fatal(\"unreachable\")\n\t}\n}\n"
+	var retryPrompt string
+	var retryMessageCount int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/apply-template":
+			_ = json.NewEncoder(w).Encode(map[string]any{"prompt": "rendered"})
+		case "/tokenize":
+			_ = json.NewEncoder(w).Encode(map[string]any{"tokens": []int{1, 2, 3}})
+		case "/v1/chat/completions":
+			calls++
+			var req struct {
+				Messages []struct {
+					Role    string `json:"role"`
+					Content string `json:"content"`
+				} `json:"messages"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			switch calls {
+			case 1:
+				_ = json.NewEncoder(w).Encode(modelResponse("draft ready", "stop", nil))
+			case 2:
+				_ = json.NewEncoder(w).Encode(modelResponse(`{"schema_version":1,"steps":[{"summary":"Implement greeting","editable_path":"workspace/greeter","requirement_ids":["R1"]}]}`, "stop", nil))
+			case 3:
+				arguments, _ := json.Marshal(map[string]any{
+					"path": "greeter/step_01_test.go", "content": badSource,
+				})
+				_ = json.NewEncoder(w).Encode(modelResponse("", "tool_calls", []any{
+					map[string]any{
+						"id": "write_bad", "type": "function",
+						"function": map[string]any{"name": "coreutils_write_file", "arguments": string(arguments)},
+					},
+				}))
+			case 4:
+				retryMessageCount = len(req.Messages)
+				if len(req.Messages) > 1 {
+					retryPrompt = req.Messages[1].Content
+				}
+				arguments, _ := json.Marshal(map[string]any{
+					"path": "greeter/step_01_test.go", "content": goodSource,
+				})
+				_ = json.NewEncoder(w).Encode(modelResponse("", "tool_calls", []any{
+					map[string]any{
+						"id": "write_good", "type": "function",
+						"function": map[string]any{"name": "coreutils_write_file", "arguments": string(arguments)},
+					},
+				}))
+			default:
+				t.Errorf("unexpected completion call %d", calls)
+				http.Error(w, "unexpected completion", http.StatusInternalServerError)
+			}
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	if err := runPlan([]string{
+		"--root", repoRoot,
+		"--endpoint", server.URL,
+		"--task", taskPath,
+		"--workspace-dir", workspace,
+		"--artifacts", artifacts,
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if calls != 4 {
 		t.Fatalf("completion calls = %d, want 4", calls)
+	}
+	if retryMessageCount != 2 {
+		t.Fatalf("retry message count = %d, want 2 (fresh conversation)", retryMessageCount)
+	}
+	if !strings.Contains(retryPrompt, "contains no runnable Go test") {
+		t.Fatalf("retry prompt did not surface write_file rejection error: %s", retryPrompt)
+	}
+	attempt1, err := os.ReadFile(filepath.Join(artifacts, "step-01-test-attempt-01.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(attempt1), "contains no runnable Go test") || !strings.Contains(string(attempt1), "rejected_content") {
+		t.Fatalf("attempt 1 artifact did not capture rejection details: %s", attempt1)
 	}
 }
 

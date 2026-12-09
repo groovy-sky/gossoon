@@ -197,14 +197,34 @@ func hasRunnableGoTest(file *ast.File) bool {
 
 func ValidateGoTest(filename, content string) error {
 	fset := token.NewFileSet()
-	parsed, err := parser.ParseFile(fset, filename, content, 0)
+	parsed, err := parser.ParseFile(fset, filename, content, parser.ParseComments)
 	if err != nil {
 		return fmt.Errorf("invalid Go source: %w", err)
 	}
-	if strings.HasSuffix(filename, "_test.go") && !hasRunnableGoTest(parsed) {
-		return fmt.Errorf("contains no runnable Go test")
+	if strings.HasSuffix(filename, "_test.go") {
+		if hasIgnoreBuildTag(parsed) {
+			return fmt.Errorf("contains ignore build tag")
+		}
+		if !hasRunnableGoTest(parsed) {
+			return fmt.Errorf("contains no runnable Go test")
+		}
 	}
 	return nil
+}
+
+func hasIgnoreBuildTag(file *ast.File) bool {
+	for _, group := range file.Comments {
+		if group.Pos() >= file.Package {
+			continue
+		}
+		for _, comment := range group.List {
+			text := strings.TrimSpace(strings.TrimPrefix(comment.Text, "//"))
+			if text == "go:build ignore" || text == "+build ignore" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Normalize canonicalizes authoritative task metadata on a decoded contract.
