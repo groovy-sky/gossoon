@@ -6,8 +6,11 @@ import (
 	"go/parser"
 	"go/token"
 	"path"
+	"strconv"
 	"strings"
 )
+
+const repoModulePath = "github.com/groovy-sky/gossoon"
 
 type Task struct {
 	TaskID         string   `json:"task_id"`
@@ -201,6 +204,9 @@ func ValidateGoTest(filename, content string) error {
 	if err != nil {
 		return fmt.Errorf("invalid Go source: %w", err)
 	}
+	if err := validateImports(parsed); err != nil {
+		return err
+	}
 	if strings.HasSuffix(filename, "_test.go") {
 		if hasIgnoreBuildTag(parsed) {
 			return fmt.Errorf("contains ignore build tag")
@@ -210,6 +216,29 @@ func ValidateGoTest(filename, content string) error {
 		}
 	}
 	return nil
+}
+
+// validateImports rejects third-party imports: the verifier runs offline and the
+// module declares no requirements, so such tests cannot build or pass tidy checks.
+func validateImports(file *ast.File) error {
+	for _, spec := range file.Imports {
+		importPath, err := strconv.Unquote(spec.Path.Value)
+		if err != nil {
+			return fmt.Errorf("invalid import path %s: %w", spec.Path.Value, err)
+		}
+		if isThirdPartyImport(importPath) {
+			return fmt.Errorf("imports non-standard-library package %q; use only the Go standard library", importPath)
+		}
+	}
+	return nil
+}
+
+func isThirdPartyImport(importPath string) bool {
+	if importPath == repoModulePath || strings.HasPrefix(importPath, repoModulePath+"/") {
+		return false
+	}
+	first, _, _ := strings.Cut(importPath, "/")
+	return strings.Contains(first, ".")
 }
 
 func hasIgnoreBuildTag(file *ast.File) bool {

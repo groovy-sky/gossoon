@@ -66,6 +66,21 @@ func TestValidateGoTestRejectsIgnoreBuildTag(t *testing.T) {
 	}
 }
 
+func TestValidateGoTestImportsStandardLibraryOnly(t *testing.T) {
+	const testifyImport = "package game\n\nimport (\n\t\"testing\"\n\t\"github.com/stretchr/testify/assert\"\n)\n\nfunc TestFall(t *testing.T) { assert.True(t, true) }\n"
+	const stdlibOnly = "package game\n\nimport (\n\t\"strings\"\n\t\"testing\"\n)\n\nfunc TestFall(t *testing.T) { _ = strings.ToUpper(\"a\") }\n"
+	const moduleLocal = "package test\n\nimport (\n\t\"testing\"\n\n\tgame \"github.com/groovy-sky/gossoon/workspace/tetris/game\"\n)\n\nfunc TestFall(t *testing.T) { _ = game.Name }\n"
+	if err := ValidateGoTest("workspace/tetris/game/step_02_test.go", testifyImport); err == nil {
+		t.Fatal("expected third-party import to be rejected")
+	}
+	if err := ValidateGoTest("workspace/tetris/game/step_02_test.go", stdlibOnly); err != nil {
+		t.Fatalf("stdlib-only test rejected: %v", err)
+	}
+	if err := ValidateGoTest("workspace/tetris/test/step_07_test.go", moduleLocal); err != nil {
+		t.Fatalf("module-local import rejected: %v", err)
+	}
+}
+
 func TestDraftRequiresEveryRequirement(t *testing.T) {
 	task := Task{TaskID: "fixture", Requirements: []string{"one", "two"}, SourceRevision: "abc"}
 	draft := Draft{
