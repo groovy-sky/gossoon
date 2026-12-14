@@ -8,7 +8,10 @@
    summaries, editable paths, and requirement IDs.
 3. The controller assigns every step/test ID and trusted check ID.
 4. One fresh planner session writes exactly one acceptance-test file for each
-   step. The controller reads the file from disk and assembles `contract.json`.
+   step (including Go `os.ReadFile` assertions for documentation/non-code
+   steps). Rejected Go tests are fed back with line numbers on retry so the
+   planner can repair syntax or validation errors directly. The controller
+   reads the file from disk and assembles `contract.json`.
 5. One `agent.yml` workflow handles `gossoon:plan` and `gossoon:approved`.
 6. The work command uses a fresh implementation session per step, with a
    networkless verifier feedback loop inside the same job.

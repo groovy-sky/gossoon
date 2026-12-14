@@ -310,6 +310,7 @@ type localMCPExecutor struct {
 	requireGoTest       bool
 	autoOverwrite       bool
 	lastRejectErr       error
+	lastRejectedPath    string
 	lastRejectedContent string
 }
 
@@ -356,6 +357,7 @@ func (e *localMCPExecutor) ExecuteTool(ctx context.Context, name, rawArgs string
 	)
 	if scopeErr != nil {
 		e.lastRejectErr = scopeErr
+		e.lastRejectedPath = loggedPath
 		if toolName == "write_file" {
 			var parsed map[string]any
 			if err := json.Unmarshal(params, &parsed); err == nil {
@@ -454,7 +456,11 @@ func normalizeMCPToolParams(
 			clean := filepath.ToSlash(filepath.Clean(target))
 			if requireGoTest {
 				if !strings.HasSuffix(clean, "_test.go") {
-					return raw, loggedPath, fmt.Errorf("planner test path %q must end with _test.go", target)
+					hint := ""
+					if suggestedFile != "" {
+						hint = fmt.Sprintf("; write the Go acceptance test to %q instead (for documentation or non-code steps, read and verify the target file with os.ReadFile)", suggestedFile)
+					}
+					return raw, loggedPath, fmt.Errorf("planner test path %q must end with _test.go%s", target, hint)
 				}
 				content, _ := args["content"].(string)
 				if err := contracts.ValidateGoTest(clean, content); err != nil {

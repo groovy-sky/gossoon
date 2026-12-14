@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"net/http"
@@ -193,12 +194,49 @@ func TestRunPlanRetriesWithFreshPromptAfterRejectedGoTest(t *testing.T) {
 	if !strings.Contains(retryPrompt, "contains no runnable Go test") {
 		t.Fatalf("retry prompt did not surface write_file rejection error: %s", retryPrompt)
 	}
+	if !strings.Contains(retryPrompt, "## Previous Rejected File (greeter/step_01_test.go)") ||
+		!strings.Contains(retryPrompt, "1: package greeter") ||
+		!strings.Contains(retryPrompt, "3: func Greet()") {
+		t.Fatalf("retry prompt did not include line-numbered rejected Go test: %s", retryPrompt)
+	}
 	attempt1, err := os.ReadFile(filepath.Join(artifacts, "step-01-test-attempt-01.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(attempt1), "contains no runnable Go test") || !strings.Contains(string(attempt1), "rejected_content") {
 		t.Fatalf("attempt 1 artifact did not capture rejection details: %s", attempt1)
+	}
+}
+
+func TestBuildPlannerTestPromptHandlesNonGoAndSyntaxRetries(t *testing.T) {
+	docPrompt := buildPlannerTestPrompt(
+		"assignment", "tetris/step_06_test.go", "tetris",
+		errors.New(`planner test path "tetris/README.md" must end with _test.go`),
+		"tetris/README.md", "# Tetris\nRun with `go run ./workspace/tetris/cmd/tetris`\n",
+	)
+	if strings.Contains(docPrompt, "## Previous Rejected File") || strings.Contains(docPrompt, "# Tetris") {
+		t.Fatalf("non-Go rejected content should not be echoed into Go test retry prompt: %s", docPrompt)
+	}
+	if !strings.Contains(docPrompt, `Do NOT write "tetris/README.md" directly`) || !strings.Contains(docPrompt, "os.ReadFile") {
+		t.Fatalf("doc retry prompt missing non-Go test guidance: %s", docPrompt)
+	}
+
+	largeContent := strings.Repeat("package tetris\n", 400)
+	syntaxPrompt := buildPlannerTestPrompt(
+		"assignment", "tetris/step_06_test.go", "tetris",
+		errors.New(`invalid Go test in "tetris/step_06_test.go": string literal not terminated`),
+		"tetris/step_06_test.go", largeContent,
+	)
+	if !strings.Contains(syntaxPrompt, "## Previous Rejected File (tetris/step_06_test.go)") ||
+		!strings.Contains(syntaxPrompt, "1: package tetris") ||
+		!strings.Contains(syntaxPrompt, "omitted") {
+		t.Fatalf("syntax retry prompt did not include bounded line-numbered content: %s", syntaxPrompt)
+	}
+
+	raw, _ := json.Marshal(map[string]any{"path": "tetris/README.md", "content": "# Tetris"})
+	_, _, err := normalizeMCPToolParams("write_file", raw, "", []string{"tetris"}, nil, "tetris/step_06_test.go", true, true)
+	if err == nil || !strings.Contains(err.Error(), "tetris/step_06_test.go") || !strings.Contains(err.Error(), "os.ReadFile") {
+		t.Fatalf("expected non-Go test rejection to suggest target test file and os.ReadFile, got: %v", err)
 	}
 }
 

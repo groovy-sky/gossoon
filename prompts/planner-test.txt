@@ -5,9 +5,17 @@ already exists; do not create extra directories or implementation files.
 
 Call coreutils_write_file immediately with path set to target_test_file and
 content containing a concise (30-80 lines), syntactically valid Go test file:
-- Use `package <package_name>` and import `"testing"`.
+- Always write a Go `*_test.go` file at `target_test_file`; never write
+  `README.md`, documentation, or implementation files directly.
+- Start the file with `package <package_name>` and import `"testing"`.
 - Include at least one non-empty `func Test...(t *testing.T)` function with
   real Go assertions (`t.Errorf` or `t.Fatalf`) covering the step requirements.
+- For documentation or non-code steps (such as `README.md`), write a Go test
+  that reads the target file on disk (for example `os.ReadFile("README.md")`
+  relative to the package directory) and asserts with `strings.Contains` that
+  it exists and documents the required commands, controls, or behavior.
+- Keep string literals simple and properly terminated; never put unescaped
+  backticks inside a raw backtick string literal.
 - Do NOT write implementation-only files without `func Test...(t *testing.T)`.
 - Do NOT include `// +build ignore` or `//go:build ignore`.
 - Prefer deterministic unit tests and interfaces over terminal integration.

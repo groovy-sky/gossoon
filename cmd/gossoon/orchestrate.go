@@ -126,12 +126,10 @@ func runPlan(args []string) error {
 			taskText, draftText, stepNumber, step.Summary, step.EditablePath, toolDir, targetToolPath, pkgName,
 			strings.Join(step.RequirementIDs, ", "))
 		var lastErr error
+		var lastRejectedPath string
+		var lastRejectedContent string
 		for attempt := 1; attempt <= assets.Limits.MaxAttemptsPerStep; attempt++ {
-			userPrompt := assignment
-			if lastErr != nil {
-				userPrompt = fmt.Sprintf("%s\n\n## Previous Attempt Error\n%s\n\nCall coreutils_write_file now with path %q and a concise, syntactically valid Go test file in `package %s` that imports `\"testing\"` and defines at least one non-empty `func Test...(t *testing.T)` with assertions (`t.Errorf` or `t.Fatalf`). Do not write implementation-only code or `// +build ignore`.",
-					assignment, sanitizeAttempt([]byte(lastErr.Error())), targetToolPath, pkgName)
-			}
+			userPrompt := buildPlannerTestPrompt(assignment, targetToolPath, pkgName, lastErr, lastRejectedPath, lastRejectedContent)
 			conversation := []inference.Message{
 				{Role: "system", Content: string(testPrompt)},
 				{Role: "user", Content: userPrompt},
@@ -184,6 +182,8 @@ func runPlan(args []string) error {
 			fmt.Fprintf(os.Stderr, "gossoon: step %d/%d test attempt %d/%d failed: %v\n",
 				stepNumber, len(draft.Steps), attempt, assets.Limits.MaxAttemptsPerStep, completeErr)
 			lastErr = completeErr
+			lastRejectedPath = execOutcome.lastRejectedPath
+			lastRejectedContent = execOutcome.lastRejectedContent
 		}
 	}
 	contract, err := contracts.BuildContract(task, draft, results, *workspaceDir, verification.IDs())
@@ -454,6 +454,7 @@ type mcpToolScope struct {
 
 type mcpToolOutcome struct {
 	lastRejectErr       error
+	lastRejectedPath    string
 	lastRejectedContent string
 }
 
@@ -500,6 +501,7 @@ func runToolLoopScopedWithOutcome(ctx context.Context, client *inference.Client,
 	fmt.Fprintf(os.Stderr, "gossoon: MCP tool phase finished (%d tool call(s))\n", toolCalls)
 	return messages, mcpToolOutcome{
 		lastRejectErr:       executor.lastRejectErr,
+		lastRejectedPath:    executor.lastRejectedPath,
 		lastRejectedContent: executor.lastRejectedContent,
 	}, err
 }
@@ -939,6 +941,50 @@ func writeAttemptArtifact(dir, name string, attempt int, raw []byte, resultErr e
 func feedbackEvidenceJSON(report evidence.Report) []byte {
 	data, _ := json.Marshal(report)
 	return data
+}
+
+const maxRejectedTestFeedbackBytes = 4 << 10
+
+func buildPlannerTestPrompt(assignment, targetToolPath, pkgName string, lastErr error, lastRejectedPath, lastRejectedContent string) string {
+	if lastErr == nil {
+		return assignment
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s\n\n## Previous Attempt Error\n%s", assignment, sanitizeAttempt([]byte(lastErr.Error())))
+	if strings.HasSuffix(lastRejectedPath, "_test.go") && strings.TrimSpace(lastRejectedContent) != "" {
+		fmt.Fprintf(&b, "\n\n## Previous Rejected File (%s)\n%s",
+			lastRejectedPath, formatRejectedGoTestForRetry(lastRejectedContent))
+		fmt.Fprintf(&b, "\n\nRepair the reported error in the Go test above and call coreutils_write_file now with path %q. The file must start with `package %s`, import `\"testing\"`, use only the Go standard library, and define at least one non-empty `func Test...(t *testing.T)` with assertions (`t.Errorf` or `t.Fatalf`). Do not write implementation-only code or `// +build ignore`.",
+			targetToolPath, pkgName)
+		return b.String()
+	}
+	if lastRejectedPath != "" && !strings.HasSuffix(lastRejectedPath, "_test.go") {
+		fmt.Fprintf(&b, "\n\nDo NOT write %q directly. For documentation or non-code steps, write a Go test file at %q in `package %s` that reads the target file on disk (for example `os.ReadFile`) and asserts the required content with `t.Errorf` or `t.Fatalf`.",
+			lastRejectedPath, targetToolPath, pkgName)
+		return b.String()
+	}
+	fmt.Fprintf(&b, "\n\nCall coreutils_write_file now with path %q and a concise, syntactically valid Go test file in `package %s` that imports `\"testing\"` and defines at least one non-empty `func Test...(t *testing.T)` with assertions (`t.Errorf` or `t.Fatalf`). Do not write implementation-only code or `// +build ignore`.",
+		targetToolPath, pkgName)
+	return b.String()
+}
+
+func formatRejectedGoTestForRetry(content string) string {
+	normalized := strings.ReplaceAll(content, "\r\n", "\n")
+	lines := strings.Split(normalized, "\n")
+	var b strings.Builder
+	truncated := false
+	for i, line := range lines {
+		entry := fmt.Sprintf("%d: %s\n", i+1, line)
+		if b.Len()+len(entry) > maxRejectedTestFeedbackBytes {
+			truncated = true
+			break
+		}
+		b.WriteString(entry)
+	}
+	if truncated {
+		b.WriteString("... earlier or remaining rejected test lines omitted ...")
+	}
+	return inference.SanitizePromptInput("", []byte(strings.TrimRight(b.String(), "\n")), nil)
 }
 
 func sanitizeAttempt(data []byte) string {
