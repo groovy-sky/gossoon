@@ -857,7 +857,7 @@ func feedbackDockerArgs(cidFile, uid, candidateRoot, inputDir, outDir, verifierI
 		"--read-only",
 		"--cap-drop=ALL",
 		"--security-opt=no-new-privileges",
-		"--tmpfs", "/tmp:rw,nosuid,nodev",
+		"--tmpfs", "/tmp:rw,exec,nosuid,nodev",
 		"--env", "GOCACHE=/tmp/go-cache",
 		"--env", "GOMODCACHE=/tmp/go-mod",
 		"--env", "GOTOOLCHAIN=local",

@@ -468,7 +468,11 @@ func TestFeedbackDockerArgsUsesAbsoluteVolumePaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	volumeCount := 0
+	hasExecTmpfs := false
 	for i := 0; i < len(args)-1; i++ {
+		if args[i] == "--tmpfs" && args[i+1] == "/tmp:rw,exec,nosuid,nodev" {
+			hasExecTmpfs = true
+		}
 		if args[i] != "--volume" {
 			continue
 		}
@@ -480,6 +484,9 @@ func TestFeedbackDockerArgsUsesAbsoluteVolumePaths(t *testing.T) {
 	}
 	if volumeCount != 3 {
 		t.Fatalf("volume count = %d, want 3", volumeCount)
+	}
+	if !hasExecTmpfs {
+		t.Fatalf("expected --tmpfs /tmp:rw,exec,nosuid,nodev in docker args: %v", args)
 	}
 }
 

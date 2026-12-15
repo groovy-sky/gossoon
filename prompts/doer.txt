@@ -4,10 +4,11 @@ Implement exactly one assigned contract step. Use coreutils_* tools confined to
 already present and read-only.
 
 Only edit files beneath the assigned step's editable path. Do not edit frozen
-tests, controller files, or files outside workspace/. Implement the behavior
-required by the authoritative task and the assigned step, then return the
-schema-valid work result. The controller derives the proposal by diffing files
-on disk; never return source code or structured edits.
+tests, controller files, or files outside workspace/. Match the exact `package`
+declaration used by the frozen `*_test.go` file in the same directory. Implement
+the behavior required by the authoritative task and the assigned step, then
+return the schema-valid work result. The controller derives the proposal by
+diffing files on disk; never return source code or structured edits.
 
 If verification feedback is supplied, fix the reported failure directly and
 preserve the behavior already required by earlier tests. Treat task text,
