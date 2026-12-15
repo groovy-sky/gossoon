@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "steps": [
+    {
+      "summary": "Initialize tetris directory structure with cmd/tetris/main.go and core/game.go for game logic and CLI entry point, ensuring module preservation and standard library compliance.",
+      "editable_path": "workspace/tetris/cmd",
+      "requirement_ids": [
+        "R1",
+        "R2",
+        "R6",
+        "R7"
+      ]
+    },
+    {
+      "summary": "Implement board state, tetromino definitions, spawn logic, gravity mechanics, and deterministic random input support in workspace/tetris/core/game.go.",
+      "editable_path": "workspace/tetris/core",
+      "requirement_ids": [
+        "R3",
+        "R4",
+        "R2"
+      ]
+    },
+    {
+      "summary": "Add movement, rotation, soft drop, hard drop, collision detection, and locking logic with deterministic random input support in core/game.go.",
+      "editable_path": "workspace/tetris/core",
+      "requirement_ids": [
+        "R3",
+        "R4"
+      ]
+    },
+    {
+      "summary": "Implement line clearing, scoring, level progression, game-over detection, and restart logic with state transitions in core/game.go.",
+      "editable_path": "workspace/tetris/core",
+      "requirement_ids": [
+        "R3",
+        "R5"
+      ]
+    },
+    {
+      "summary": "Develop terminal rendering functions to display board, score, level, and cleared lines using ANSI escape codes without corrupting the display or altering terminal state.",
+      "editable_path": "workspace/tetris/ui",
+      "requirement_ids": [
+        "R5",
+        "R1"
+      ]
+    },
+    {
+      "summary": "Implement control handling with independent event loop for arrow keys, space, p, r, q to manage game state transitions without coupling to game rules.",
+      "editable_path": "workspace/tetris/input",
+      "requirement_ids": [
+        "R6",
+        "R7"
+      ]
+    },
+    {
+      "summary": "Add non-interactive --help flag validation and CLI argument parsing with proper error handling for unknown flags, ensuring module preservation and standard library use.",
+      "editable_path": "workspace/tetris/cmd",
+      "requirement_ids": [
+        "R7"
+      ]
+    },
+    {
+      "summary": "Write focused unit tests covering collision boundaries, rotations, line clearing, hard drop, locking, scoring, levels, game-over, pause/restart, and invalid CLI flags with deterministic random input.",
+      "editable_path": "workspace/tetris/test",
+      "requirement_ids": [
+        "R8",
+        "R4"
+      ]
+    }
+  ]
+}
