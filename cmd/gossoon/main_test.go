@@ -439,6 +439,39 @@ func TestValidateStepWorkspaceChangesRejectsOtherPath(t *testing.T) {
 	}
 }
 
+func TestFeedbackDockerArgsUsesAbsoluteVolumePaths(t *testing.T) {
+	args, err := feedbackDockerArgs(
+		"artifacts/feedback-step-01-attempt-01/container-id",
+		"1000:1000",
+		"candidate",
+		"artifacts/feedback-step-01-attempt-01/input",
+		"artifacts/feedback-step-01-attempt-01/out",
+		"ghcr.io/groovy-sky/gossoon-verifier:latest",
+		"golang-cli-tetris",
+		strings.Repeat("a", 64),
+		1,
+		[]string{"go-test"},
+		config.Limits{CheckTimeoutSeconds: 60},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	volumeCount := 0
+	for i := 0; i < len(args)-1; i++ {
+		if args[i] != "--volume" {
+			continue
+		}
+		volumeCount++
+		hostPath, _, ok := strings.Cut(args[i+1], ":")
+		if !ok || !filepath.IsAbs(hostPath) {
+			t.Fatalf("volume %q does not use an absolute host path", args[i+1])
+		}
+	}
+	if volumeCount != 3 {
+		t.Fatalf("volume count = %d, want 3", volumeCount)
+	}
+}
+
 func TestRunVerifyRejectsCandidateTreeMutation(t *testing.T) {
 	root := t.TempDir()
 	contractPath := filepath.Join(t.TempDir(), "contract.json")

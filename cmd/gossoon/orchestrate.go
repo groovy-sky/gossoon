@@ -755,7 +755,15 @@ func unlockAcceptanceFiles(root string, contract contracts.Contract) error {
 
 func runFeedbackVerification(ctx context.Context, candidateRoot, contractPath, verifierImage, taskID string, step int,
 	checkIDs []string, attempt int, artifactDir string, limits config.Limits) (evidence.Report, string, error) {
-	feedbackDir := filepath.Join(artifactDir, fmt.Sprintf("feedback-step-%02d-attempt-%02d", step, attempt))
+	absCandidateRoot, err := filepath.Abs(candidateRoot)
+	if err != nil {
+		return evidence.Report{}, "", fmt.Errorf("resolve candidate root %q: %w", candidateRoot, err)
+	}
+	absArtifactDir, err := filepath.Abs(artifactDir)
+	if err != nil {
+		return evidence.Report{}, "", fmt.Errorf("resolve artifact dir %q: %w", artifactDir, err)
+	}
+	feedbackDir := filepath.Join(absArtifactDir, fmt.Sprintf("feedback-step-%02d-attempt-%02d", step, attempt))
 	if err := os.RemoveAll(feedbackDir); err != nil {
 		return evidence.Report{}, "", err
 	}
@@ -774,41 +782,15 @@ func runFeedbackVerification(ctx context.Context, candidateRoot, contractPath, v
 	if err := os.WriteFile(filepath.Join(inputDir, "contract.json"), contractData, 0o444); err != nil {
 		return evidence.Report{}, "", err
 	}
-	treeHash, err := evidence.HashTree(candidateRoot)
+	treeHash, err := evidence.HashTree(absCandidateRoot)
 	if err != nil {
 		return evidence.Report{}, "", err
 	}
 	uid := fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid())
 	cidFile := filepath.Join(feedbackDir, "container-id")
-	args := []string{
-		"run", "--rm",
-		"--cidfile", cidFile,
-		"--user", uid,
-		"--env", "HOME=/tmp",
-		"--network=none",
-		"--read-only",
-		"--cap-drop=ALL",
-		"--security-opt=no-new-privileges",
-		"--tmpfs", "/tmp:rw,nosuid,nodev",
-		"--env", "GOCACHE=/tmp/go-cache",
-		"--env", "GOMODCACHE=/tmp/go-mod",
-		"--env", "GOTOOLCHAIN=local",
-		"--env", "GOPROXY=off",
-		"--volume", candidateRoot + ":/src:rw",
-		"--volume", inputDir + ":/artifacts:ro",
-		"--volume", outDir + ":/out:rw",
-		"--entrypoint", "/usr/local/bin/gossoon",
-		verifierImage, "verify",
-		"--root", "/src",
-		"--checks", strings.Join(checkIDs, ","),
-		"--candidate-sha", treeHash,
-		"--contract", "/artifacts/contract.json",
-		"--task-id", taskID,
-		"--step", fmt.Sprint(step),
-		"--out", "/out/evidence.json",
-		"--timeout", (time.Duration(limits.CheckTimeoutSeconds) * time.Second).String(),
-		"--max-output", fmt.Sprint(1 << 20),
-		"--log-dir", "/out/logs",
+	args, err := feedbackDockerArgs(cidFile, uid, absCandidateRoot, inputDir, outDir, verifierImage, taskID, treeHash, step, checkIDs, limits)
+	if err != nil {
+		return evidence.Report{}, "", err
 	}
 	command := exec.CommandContext(ctx, "docker", args...)
 	defer stopDockerContainer(cidFile)
@@ -841,6 +823,52 @@ func runFeedbackVerification(ctx context.Context, candidateRoot, contractPath, v
 		}
 	}
 	return report, inference.SanitizePromptInput("", []byte(strings.TrimSpace(b.String())), nil), nil
+}
+
+func feedbackDockerArgs(cidFile, uid, candidateRoot, inputDir, outDir, verifierImage, taskID, treeHash string,
+	step int, checkIDs []string, limits config.Limits) ([]string, error) {
+	absCandidate, err := filepath.Abs(candidateRoot)
+	if err != nil {
+		return nil, fmt.Errorf("resolve candidate root %q: %w", candidateRoot, err)
+	}
+	absInput, err := filepath.Abs(inputDir)
+	if err != nil {
+		return nil, fmt.Errorf("resolve input dir %q: %w", inputDir, err)
+	}
+	absOut, err := filepath.Abs(outDir)
+	if err != nil {
+		return nil, fmt.Errorf("resolve output dir %q: %w", outDir, err)
+	}
+	return []string{
+		"run", "--rm",
+		"--cidfile", cidFile,
+		"--user", uid,
+		"--env", "HOME=/tmp",
+		"--network=none",
+		"--read-only",
+		"--cap-drop=ALL",
+		"--security-opt=no-new-privileges",
+		"--tmpfs", "/tmp:rw,nosuid,nodev",
+		"--env", "GOCACHE=/tmp/go-cache",
+		"--env", "GOMODCACHE=/tmp/go-mod",
+		"--env", "GOTOOLCHAIN=local",
+		"--env", "GOPROXY=off",
+		"--volume", absCandidate + ":/src:rw",
+		"--volume", absInput + ":/artifacts:ro",
+		"--volume", absOut + ":/out:rw",
+		"--entrypoint", "/usr/local/bin/gossoon",
+		verifierImage, "verify",
+		"--root", "/src",
+		"--checks", strings.Join(checkIDs, ","),
+		"--candidate-sha", treeHash,
+		"--contract", "/artifacts/contract.json",
+		"--task-id", taskID,
+		"--step", fmt.Sprint(step),
+		"--out", "/out/evidence.json",
+		"--timeout", (time.Duration(limits.CheckTimeoutSeconds) * time.Second).String(),
+		"--max-output", fmt.Sprint(1 << 20),
+		"--log-dir", "/out/logs",
+	}, nil
 }
 
 const maxFeedbackBytes = 12 << 10
