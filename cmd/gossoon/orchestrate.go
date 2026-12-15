@@ -954,6 +954,10 @@ func buildPlannerTestPrompt(assignment, targetToolPath, pkgName string, lastErr 
 	if strings.HasSuffix(lastRejectedPath, "_test.go") && strings.TrimSpace(lastRejectedContent) != "" {
 		fmt.Fprintf(&b, "\n\n## Previous Rejected File (%s)\n%s",
 			lastRejectedPath, formatRejectedGoTestForRetry(lastRejectedContent))
+		if strings.Contains(lastErr.Error(), "string literal not terminated") &&
+			!strings.Contains(lastErr.Error(), "raw string literal not terminated") {
+			fmt.Fprintf(&b, "\n\nNote: Go double-quoted `\"...\"` strings cannot contain raw newlines. Replace any multi-line `\"...\"` string with a backtick raw string literal (`` `...` ``) or `strings.Join([]string{...}, \"\\n\")` (remember that `\\n` inside JSON tool arguments becomes a real newline, so use `\\\\n` in JSON for an escaped newline inside `\"...\"`).")
+		}
 		fmt.Fprintf(&b, "\n\nRepair the reported error in the Go test above and call coreutils_write_file now with path %q. The file must start with `package %s`, import `\"testing\"`, use only the Go standard library, and define at least one non-empty `func Test...(t *testing.T)` with assertions (`t.Errorf` or `t.Fatalf`). Do not write implementation-only code or `// +build ignore`.",
 			targetToolPath, pkgName)
 		return b.String()

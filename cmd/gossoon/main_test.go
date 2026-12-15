@@ -229,14 +229,29 @@ func TestBuildPlannerTestPromptHandlesNonGoAndSyntaxRetries(t *testing.T) {
 	)
 	if !strings.Contains(syntaxPrompt, "## Previous Rejected File (tetris/step_06_test.go)") ||
 		!strings.Contains(syntaxPrompt, "1: package tetris") ||
-		!strings.Contains(syntaxPrompt, "omitted") {
-		t.Fatalf("syntax retry prompt did not include bounded line-numbered content: %s", syntaxPrompt)
+		!strings.Contains(syntaxPrompt, "omitted") ||
+		!strings.Contains(syntaxPrompt, "cannot contain raw newlines") {
+		t.Fatalf("syntax retry prompt did not include bounded line-numbered content and multiline string guidance: %s", syntaxPrompt)
 	}
 
 	raw, _ := json.Marshal(map[string]any{"path": "tetris/README.md", "content": "# Tetris"})
 	_, _, err := normalizeMCPToolParams("write_file", raw, "", []string{"tetris"}, nil, "tetris/step_06_test.go", true, true)
 	if err == nil || !strings.Contains(err.Error(), "tetris/step_06_test.go") || !strings.Contains(err.Error(), "os.ReadFile") {
 		t.Fatalf("expected non-Go test rejection to suggest target test file and os.ReadFile, got: %v", err)
+	}
+
+	multilineGo := "package render\n\nimport \"testing\"\n\nfunc TestBoard(t *testing.T) {\n\ts := \"line1\nline2\"\n\t_ = s\n}\n"
+	rawMultiline, _ := json.Marshal(map[string]any{"path": "tetris/render/step_04_test.go", "content": multilineGo})
+	_, _, err = normalizeMCPToolParams("write_file", rawMultiline, "", []string{"tetris/render"}, nil, "tetris/render/step_04_test.go", true, true)
+	if err == nil || !strings.Contains(err.Error(), "cannot span multiple lines") || strings.Contains(err.Error(), "comments-only stubs") {
+		t.Fatalf("expected targeted multiline string guidance without stub hint, got: %v", err)
+	}
+
+	noTestGo := "package render\n\nfunc Helper() {}\n"
+	rawNoTest, _ := json.Marshal(map[string]any{"path": "tetris/render/step_04_test.go", "content": noTestGo})
+	_, _, err = normalizeMCPToolParams("write_file", rawNoTest, "", []string{"tetris/render"}, nil, "tetris/render/step_04_test.go", true, true)
+	if err == nil || !strings.Contains(err.Error(), "func Test...(t *testing.T)") {
+		t.Fatalf("expected runnable Go test hint for stub-only file, got: %v", err)
 	}
 }
 

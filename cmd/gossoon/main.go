@@ -464,7 +464,7 @@ func normalizeMCPToolParams(
 				}
 				content, _ := args["content"].(string)
 				if err := contracts.ValidateGoTest(clean, content); err != nil {
-					return raw, loggedPath, fmt.Errorf("invalid Go test in %q: %w; include at least one non-empty func Test...(t *testing.T) with real Go assertions (not empty or comments-only stubs)", target, err)
+					return raw, loggedPath, formatGoTestRejection(target, err)
 				}
 			}
 			if autoOverwrite {
@@ -491,6 +491,32 @@ func normalizeMCPToolParams(
 		return raw, loggedPath, nil
 	}
 	return encoded, loggedPath, nil
+}
+
+func formatGoTestRejection(target string, err error) error {
+	if hint := goTestRejectionHint(err); hint != "" {
+		return fmt.Errorf("invalid Go test in %q: %w; %s", target, err, hint)
+	}
+	return fmt.Errorf("invalid Go test in %q: %w", target, err)
+}
+
+func goTestRejectionHint(err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := err.Error()
+	switch {
+	case strings.Contains(msg, "raw string literal not terminated"):
+		return "close every backtick raw string literal `...` and never nest backticks inside it; use double-quoted \"...\" strings instead"
+	case strings.Contains(msg, "string literal not terminated"):
+		return "Go double-quoted \"...\" strings cannot span multiple lines (in JSON tool arguments, \\n becomes a raw newline); use a backtick raw string `...` or strings.Join([]string{...}, \"\\n\") for multi-line text, or write \\\\n in JSON for a single-line escape"
+	case strings.Contains(msg, "contains no runnable Go test"):
+		return "include at least one non-empty func Test...(t *testing.T) with real Go assertions (not empty or comments-only stubs)"
+	case strings.Contains(msg, "contains ignore build tag"):
+		return "remove any // +build ignore or //go:build ignore directive"
+	default:
+		return ""
+	}
 }
 
 func isPathWithinAllowedDirs(clean string, allowedDirs []string) bool {

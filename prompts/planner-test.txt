@@ -14,8 +14,13 @@ content containing a concise (30-80 lines), syntactically valid Go test file:
   that reads the target file on disk (for example `os.ReadFile("README.md")`
   relative to the package directory) and asserts with `strings.Contains` that
   it exists and documents the required commands, controls, or behavior.
-- Keep string literals simple and properly terminated; never put unescaped
-  backticks inside a raw backtick string literal.
+- In Go, double-quoted `"..."` strings must stay on a single line and can never
+  span multiple lines (remember that `\n` inside JSON tool arguments becomes a
+  real newline). For multi-line text such as board layouts, use a backtick raw
+  string literal `` `...` `` (never nesting backticks inside it) or
+  `strings.Join([]string{...}, "\n")`.
+- Use standard Go functions such as `strings.Contains(s, sub)` (Go strings do
+  not have a `.Contains(...)` method).
 - Do NOT write implementation-only files without `func Test...(t *testing.T)`.
 - Do NOT include `// +build ignore` or `//go:build ignore`.
 - Prefer deterministic unit tests and interfaces over terminal integration.
