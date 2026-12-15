@@ -221,6 +221,17 @@ func TestBuildPlannerTestPromptHandlesNonGoAndSyntaxRetries(t *testing.T) {
 		t.Fatalf("doc retry prompt missing non-Go test guidance: %s", docPrompt)
 	}
 
+	implPrompt := buildPlannerTestPrompt(
+		"assignment", "tetris/core/step_02_test.go", "core",
+		errors.New(`planner test path "tetris/core/game.go" must end with _test.go`),
+		"tetris/core/game.go", "package core\n\ntype Game struct{}\n",
+	)
+	if !strings.Contains(implPrompt, `Do NOT write implementation file "tetris/core/game.go"`) ||
+		!strings.Contains(implPrompt, "tetris/core/step_02_test.go") ||
+		strings.Contains(implPrompt, "os.ReadFile") {
+		t.Fatalf("impl retry prompt missing planner-vs-implementation guidance: %s", implPrompt)
+	}
+
 	largeContent := strings.Repeat("package tetris\n", 400)
 	syntaxPrompt := buildPlannerTestPrompt(
 		"assignment", "tetris/step_06_test.go", "tetris",
@@ -494,6 +505,47 @@ func TestBuildDraftRepairPromptListsAllRequirementIDsAndPreviousJSON(t *testing.
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("draft repair prompt missing %q:\n%s", want, prompt)
 		}
+	}
+}
+
+func TestLocalMCPExecutorConstrainsPlannerWriteFilePath(t *testing.T) {
+	srv, err := mcpserver.New(t.TempDir(), mcpserver.Limits{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plannerExec := &localMCPExecutor{
+		server:        srv,
+		suggestedFile: "tetris/core/step_02_test.go",
+		requireGoTest: true,
+	}
+	tools, err := plannerExec.DiscoverTools(context.Background(), "coreutils_", []string{"write_file"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tools) != 1 {
+		t.Fatalf("discovered %d tools, want 1", len(tools))
+	}
+	fn := tools[0].(map[string]any)["function"].(map[string]any)
+	params := fn["parameters"].(map[string]any)
+	pathSchema := params["properties"].(map[string]any)["path"].(map[string]any)
+	enumVal, ok := pathSchema["enum"].([]string)
+	if !ok || len(enumVal) != 1 || enumVal[0] != "tetris/core/step_02_test.go" {
+		t.Fatalf("planner write_file path enum = %#v, want [tetris/core/step_02_test.go]", pathSchema["enum"])
+	}
+
+	executorExec := &localMCPExecutor{
+		server:        srv,
+		suggestedFile: "tetris/core/step_02_test.go",
+		requireGoTest: false,
+	}
+	execTools, err := executorExec.DiscoverTools(context.Background(), "coreutils_", []string{"write_file"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	execParams := execTools[0].(map[string]any)["function"].(map[string]any)["parameters"].(map[string]any)
+	execPathSchema := execParams["properties"].(map[string]any)["path"].(map[string]any)
+	if _, hasEnum := execPathSchema["enum"]; hasEnum {
+		t.Fatalf("executor write_file should not constrain path enum: %#v", execPathSchema)
 	}
 }
 

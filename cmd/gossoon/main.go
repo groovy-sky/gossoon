@@ -332,6 +332,14 @@ func (e *localMCPExecutor) DiscoverTools(_ context.Context, prefix string, allow
 		if err := json.Unmarshal(tool.InputSchema, &params); err != nil {
 			return nil, fmt.Errorf("decode schema for coreutils_%s: %w", tool.Name, err)
 		}
+		if tool.Name == "write_file" && e.requireGoTest && e.suggestedFile != "" {
+			if props, ok := params["properties"].(map[string]any); ok {
+				if pathSchema, ok := props["path"].(map[string]any); ok {
+					pathSchema["enum"] = []string{e.suggestedFile}
+					pathSchema["description"] = fmt.Sprintf("Must be %q (the assigned Go acceptance test file).", e.suggestedFile)
+				}
+			}
+		}
 		result = append(result, map[string]any{
 			"type": "function",
 			"function": map[string]any{

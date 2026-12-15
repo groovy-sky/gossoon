@@ -1018,6 +1018,11 @@ func buildPlannerTestPrompt(assignment, targetToolPath, pkgName string, lastErr 
 		return b.String()
 	}
 	if lastRejectedPath != "" && !strings.HasSuffix(lastRejectedPath, "_test.go") {
+		if strings.HasSuffix(lastRejectedPath, ".go") {
+			fmt.Fprintf(&b, "\n\nDo NOT write implementation file %q. You are in the PLANNING phase—implementation files are written later by the executor. Call coreutils_write_file now with path %q and a concise Go acceptance test in `package %s` that imports `\"testing\"` and defines at least one non-empty `func Test...(t *testing.T)` with assertions (`t.Errorf` or `t.Fatalf`).",
+				lastRejectedPath, targetToolPath, pkgName)
+			return b.String()
+		}
 		fmt.Fprintf(&b, "\n\nDo NOT write %q directly. For documentation or non-code steps, write a Go test file at %q in `package %s` that reads the target file on disk (for example `os.ReadFile`) and asserts the required content with `t.Errorf` or `t.Fatalf`.",
 			lastRejectedPath, targetToolPath, pkgName)
 		return b.String()
