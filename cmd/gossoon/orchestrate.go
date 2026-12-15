@@ -75,11 +75,18 @@ func runPlan(args []string) error {
 		return fmt.Errorf("inspect workspace for draft: %w", err)
 	}
 	draftAttempts := min(max(1, assets.Limits.MaxContractRevisions), 3)
+	var lastDraftRaw []byte
+	var lastDraftErr error
 	for attempt := 1; attempt <= draftAttempts; attempt++ {
-		messages := draftConversation
+		var messages []inference.Message
 		if attempt == 1 {
 			messages = withFinalInstruction(draftConversation,
 				"Return only the schema-valid draft JSON. Do not emit source code, tests, step numbers, or check IDs; every requirement ID (R1..Rn) must appear in at least one step's requirement_ids.")
+		} else {
+			messages = []inference.Message{
+				{Role: "system", Content: string(draftPrompt)},
+				{Role: "user", Content: buildDraftRepairPrompt(taskText, task, lastDraftRaw, lastDraftErr)},
+			}
 		}
 		result, completeErr := client.CompleteStructuredMessages(
 			ctx, profile, messages, draftSchema, &draft)
@@ -96,11 +103,8 @@ func runPlan(args []string) error {
 		if attempt == draftAttempts {
 			return fmt.Errorf("draft failed validation after %d attempts: %w", attempt, completeErr)
 		}
-		draftConversation = append(draftConversation,
-			inference.Message{Role: "assistant", Content: sanitizeAttempt(result.Raw)},
-			inference.Message{Role: "user", Content: fmt.Sprintf("Repair the previous draft to fix these controller errors:\n%s\n\nReturn only the repaired schema-valid draft JSON. Every requirement ID from the task must appear in at least one step's requirement_ids array.",
-				sanitizeAttempt([]byte(completeErr.Error())))},
-		)
+		lastDraftRaw = result.Raw
+		lastDraftErr = completeErr
 	}
 	if err := writeJSONFile(filepath.Join(*outputDir, "draft.json"), draft); err != nil {
 		return err
@@ -977,6 +981,24 @@ func feedbackEvidenceJSON(report evidence.Report) []byte {
 }
 
 const maxRejectedTestFeedbackBytes = 4 << 10
+
+func buildDraftRepairPrompt(taskText string, task contracts.Task, previousRaw []byte, lastErr error) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s\n\n## Previous Draft Validation Error\n%s", taskText, sanitizeAttempt([]byte(lastErr.Error())))
+	if trimmed := strings.TrimSpace(string(previousRaw)); trimmed != "" {
+		if len(trimmed) > maxRejectedTestFeedbackBytes {
+			trimmed = trimmed[:maxRejectedTestFeedbackBytes] + "\n... truncated ..."
+		}
+		fmt.Fprintf(&b, "\n\n## Previous Draft JSON\n%s", trimmed)
+	}
+	reqIDs := make([]string, len(task.Requirements))
+	for i := range task.Requirements {
+		reqIDs[i] = fmt.Sprintf("R%d", i+1)
+	}
+	fmt.Fprintf(&b, "\n\nRepair the previous draft JSON above so it passes validation. Every requirement ID (%s) MUST appear in at least one step's `requirement_ids` array (for cross-cutting constraints such as stdlib-only or module preservation, add that requirement ID to step 1 or any step that enforces it). Return only the repaired schema-valid draft JSON.",
+		strings.Join(reqIDs, ", "))
+	return b.String()
+}
 
 func buildPlannerTestPrompt(assignment, targetToolPath, pkgName string, lastErr error, lastRejectedPath, lastRejectedContent string) string {
 	if lastErr == nil {

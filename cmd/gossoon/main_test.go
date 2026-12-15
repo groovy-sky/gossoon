@@ -472,6 +472,31 @@ func TestFeedbackDockerArgsUsesAbsoluteVolumePaths(t *testing.T) {
 	}
 }
 
+func TestBuildDraftRepairPromptListsAllRequirementIDsAndPreviousJSON(t *testing.T) {
+	task := contracts.Task{
+		TaskID:         "issue-5",
+		Requirements:   []string{"Build Tetris", "Use only Go stdlib"},
+		SourceRevision: "abc",
+	}
+	prompt := buildDraftRepairPrompt(
+		"# Task\n...",
+		task,
+		[]byte(`{"schema_version":1,"steps":[{"summary":"init","editable_path":"workspace/tetris","requirement_ids":["R1"]}]}`),
+		errors.New(`draft is missing requirement_ids R2`),
+	)
+	for _, want := range []string{
+		"## Previous Draft Validation Error",
+		"missing requirement_ids R2",
+		"## Previous Draft JSON",
+		`"requirement_ids":["R1"]`,
+		"R1, R2",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("draft repair prompt missing %q:\n%s", want, prompt)
+		}
+	}
+}
+
 func TestRunVerifyRejectsCandidateTreeMutation(t *testing.T) {
 	root := t.TempDir()
 	contractPath := filepath.Join(t.TempDir(), "contract.json")
