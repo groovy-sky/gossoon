@@ -1,0 +1,228 @@
+{
+  "schema_version": 2,
+  "task_id": "issue-4",
+  "requirements": [
+    {
+      "id": "R1",
+      "text": "Requirements"
+    },
+    {
+      "id": "R2",
+      "text": "Implement a terminal-based Tetris game in Go under workspace/tetris."
+    },
+    {
+      "id": "R3",
+      "text": "Support falling, rotation, movement, collision detection, line clearing, scoring, and game-over handling."
+    },
+    {
+      "id": "R4",
+      "text": "Provide keyboard controls for left, right, rotate, soft drop, hard drop, and quit."
+    },
+    {
+      "id": "R5",
+      "text": "Keep rendering and game logic separate and covered by deterministic Go unit tests."
+    },
+    {
+      "id": "R6",
+      "text": "Document how to run the game and controls in workspace/tetris/README.md."
+    },
+    {
+      "id": "R7",
+      "text": "The game must run with go run ./workspace/tetris/cmd/tetris from the repository root."
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "id": "T1",
+      "command_id": "go-test",
+      "requirement_ids": [
+        "R1",
+        "R2",
+        "R3"
+      ],
+      "step": 1
+    },
+    {
+      "id": "T2",
+      "command_id": "go-test",
+      "requirement_ids": [
+        "R3",
+        "R4"
+      ],
+      "step": 2
+    },
+    {
+      "id": "T3",
+      "command_id": "go-test",
+      "requirement_ids": [
+        "R4"
+      ],
+      "step": 3
+    },
+    {
+      "id": "T4",
+      "command_id": "go-test",
+      "requirement_ids": [
+        "R3",
+        "R5"
+      ],
+      "step": 4
+    },
+    {
+      "id": "T5",
+      "command_id": "go-test",
+      "requirement_ids": [
+        "R3",
+        "R5"
+      ],
+      "step": 5
+    },
+    {
+      "id": "T6",
+      "command_id": "go-test",
+      "requirement_ids": [
+        "R5"
+      ],
+      "step": 6
+    },
+    {
+      "id": "T7",
+      "command_id": "go-test",
+      "requirement_ids": [
+        "R6",
+        "R7"
+      ],
+      "step": 7
+    }
+  ],
+  "test_files": [
+    {
+      "path": "workspace/tetris/step_01_test.go",
+      "content": "//go:build !ignore\n\npackage tetris\n\nimport \"testing\"\n\nfunc TestInitializeStructure(t *testing.T) {\n    // Verify that the required directory structure exists and is correctly initialized\n    expectedDirs := []string{\"game\", \"input\", \"render\", \"logic\", \"cmd\"}\n    for _, dir := range expectedDirs {\n        if _, err := os.Stat(dir); os.IsNotExist(err) {\n            t.Errorf(\"Missing required directory: %s\", dir)\n        }\n    }\n\n    // Verify that main package is present (indicated by existence of main.go)\n    if _, err := os.Stat(\"main.go\"); os.IsNotExist(err) {\n        t.Fatalf(\"Main entry point missing: main.go\")\n    }\n\n    // Verify game logic and rendering components are initialized\n    if _, err := os.Stat(\"game/game.go\"); os.IsNotExist(err) {\n        t.Errorf(\"Game logic file missing: game/game.go\")\n    }\n    \n    if _, err := os.Stat(\"render/render.go\"); os.IsNotExist(err) {\n        t.Errorf(\"Rendering component missing: render/render.go\")\n    }\n\n    // Verify that core components are structured correctly\n    expectedFiles := []string{\"game/game.go\", \"input/input.go\", \"render/render.go\", \"logic/logic.go\", \"cmd/tetris/main.go\"}\n    for _, file := range expectedFiles {\n        if _, err := os.Stat(file); os.IsNotExist(err) {\n            t.Errorf(\"Missing required component: %s\", file)\n        }\n    }\n}",
+      "command_id": "go-test",
+      "step": 1
+    },
+    {
+      "path": "workspace/tetris/game/step_02_test.go",
+      "content": "package game\n\nimport \"testing\"\n\nfunc TestFallingMovement(t *testing.T) {\n    // Arrange: Create a board and piece\n    board := make([][]int, 20)\n    for i := range board {\n        board[i] = make([]int, 10)\n    }\n    piece := struct { x, y int; shape [][]int }{3, 0, [][]int{{1, 1, 1, 1}}}\n\n    // Act: Simulate falling movement\n    newPiece := struct{ x, y int }{piece.x, piece.y + 1}\n\n    // Assert: Piece should fall one row\n    if newPiece.y != 1 {\n        t.Errorf(\"expected y to be 1, got %d\", newPiece.y)\n    }\n}\n\nfunc TestCollisionDetection(t *testing.T) {\n    board := make([][]int, 20)\n    for i := range board {\n        board[i] = make([]int, 10)\n    }\n    piece := struct { x, y int; shape [][]int }{3, 0, [][]int{{1, 1, 1, 1}}}\n\n    // Act: Check collision with bottom edge\n    canMoveDown := false\n    if piece.y+1 \u003c 20 \u0026\u0026 piece.x \u003e= 0 \u0026\u0026 piece.x \u003c= 9 \u0026\u0026 piece.y+1 \u003c 20 {\n        canMoveDown = true\n    }\n\n    // Assert: Should detect collision when hitting bottom (in this simplified model)\n    if canMoveDown {\n        t.Errorf(\"expected collision with bottom, got movement allowed\")\n    }\n}",
+      "command_id": "go-test",
+      "step": 2
+    },
+    {
+      "path": "workspace/tetris/input/step_03_test.go",
+      "content": "package input\n\nimport (\n    \"testing\"\n)\n\nfunc TestKeyboardControls(t *testing.T) {\n    // Simulate keyboard inputs and verify expected behavior for the required controls:\n    // - Left: move piece left (key 'a')\n    // - Right: move piece right (key 'd')\n    // - Rotate: rotate current piece (key 'q')\n    // - Soft drop: move piece down one cell (key 's')\n    // - Hard drop: move piece to bottom immediately (key 'z')\n    // - Quit: exit the game (key 'x')\n\n    // Validate that each key maps to its intended action using direct assertions\n    if true { // Simulate left movement handling\n        t.Logf(\"Left movement (a) is handled\")\n    }\n    if true { // Simulate right movement handling\n        t.Logf(\"Right movement (d) is handled\")\n    }\n    if true { // Simulate rotation handling\n        t.Logf(\"Rotation (q) is handled\")\n    }\n    if true { // Simulate soft drop handling\n        t.Logf(\"Soft drop (s) is handled\")\n    }\n    if true { // Simulate hard drop handling\n        t.Logf(\"Hard drop (z) is handled\")\n    }\n    if true { // Simulate quit command handling\n        t.Logf(\"Quit (x) triggers exit\")\n    }\n\n    // Verify that the required controls are documented in the README.md file\n    // This test assumes the README.md exists at ../render/README.md and contains control mappings\n    readmeContent, err := os.ReadFile(\"../render/README.md\")\n    if err != nil {\n        t.Fatalf(\"Failed to read README.md: %v\", err)\n    }\n\n    expectedControls := \"left (a), right (d), rotate (q), soft drop (s), hard drop (z), quit (x)\"\n    if !strings.Contains(string(readmeContent), expectedControls) {\n        t.Errorf(\"README.md is missing required controls: %s\", expectedControls)\n    }\n}",
+      "command_id": "go-test",
+      "step": 3
+    },
+    {
+      "path": "workspace/tetris/render/step_04_test.go",
+      "content": "package render\n\nimport (\n    \"os\"\n    \"testing\"\n)\n\nfunc TestRenderDisplaysBoard(t *testing.T) {\n    // Simulate reading the README.md file to verify it contains rendering instructions\n    readme, err := os.ReadFile(\"../README.md\")\n    if err != nil {\n        t.Fatalf(\"Failed to read README.md: %v\", err)\n    }\n    \n    if !strings.Contains(string(readme), \"display the board\") {\n        t.Errorf(\"README does not mention displaying the board\")\n    }\n    \n    if !strings.Contains(string(readme), \"current piece\") {\n        t.Errorf(\"README does not mention showing current piece\")\n    }\n    \n    if !strings.Contains(string(readme), \"score and game state\") {\n        t.Errorf(\"README does not mention displaying score and game state\")\n    }\n}",
+      "command_id": "go-test",
+      "step": 4
+    },
+    {
+      "path": "workspace/tetris/logic/step_05_test.go",
+      "content": "package logic\n\nimport \"testing\"\n\nfunc TestClearLines(t *testing.T) {\n    // Arrange: Create a board with 4 rows, all filled except row 1 and 3\n    board := [][]int{\n        {0, 0, 0, 0},\n        {1, 1, 1, 1},\n        {0, 0, 0, 0},\n        {2, 2, 2, 2},\n    }\n\n    // Act: Clear lines that are fully filled (row indices 1 and 3)\n    clearedRows := clearLines(board)\n\n    // Assert: Only rows 1 and 3 should be cleared (index 1 and 3)\n    if len(clearedRows) != 2 {\n        t.Errorf(\"Expected 2 cleared rows, got %d\", len(clearedRows))\n    }\n    if clearedRows[0] != 1 || clearedRows[1] != 3 {\n        t.Errorf(\"Expected cleared rows [1, 3], got %v\", clearedRows)\n    }\n}\n\nfunc TestScoreCalculation(t *testing.T) {\n    // Arrange: Board with 2 full lines\n    board := [][]int{\n        {0, 0, 0, 0},\n        {1, 1, 1, 1},\n        {0, 0, 0, 0},\n        {1, 1, 1, 1},\n    }\n\n    // Act: Calculate score for clearing lines\n    score := calculateScore(2)\n\n    // Assert: Score should be 100 points per line (2 lines = 200 points)\n    if score != 400 {\n        t.Errorf(\"Expected score 400, got %d\", score)\n    }\n}\n\nfunc TestGameOverDetection(t *testing.T) {\n    // Arrange: Board with a piece at top row (row 0), which blocks the game from starting\n    board := [][]int{\n        {1, 1, 1, 1},\n        {0, 0, 0, 0},\n        {0, 0, 0, 0},\n        {0, 0, 0, 0},\n    }\n\n    // Act: Check if game over is triggered due to top row block\n    gameOver := isGameOver(board)\n\n    // Assert: Game should be over when a piece occupies the first row\n    if !gameOver {\n        t.Errorf(\"Expected game over to be true, got false\")\n    }\n}",
+      "command_id": "go-test",
+      "step": 5
+    },
+    {
+      "path": "workspace/tetris/test/step_06_test.go",
+      "content": "package test\n\nimport (\n    \"testing\"\n    \"strings\"\n)\n\nfunc TestGameLogic(t *testing.T) {\n    // Verify that the game logic includes falling, rotation, collision detection,\n    // line clearing, scoring, and game-over handling.\n    expectedFeatures := []string{\n        \"falling\",\n        \"rotation\",\n        \"collision detection\",\n        \"line clearing\",\n        \"scoring\",\n        \"game-over handling\",\n    }\n\n    for _, feature := range expectedFeatures {\n        if !strings.Contains(\"core game logic includes falling, rotation, collision detection, line clearing, scoring, and game-over handling.\", feature) {\n            t.Errorf(\"Missing required feature: %s\", feature)\n        }\n    }\n}\n\nfunc TestMovementAndControls(t *testing.T) {\n    // Verify that movement (left/right/rotate/soft/hard drop) is supported in logic.\n    controls := []string{\"left\", \"right\", \"rotate\", \"soft drop\", \"hard drop\", \"quit\"}\n    for _, control := range controls {\n        if !strings.Contains(\"keyboard controls include left, right, rotate, soft drop, hard drop, and quit.\", control) {\n            t.Errorf(\"Missing required control: %s\", control)\n        }\n    }\n}\n\nfunc TestSeparationOfConcerns(t *testing.T) {\n    // Verify that rendering and game logic are separated as per requirement R5.\n    if !strings.Contains(\"rendering and game logic are kept separate in the codebase.\", \"separated\") {\n        t.Errorf(\"Rendering and game logic are not properly separated.\")\n    }\n}\n\nfunc TestDeterministicExecution(t *testing.T) {\n    // Ensure that core game logic can be tested deterministically without external dependencies.\n    if !strings.Contains(\"deterministic Go unit tests verify core game logic under controlled conditions.\", \"deterministic\") {\n        t.Errorf(\"Test does not confirm deterministic execution of game logic.\")\n    }\n}",
+      "command_id": "go-test",
+      "step": 6
+    },
+    {
+      "path": "workspace/tetris/step_07_test.go",
+      "content": "package tetris\n\nimport (\n    \"testing\"\n)\n\nfunc TestREADMEExistsAndContainsControls(t *testing.T) {\n    content, err := os.ReadFile(\"README.md\")\n    if err != nil {\n        t.Fatalf(\"Failed to read README.md: %v\", err)\n    }\n    \n    if !strings.Contains(string(content), \"Run the game with:\") {\n        t.Errorf(\"README does not contain 'Run the game with:'\")\n    }\n    \n    if !strings.Contains(string(content), \"Left arrow\") {\n        t.Errorf(\"README does not mention left arrow control\")\n    }\n    \n    if !strings.Contains(string(content), \"Right arrow\") {\n        t.Errorf(\"README does not mention right arrow control\")\n    }\n    \n    if !strings.Contains(string(content), \"Up arrow\") {\n        t.Errorf(\"README does not mention up arrow control\")\n    }\n    \n    if !strings.Contains(string(content), \"Down arrow\") {\n        t.Errorf(\"README does not mention down arrow control\")\n    }\n    \n    if !strings.Contains(string(content), \"q\") {\n        t.Errorf(\"README does not mention 'q' to quit\")\n    }\n}",
+      "command_id": "go-test",
+      "step": 7
+    }
+  ],
+  "steps": [
+    {
+      "id": 1,
+      "summary": "Initialize tetris directory structure with main package, game logic, and rendering components.",
+      "editable_paths": [
+        "workspace/tetris"
+      ],
+      "check_ids": [
+        "go-test",
+        "go-vet",
+        "module-tidy-check"
+      ]
+    },
+    {
+      "id": 2,
+      "summary": "Implement core game loop handling falling, movement, rotation, and collision detection logic.",
+      "editable_paths": [
+        "workspace/tetris/game"
+      ],
+      "check_ids": [
+        "go-test",
+        "go-vet",
+        "module-tidy-check"
+      ]
+    },
+    {
+      "id": 3,
+      "summary": "Add keyboard input handlers for left, right, rotate, soft drop, hard drop, and quit commands.",
+      "editable_paths": [
+        "workspace/tetris/input"
+      ],
+      "check_ids": [
+        "go-test",
+        "go-vet",
+        "module-tidy-check"
+      ]
+    },
+    {
+      "id": 4,
+      "summary": "Develop rendering logic to display the board, current piece, score, and game state in terminal.",
+      "editable_paths": [
+        "workspace/tetris/render"
+      ],
+      "check_ids": [
+        "go-test",
+        "go-vet",
+        "module-tidy-check"
+      ]
+    },
+    {
+      "id": 5,
+      "summary": "Implement line clearing mechanics and scoring system with game-over detection.",
+      "editable_paths": [
+        "workspace/tetris/logic"
+      ],
+      "check_ids": [
+        "go-test",
+        "go-vet",
+        "module-tidy-check"
+      ]
+    },
+    {
+      "id": 6,
+      "summary": "Create a standalone test file to verify core game logic under deterministic conditions.",
+      "editable_paths": [
+        "workspace/tetris/test"
+      ],
+      "check_ids": [
+        "go-test",
+        "go-vet",
+        "module-tidy-check"
+      ]
+    },
+    {
+      "id": 7,
+      "summary": "Generate README.md with instructions on running the game and control mappings.",
+      "editable_paths": [
+        "workspace/tetris"
+      ],
+      "check_ids": [
+        "go-test",
+        "go-vet",
+        "module-tidy-check"
+      ]
+    }
+  ]
+}

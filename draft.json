@@ -1,0 +1,60 @@
+{
+  "schema_version": 1,
+  "steps": [
+    {
+      "summary": "Initialize tetris directory structure with main package, game logic, and rendering components.",
+      "editable_path": "workspace/tetris",
+      "requirement_ids": [
+        "R1",
+        "R2",
+        "R3"
+      ]
+    },
+    {
+      "summary": "Implement core game loop handling falling, movement, rotation, and collision detection logic.",
+      "editable_path": "workspace/tetris/game",
+      "requirement_ids": [
+        "R3",
+        "R4"
+      ]
+    },
+    {
+      "summary": "Add keyboard input handlers for left, right, rotate, soft drop, hard drop, and quit commands.",
+      "editable_path": "workspace/tetris/input",
+      "requirement_ids": [
+        "R4"
+      ]
+    },
+    {
+      "summary": "Develop rendering logic to display the board, current piece, score, and game state in terminal.",
+      "editable_path": "workspace/tetris/render",
+      "requirement_ids": [
+        "R3",
+        "R5"
+      ]
+    },
+    {
+      "summary": "Implement line clearing mechanics and scoring system with game-over detection.",
+      "editable_path": "workspace/tetris/logic",
+      "requirement_ids": [
+        "R3",
+        "R5"
+      ]
+    },
+    {
+      "summary": "Create a standalone test file to verify core game logic under deterministic conditions.",
+      "editable_path": "workspace/tetris/test",
+      "requirement_ids": [
+        "R5"
+      ]
+    },
+    {
+      "summary": "Generate README.md with instructions on running the game and control mappings.",
+      "editable_path": "workspace/tetris",
+      "requirement_ids": [
+        "R6",
+        "R7"
+      ]
+    }
+  ]
+}
