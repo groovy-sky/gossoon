@@ -3,6 +3,7 @@ package contracts
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -82,18 +83,22 @@ func TestValidateGoTestImportsStandardLibraryOnly(t *testing.T) {
 }
 
 func TestDraftRequiresEveryRequirement(t *testing.T) {
-	task := Task{TaskID: "fixture", Requirements: []string{"one", "two"}, SourceRevision: "abc"}
+	task := Task{TaskID: "fixture", Requirements: []string{"one", "two", "three"}, SourceRevision: "abc"}
 	draft := Draft{
 		SchemaVersion: 1,
 		Steps: []DraftStep{{
 			Summary: "one", EditablePath: "workspace/fixture", RequirementIDs: []string{"R1"},
 		}},
 	}
-	if err := draft.Validate(task, 8); err == nil {
-		t.Fatal("expected missing R2 to fail")
+	err := draft.Validate(task, 8)
+	if err == nil {
+		t.Fatal("expected missing R2, R3 to fail")
+	}
+	if !strings.Contains(err.Error(), "R2, R3") {
+		t.Fatalf("expected deterministic missing requirement list R2, R3, got: %v", err)
 	}
 	draft.Steps = append(draft.Steps, DraftStep{
-		Summary: "two", EditablePath: "workspace/fixture", RequirementIDs: []string{"R2"},
+		Summary: "two and three", EditablePath: "workspace/fixture", RequirementIDs: []string{"R2", "R3"},
 	})
 	if err := draft.Validate(task, 8); err != nil {
 		t.Fatal(err)

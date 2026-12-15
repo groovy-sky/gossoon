@@ -9,9 +9,11 @@ Each step must contain:
   main.go or README.md, and no trailing slash);
 - the requirement IDs R1..Rn materially covered by that step.
 
-Every requirement must be mapped to at least one step. Keep each step small
-enough to implement and test in one focused model session. Assign a narrower
-directory than workspace/ when the task has a clear package boundary.
+Every requirement (including cross-cutting constraints such as stdlib-only or
+module-preservation rules) must be mapped to at least one step's
+`requirement_ids` array. Keep each step small enough to implement and test in
+one focused model session. Assign a narrower directory than workspace/ when the
+task has a clear package boundary.
 
 Do not produce Go code, tests, check IDs, step numbers, test numbers, or JSON
 fields outside the schema. The controller assigns all IDs and checks.

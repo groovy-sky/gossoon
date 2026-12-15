@@ -76,9 +76,13 @@ func runPlan(args []string) error {
 	}
 	draftAttempts := min(max(1, assets.Limits.MaxContractRevisions), 3)
 	for attempt := 1; attempt <= draftAttempts; attempt++ {
+		messages := draftConversation
+		if attempt == 1 {
+			messages = withFinalInstruction(draftConversation,
+				"Return only the schema-valid draft JSON. Do not emit source code, tests, step numbers, or check IDs; every requirement ID (R1..Rn) must appear in at least one step's requirement_ids.")
+		}
 		result, completeErr := client.CompleteStructuredMessages(
-			ctx, profile, withFinalInstruction(draftConversation,
-				"Return only the schema-valid draft JSON. Do not emit source code, tests, or IDs."), draftSchema, &draft)
+			ctx, profile, messages, draftSchema, &draft)
 		if completeErr == nil {
 			draft.Normalize()
 			completeErr = draft.Validate(task, assets.Limits.MaxPlanSteps)
@@ -94,7 +98,8 @@ func runPlan(args []string) error {
 		}
 		draftConversation = append(draftConversation,
 			inference.Message{Role: "assistant", Content: sanitizeAttempt(result.Raw)},
-			inference.Message{Role: "user", Content: "Repair the previous draft. Controller errors:\n" + sanitizeAttempt([]byte(completeErr.Error()))},
+			inference.Message{Role: "user", Content: fmt.Sprintf("Repair the previous draft to fix these controller errors:\n%s\n\nReturn only the repaired schema-valid draft JSON. Every requirement ID from the task must appear in at least one step's requirement_ids array.",
+				sanitizeAttempt([]byte(completeErr.Error())))},
 		)
 	}
 	if err := writeJSONFile(filepath.Join(*outputDir, "draft.json"), draft); err != nil {

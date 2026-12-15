@@ -86,10 +86,16 @@ func (d Draft) Validate(task Task, maxSteps int) error {
 			covered[id] = true
 		}
 	}
-	for id := range knownRequirements {
+	var missing []string
+	for i := range task.Requirements {
+		id := fmt.Sprintf("R%d", i+1)
 		if !covered[id] {
-			return fmt.Errorf("draft requirement %q has no step", id)
+			missing = append(missing, id)
 		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("draft is missing requirement_ids %s; include every requirement ID in at least one step's requirement_ids array",
+			strings.Join(missing, ", "))
 	}
 	return nil
 }
