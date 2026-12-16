@@ -384,7 +384,7 @@ case "$*" in
     printf '%s\n' '{"sha":"1234567890abcdef1234567890abcdef12345678","gguf":{"chat_template":"test template"}}'
     ;;
   *"/tree/"*)
-    printf '%s\n' '[{"path":"Qwen3-4B-Instruct-2507-Q4_K_M.gguf","lfs":{"oid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","size":123456}}]'
+    printf '%s\n' '[{"path":"qwen2.5-coder-14b-instruct-q4_k_m.gguf","lfs":{"oid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","size":123456}}]'
     ;;
   *"--head"*)
     printf 'HTTP/2 200\r\nContent-Length: 123456\r\n'
@@ -413,7 +413,7 @@ esac
 	for _, want := range []string{
 		"revision=1234567890abcdef1234567890abcdef12345678",
 		"revision_short=1234567890ab",
-		"filename=Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+		"filename=qwen2.5-coder-14b-instruct-q4_k_m.gguf",
 		"model_sha256=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 		"model_size=123456",
 	} {

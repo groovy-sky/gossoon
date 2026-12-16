@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
-  "model_id": "Qwen3-4B-Instruct-2507",
-  "gguf_repository": "unsloth/Qwen3-4B-Instruct-2507-GGUF",
+  "model_id": "Qwen2.5-Coder-14B-Instruct",
+  "gguf_repository": "Qwen/Qwen2.5-Coder-14B-Instruct-GGUF",
   "gguf_revision": "latest",
-  "filename": "Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+  "filename": "qwen2.5-coder-14b-instruct-q4_k_m.gguf",
   "quantization": "Q4_K_M",
   "runtime_source_revision": "caea914e9d05153aa32b96a846dca543e7cb16be",
   "runtime_digest": "deployment-generated",
   "chat_template_revision": "latest",
   "license": "Apache-2.0",
-  "license_url": "https://huggingface.co/Qwen/Qwen3-4B-Instruct-2507/resolve/main/LICENSE",
-  "provenance_url": "https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/tree/main"
+  "license_url": "https://huggingface.co/Qwen/Qwen2.5-Coder-14B-Instruct-GGUF/resolve/main/LICENSE",
+  "provenance_url": "https://huggingface.co/Qwen/Qwen2.5-Coder-14B-Instruct-GGUF/tree/main"
 }

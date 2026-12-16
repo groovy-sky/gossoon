@@ -5,7 +5,7 @@ Go controller owns planning state, contract assembly, proposal boundaries, and
 persistence. The model writes files in a bounded workspace; it does not embed
 source code or acceptance-test files in a contract response.
 
-One model, Qwen3-4B-Instruct, is used for two roles. Planner and implementation
+One model, Qwen2.5-Coder-14B-Instruct, is used for two roles. Planner and implementation
 work always run in fresh conversations. `plan` first creates a small JSON draft,
 then opens one isolated test-writing session per step. `work` opens one
 implementation session per step and feeds networkless verifier output back into
