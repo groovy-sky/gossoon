@@ -48,7 +48,7 @@ jobs:
     if: needs.resolve.outputs.proceed == 'true'
     needs: resolve
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 360
     permissions:
       contents: read
     outputs:

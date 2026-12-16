@@ -48,6 +48,6 @@ human label.
 ## Next improvements
 
 - Evaluate stronger coding models without changing the control-plane protocol.
-- Add resumable work checkpoints if the bounded 120-minute run proves too short
+- Add resumable work checkpoints if the bounded 360-minute run proves too short
   for real tasks.
 - Add language-specific test runners behind the same trusted check registry.
