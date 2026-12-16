@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "steps": [
+    {
+      "summary": "Initialize tetris directory structure with cmd/tetris/main.go and core/game.go for game logic and CLI entry point, ensuring module preservation and standard library usage only.",
+      "editable_path": "workspace/tetris/cmd",
+      "requirement_ids": [
+        "R1",
+        "R2",
+        "R6",
+        "R7"
+      ]
+    },
+    {
+      "summary": "Implement board state, tetromino definitions, spawn logic, gravity, movement, and rotation in workspace/tetris/core/game.go.",
+      "editable_path": "workspace/tetris/core",
+      "requirement_ids": [
+        "R3",
+        "R4"
+      ]
+    },
+    {
+      "summary": "Add terminal rendering functions with ANSI escape codes to safely display board, score, level, and line count without display corruption and restore terminal state on exit.",
+      "editable_path": "workspace/tetris/render",
+      "requirement_ids": [
+        "R5",
+        "R3"
+      ]
+    },
+    {
+      "summary": "Implement control handling logic in workspace/tetris/cmd/tetris/main.go to parse keyboard input and map to game actions independently of rules, supporting all documented controls.",
+      "editable_path": "workspace/tetris/cmd",
+      "requirement_ids": [
+        "R6",
+        "R7"
+      ]
+    },
+    {
+      "summary": "Define deterministic random source interface and injectable seed for consistent gameplay in workspace/tetris/core/game.go to enable testability and reproducibility.",
+      "editable_path": "workspace/tetris/core",
+      "requirement_ids": [
+        "R4"
+      ]
+    },
+    {
+      "summary": "Implement line clearing, scoring, level progression, game-over detection, and restart logic with state management in core/game.go, ensuring deterministic behavior under random input.",
+      "editable_path": "workspace/tetris/core",
+      "requirement_ids": [
+        "R3",
+        "R4",
+        "R8"
+      ]
+    },
+    {
+      "summary": "Add non-interactive --help flag validation and CLI argument parsing for help mode and unknown flags in cmd/tetris/main.go with proper error handling.",
+      "editable_path": "workspace/tetris/cmd",
+      "requirement_ids": [
+        "R7"
+      ]
+    },
+    {
+      "summary": "Write focused unit tests for collision boundaries, rotations, line clearing, hard drop and locking, scoring and levels, game-over behavior, pause/restart, and invalid CLI flags in workspace/tetris/test/",
+      "editable_path": "workspace/tetris/test",
+      "requirement_ids": [
+        "R8"
+      ]
+    }
+  ]
+}
