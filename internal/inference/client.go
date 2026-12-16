@@ -64,6 +64,7 @@ type Request struct {
 	Messages           []Message      `json:"messages"`
 	Tools              []any          `json:"tools,omitempty"`
 	ToolChoice         any            `json:"tool_choice,omitempty"`
+	ParallelToolCalls  *bool          `json:"parallel_tool_calls,omitempty"`
 	Temperature        float64        `json:"temperature"`
 	TopP               float64        `json:"top_p"`
 	TopK               int            `json:"top_k,omitempty"`
@@ -552,16 +553,20 @@ func (c Client) RunToolLoop(ctx context.Context, profile config.Profile, initial
 		}
 
 		var toolChoice any = "auto"
+		var parallelToolCalls *bool
 		if round == 0 && opts.FirstRoundTool != "" {
 			toolChoice = map[string]any{
 				"type":     "function",
 				"function": map[string]any{"name": opts.FirstRoundTool},
 			}
+			disableParallel := false
+			parallelToolCalls = &disableParallel
 		}
 		request := Request{
-			Messages:      messages,
-			Tools:         tools,
-			ToolChoice:    toolChoice,
+			Messages:          messages,
+			Tools:             tools,
+			ToolChoice:        toolChoice,
+			ParallelToolCalls: parallelToolCalls,
 			Temperature:   profile.Temperature,
 			TopP:          profile.TopP,
 			MinP:          profile.MinP,

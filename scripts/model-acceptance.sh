@@ -70,12 +70,14 @@ completion=$(jq -n \
     http://127.0.0.1:8080/v1/chat/completions)
 
 finish_reason=$(jq -er '.choices[0].finish_reason' <<<"$completion")
-test "$finish_reason" = stop
-jq -e -r '.choices[0].message.content | fromjson | .value == 7' <<<"$completion" >/dev/null
+if [ "$finish_reason" != stop ] || ! jq -e -r '.choices[0].message.content | fromjson | .value == 7' <<<"$completion" >/dev/null; then
+  echo "structured JSON acceptance failed: $completion" >&2
+  exit 1
+fi
 
 tool_completion=$(jq -n '{
   messages: [
-    {role:"system", content:"Use the required tool. Do not answer in prose."},
+    {role:"system", content:"Use the required tool once. Do not answer in prose."},
     {role:"user", content:"Record the value 7."}
   ],
   tools: [{
@@ -92,8 +94,10 @@ tool_completion=$(jq -n '{
     }
   }],
   tool_choice:{type:"function",function:{name:"record_value"}},
+  parallel_tool_calls:false,
   temperature:0.1,
   top_p:0.95,
+  repeat_penalty:1.1,
   max_tokens:256,
   stream:false,
   chat_template_kwargs:{enable_thinking:false}
@@ -104,11 +108,14 @@ tool_completion=$(jq -n '{
     --max-time 300 \
     http://127.0.0.1:8080/v1/chat/completions)
 
-jq -e '
+if ! jq -e '
   .choices[0].finish_reason == "tool_calls" and
   .choices[0].message.tool_calls[0].function.name == "record_value" and
   (.choices[0].message.tool_calls[0].function.arguments | fromjson | .value == 7)
-' <<<"$tool_completion" >/dev/null
+' <<<"$tool_completion" >/dev/null; then
+  echo "tool-calling acceptance failed: $tool_completion" >&2
+  exit 1
+fi
 
 mcp_tools=$(curl --fail --silent --show-error http://127.0.0.1:8080/tools)
 jq -e '
