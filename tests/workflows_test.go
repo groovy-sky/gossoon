@@ -629,6 +629,12 @@ func TestModelImagesUsePinnedSources(t *testing.T) {
 			t.Errorf("%s has an unpinned FROM", name)
 		}
 	}
+	verifierDockerfile := read(t, filepath.Join(root, "containers", "verifier.Dockerfile"))
+	for _, pkg := range []string{"curl", "git", "jq"} {
+		if !regexp.MustCompile(`\b` + pkg + `\b`).MatchString(verifierDockerfile) {
+			t.Errorf("verifier.Dockerfile must install %s for repository tests", pkg)
+		}
+	}
 	for _, name := range []string{"nemotron.lock.json", "qwen.lock.json"} {
 		data := read(t, filepath.Join(root, "models", name))
 		if !regexp.MustCompile(`"gguf_revision": "latest"`).MatchString(data) {

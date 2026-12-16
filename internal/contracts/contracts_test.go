@@ -82,6 +82,24 @@ func TestValidateGoTestImportsStandardLibraryOnly(t *testing.T) {
 	}
 }
 
+func TestValidateGoTestRejectsMissingAndUnusedImports(t *testing.T) {
+	const missingStrings = "package cmd\n\nimport \"testing\"\n\nfunc TestHelp(t *testing.T) {\n\tif !strings.Contains(\"help\", \"h\") {\n\t\tt.Fatal(\"bad\")\n\t}\n}\n"
+	if err := ValidateGoTest("workspace/tetris/cmd/step_01_test.go", missingStrings); err == nil || !strings.Contains(err.Error(), `"strings"`) {
+		t.Fatalf("expected missing strings import error, got: %v", err)
+	}
+
+	const unusedFmt = "package cmd\n\nimport (\n\t\"fmt\"\n\t\"testing\"\n)\n\nfunc TestHelp(t *testing.T) { t.Helper() }\n"
+	if err := ValidateGoTest("workspace/tetris/cmd/step_01_test.go", unusedFmt); err == nil || !strings.Contains(err.Error(), `unused import`) {
+		t.Fatalf("expected unused import error, got: %v", err)
+	}
+
+	// A local variable named "strings" should not trigger a missing stdlib import error.
+	const shadowedLocal = "package cmd\n\nimport \"testing\"\n\ntype holder struct{ Name string }\n\nfunc TestShadow(t *testing.T) {\n\tstrings := holder{Name: \"ok\"}\n\tif strings.Name != \"ok\" {\n\t\tt.Fatal(\"bad\")\n\t}\n}\n"
+	if err := ValidateGoTest("workspace/tetris/cmd/step_01_test.go", shadowedLocal); err != nil {
+		t.Fatalf("local variable shadowing stdlib package should be allowed, got: %v", err)
+	}
+}
+
 func TestDraftRequiresEveryRequirement(t *testing.T) {
 	task := Task{TaskID: "fixture", Requirements: []string{"one", "two", "three"}, SourceRevision: "abc"}
 	draft := Draft{

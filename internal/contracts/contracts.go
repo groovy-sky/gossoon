@@ -6,6 +6,7 @@ import (
 	"go/parser"
 	"go/token"
 	"path"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -218,9 +219,42 @@ func ValidateGoTest(filename, content string) error {
 	return nil
 }
 
-// validateImports rejects third-party imports: the verifier runs offline and the
-// module declares no requirements, so such tests cannot build or pass tidy checks.
+var commonStdlibPackages = map[string]string{
+	"bufio":    "bufio",
+	"bytes":    "bytes",
+	"context":  "context",
+	"errors":   "errors",
+	"exec":     "os/exec",
+	"filepath": "path/filepath",
+	"flag":     "flag",
+	"fmt":      "fmt",
+	"hex":      "encoding/hex",
+	"http":     "net/http",
+	"httptest": "net/http/httptest",
+	"io":       "io",
+	"json":     "encoding/json",
+	"maps":     "maps",
+	"math":     "math",
+	"os":       "os",
+	"rand":     "math/rand",
+	"reflect":  "reflect",
+	"regexp":   "regexp",
+	"sha256":   "crypto/sha256",
+	"slices":   "slices",
+	"sort":     "sort",
+	"strconv":  "strconv",
+	"strings":  "strings",
+	"sync":     "sync",
+	"testing":  "testing",
+	"time":     "time",
+	"unicode":  "unicode",
+	"utf8":     "unicode/utf8",
+}
+
+// validateImports rejects third-party imports, missing standard-library imports,
+// and unused imports so frozen planner tests compile cleanly under go vet/test.
 func validateImports(file *ast.File) error {
+	imported := make(map[string]string, len(file.Imports))
 	for _, spec := range file.Imports {
 		importPath, err := strconv.Unquote(spec.Path.Value)
 		if err != nil {
@@ -229,8 +263,81 @@ func validateImports(file *ast.File) error {
 		if isThirdPartyImport(importPath) {
 			return fmt.Errorf("imports non-standard-library package %q; use only the Go standard library", importPath)
 		}
+		localName := defaultImportName(importPath)
+		if spec.Name != nil {
+			localName = spec.Name.Name
+		}
+		if localName == "_" || localName == "." || localName == "" {
+			continue
+		}
+		imported[localName] = importPath
+	}
+
+	used := make(map[string]bool, len(imported))
+	missing := make(map[string]string)
+	ast.Inspect(file, func(n ast.Node) bool {
+		sel, ok := n.(*ast.SelectorExpr)
+		if !ok || !sel.Sel.IsExported() {
+			return true
+		}
+		ident, ok := sel.X.(*ast.Ident)
+		if !ok || ident.Obj != nil {
+			return true
+		}
+		if _, ok := imported[ident.Name]; ok {
+			used[ident.Name] = true
+			return true
+		}
+		if stdPath, ok := commonStdlibPackages[ident.Name]; ok && ident.Name != file.Name.Name {
+			missing[ident.Name] = stdPath
+		}
+		return true
+	})
+
+	if len(missing) > 0 {
+		names := make([]string, 0, len(missing))
+		for name := range missing {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		parts := make([]string, 0, len(names))
+		for _, name := range names {
+			parts = append(parts, fmt.Sprintf("%q (import %q)", name, missing[name]))
+		}
+		return fmt.Errorf("references standard-library package without importing it: %s", strings.Join(parts, ", "))
+	}
+
+	var unused []string
+	for name, importPath := range imported {
+		if !used[name] {
+			unused = append(unused, fmt.Sprintf("%q", importPath))
+		}
+	}
+	if len(unused) > 0 {
+		sort.Strings(unused)
+		return fmt.Errorf("has unused import(s): %s", strings.Join(unused, ", "))
 	}
 	return nil
+}
+
+func defaultImportName(importPath string) string {
+	base := path.Base(importPath)
+	if len(base) >= 2 && base[0] == 'v' && base[1] >= '2' && base[1] <= '9' {
+		allDigits := true
+		for _, r := range base[1:] {
+			if r < '0' || r > '9' {
+				allDigits = false
+				break
+			}
+		}
+		if allDigits {
+			parent := path.Base(path.Dir(importPath))
+			if parent != "." && parent != "/" {
+				return parent
+			}
+		}
+	}
+	return base
 }
 
 func isThirdPartyImport(importPath string) bool {
