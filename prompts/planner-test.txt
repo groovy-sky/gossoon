@@ -19,6 +19,12 @@ content containing a concise (30-80 lines), syntactically valid Go test file:
   that reads the target file on disk (for example `os.ReadFile("README.md")`
   relative to the package directory) and asserts with `strings.Contains` that
   it exists and documents the required commands, controls, or behavior.
+- Remember that `go test` runs with its working directory set to the package
+  directory containing `target_test_file` (NOT the repository root and NOT
+  `/workspace`). Any `os.Stat` or `os.ReadFile` path in a test MUST be relative
+  to that package directory (for example `"README.md"` or `"game"`, NEVER
+  `"workspace/<pkg>"` or `"<pkg>/..."`). Do not write tests that check whether
+  the package's own parent directory exists.
 - In Go, double-quoted `"..."` strings must stay on a single line and can never
   span multiple lines (remember that `\n` inside JSON tool arguments becomes a
   real newline). For multi-line text such as board layouts, use a backtick raw

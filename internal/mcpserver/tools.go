@@ -135,7 +135,7 @@ func definitions() []tool {
 		},
 		{
 			name:        "mkdir",
-			description: "Create one workspace directory; parent directories must already exist.",
+			description: "Create a workspace directory (and any missing parent directories); succeeds if the directory already exists.",
 			schema:      object(map[string]any{"path": pathField()}, "path"),
 			run:         runMkdir,
 		},
@@ -299,14 +299,17 @@ func runMkdir(_ context.Context, s *Server, arguments map[string]any) (payload, 
 	if err != nil {
 		return payload{}, err
 	}
-	path, err := s.resolveTouchPath(relative)
+	path, err := s.resolveMkdirPath(relative)
 	if err != nil {
 		return payload{}, err
 	}
-	if err := os.Mkdir(path, 0o700); err != nil {
-		if os.IsExist(err) {
-			return payload{}, fail(mcpproto.ErrorInvalidArguments, "path already exists")
+	if info, statErr := os.Stat(path); statErr == nil {
+		if info.IsDir() {
+			return payload{Output: relative, Metadata: map[string]any{"path": relative, "already_exists": true}}, nil
 		}
+		return payload{}, fail(mcpproto.ErrorInvalidArguments, "path already exists and is not a directory")
+	}
+	if err := os.MkdirAll(path, 0o700); err != nil {
 		return payload{}, fail(mcpproto.ErrorToolError, "directory could not be created")
 	}
 	return payload{Output: relative, Metadata: map[string]any{"path": relative}}, nil

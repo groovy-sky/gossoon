@@ -33,6 +33,7 @@ func runPlan(args []string) error {
 	taskPath := flags.String("task", "", "authoritative task JSON")
 	workspaceDir := flags.String("workspace-dir", "", "writable copy of repository workspace/")
 	outputDir := flags.String("artifacts", "artifacts", "artifact output directory")
+	runGUID := flags.String("run-guid", "", "optional per-run GUID subfolder under artifacts/runs/<guid> for intermediate results")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -50,6 +51,10 @@ func runPlan(args []string) error {
 		return err
 	}
 	if err := os.MkdirAll(*outputDir, 0o755); err != nil {
+		return err
+	}
+	middleDir, err := resolveMiddleArtifactDir(*outputDir, *runGUID, "plan", task.TaskID)
+	if err != nil {
 		return err
 	}
 	draftPrompt, err := os.ReadFile(filepath.Join(*root, "prompts", "planner.txt"))
@@ -95,7 +100,7 @@ func runPlan(args []string) error {
 			draft.Normalize()
 			completeErr = draft.Validate(task, assets.Limits.MaxPlanSteps)
 		}
-		if err := writeAttemptArtifact(*outputDir, "draft", attempt, result.Raw, completeErr); err != nil {
+		if err := writeAttemptArtifact(middleDir, "draft", attempt, result.Raw, completeErr); err != nil {
 			return err
 		}
 		if completeErr == nil {
@@ -179,7 +184,7 @@ func runPlan(args []string) error {
 				artifactPayload["rejected_content"] = execOutcome.lastRejectedContent
 			}
 			rawResult, _ := json.Marshal(artifactPayload)
-			if err := writeAttemptArtifact(*outputDir, fmt.Sprintf("step-%02d-test", stepNumber), attempt, rawResult, completeErr); err != nil {
+			if err := writeAttemptArtifact(middleDir, fmt.Sprintf("step-%02d-test", stepNumber), attempt, rawResult, completeErr); err != nil {
 				return err
 			}
 			if completeErr == nil {
@@ -233,6 +238,7 @@ func runWork(args []string) error {
 	baseRevision := flags.String("base-revision", "", "candidate base revision")
 	verifierImage := flags.String("verifier-image", "", "GHCR verifier image")
 	outputDir := flags.String("artifacts", "artifacts", "artifact output directory")
+	runGUID := flags.String("run-guid", "", "optional per-run GUID subfolder under artifacts/runs/<guid> for intermediate results")
 	proposalPath := flags.String("out", "artifacts/proposal.json", "proposal output")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -258,6 +264,10 @@ func runWork(args []string) error {
 		return err
 	}
 	if err := os.MkdirAll(*outputDir, 0o755); err != nil {
+		return err
+	}
+	middleDir, err := resolveMiddleArtifactDir(*outputDir, *runGUID, "work", task.TaskID)
+	if err != nil {
 		return err
 	}
 	prompt, err := os.ReadFile(filepath.Join(*root, "prompts", "doer.txt"))
@@ -301,6 +311,9 @@ func runWork(args []string) error {
 		if err := freezeAcceptanceFiles(*candidateRoot, contract); err != nil {
 			return err
 		}
+		if err := writeStepTestArtifacts(middleDir, stepNumber, contract.TestFiles); err != nil {
+			return err
+		}
 		allowedWriteDirs := make([]string, 0, len(step.EditablePaths))
 		for _, editable := range step.EditablePaths {
 			if err := ensureWorkspaceDir(filepath.Join(*candidateRoot, "workspace"), editable); err != nil {
@@ -337,6 +350,8 @@ func runWork(args []string) error {
 		}
 		var work contracts.WorkResult
 		stepPassed := false
+		var previousFeedback string
+		var previousSnapshot map[string]string
 		for attempt := 1; attempt <= assets.Limits.MaxAttemptsPerStep; attempt++ {
 			result, completeErr := client.CompleteStructuredMessages(
 				ctx, statusProfile, withFinalInstruction(conversation,
@@ -344,7 +359,7 @@ func runWork(args []string) error {
 			if completeErr == nil {
 				completeErr = validateWorkResult(work)
 			}
-			if err := writeAttemptArtifact(*outputDir, fmt.Sprintf("step-%02d-work", stepNumber), attempt, result.Raw, completeErr); err != nil {
+			if err := writeAttemptArtifact(middleDir, fmt.Sprintf("step-%02d-work", stepNumber), attempt, result.Raw, completeErr); err != nil {
 				return err
 			}
 			if completeErr != nil {
@@ -366,9 +381,17 @@ func runWork(args []string) error {
 				}
 				continue
 			}
+			if editsSnapshot, diffErr := synthesizeWorkspaceEdits(
+				filepath.Join(*baseRoot, "workspace"),
+				filepath.Join(*candidateRoot, "workspace"),
+				*baseRevision, frozen); diffErr == nil {
+				_ = writeJSONFile(
+					filepath.Join(middleDir, fmt.Sprintf("step-%02d-attempt-%02d-workspace-edits.json", stepNumber, attempt)),
+					editsSnapshot)
+			}
 			report, feedback, err := runFeedbackVerification(
 				ctx, *candidateRoot, *contractPath, *verifierImage, task.TaskID, stepNumber,
-				step.CheckIDs, attempt, *outputDir, assets.Limits)
+				step.CheckIDs, attempt, middleDir, assets.Limits)
 			if err != nil {
 				return err
 			}
@@ -376,7 +399,7 @@ func runWork(args []string) error {
 			if !report.Passed {
 				feedbackErr = fmt.Errorf("networkless feedback checks failed")
 			}
-			if err := writeAttemptArtifact(*outputDir, fmt.Sprintf("step-%02d-feedback", stepNumber), attempt,
+			if err := writeAttemptArtifact(middleDir, fmt.Sprintf("step-%02d-feedback", stepNumber), attempt,
 				feedbackEvidenceJSON(report), feedbackErr); err != nil {
 				return err
 			}
@@ -384,6 +407,16 @@ func runWork(args []string) error {
 				stepPassed = true
 				break
 			}
+			currentSnapshot, snapErr := snapshotWorkspace(filepath.Join(*candidateRoot, "workspace"))
+			if snapErr != nil {
+				return snapErr
+			}
+			if attempt > 1 && feedback == previousFeedback && workspaceSnapshotsEqual(currentSnapshot, previousSnapshot) {
+				return fmt.Errorf("step %d made no workspace changes and repeated the same verification failure on attempt %d:\n%s",
+					stepNumber, attempt, feedback)
+			}
+			previousFeedback = feedback
+			previousSnapshot = currentSnapshot
 			if attempt == assets.Limits.MaxAttemptsPerStep {
 				return fmt.Errorf("step %d exhausted %d implementation attempts; last feedback:\n%s",
 					stepNumber, attempt, feedback)
@@ -994,6 +1027,61 @@ func writeAttemptArtifact(dir, name string, attempt int, raw []byte, resultErr e
 		data["error"] = resultErr.Error()
 	}
 	return writeJSONFile(filepath.Join(dir, fmt.Sprintf("%s-attempt-%02d.json", name, attempt)), data)
+}
+
+func resolveMiddleArtifactDir(outputDir, runGUID, action, taskID string) (string, error) {
+	trimmed := strings.TrimSpace(runGUID)
+	if trimmed == "" {
+		return outputDir, nil
+	}
+	if len(trimmed) > 64 || trimmed == "." || trimmed == ".." {
+		return "", fmt.Errorf("invalid run-guid %q", runGUID)
+	}
+	for _, r := range trimmed {
+		valid := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.'
+		if !valid {
+			return "", fmt.Errorf("invalid run-guid %q", runGUID)
+		}
+	}
+	middleDir := filepath.Join(outputDir, "runs", trimmed)
+	if err := os.MkdirAll(middleDir, 0o755); err != nil {
+		return "", err
+	}
+	manifest := map[string]any{
+		"run_guid":   trimmed,
+		"action":     action,
+		"task_id":    taskID,
+		"started_at": time.Now().UTC().Format(time.RFC3339),
+	}
+	if err := writeJSONFile(filepath.Join(middleDir, "run-manifest.json"), manifest); err != nil {
+		return "", err
+	}
+	return middleDir, nil
+}
+
+func writeStepTestArtifacts(dir string, stepNumber int, tests []contracts.TestFile) error {
+	testDir := filepath.Join(dir, fmt.Sprintf("step-%02d-tests", stepNumber))
+	for _, test := range tests {
+		if test.Step != stepNumber {
+			continue
+		}
+		if err := writeFile(filepath.Join(testDir, filepath.Base(test.Path)), []byte(test.Content), 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func workspaceSnapshotsEqual(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if bv, ok := b[k]; !ok || bv != v {
+			return false
+		}
+	}
+	return true
 }
 
 func feedbackEvidenceJSON(report evidence.Report) []byte {

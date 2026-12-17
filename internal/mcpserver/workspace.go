@@ -100,6 +100,63 @@ func (s *Server) resolveTouchPath(relative string) (string, error) {
 	return path, nil
 }
 
+// resolveMkdirPath resolves a workspace-relative directory path for recursive
+// creation, ensuring the deepest existing ancestor is a directory inside the
+// workspace and rejecting traversal or symlink escapes.
+func (s *Server) resolveMkdirPath(relative string) (string, error) {
+	if strings.TrimSpace(relative) == "" {
+		return "", fail(mcpproto.ErrorInvalidArguments, "path must not be empty")
+	}
+	if strings.ContainsRune(relative, '\x00') {
+		return "", fail(mcpproto.ErrorInvalidArguments, "path contains an invalid character")
+	}
+	if filepath.IsAbs(relative) || strings.HasPrefix(relative, "/") || strings.HasPrefix(relative, `\`) {
+		return "", fail(mcpproto.ErrorWorkspaceViolation, "absolute paths are not allowed; use workspace-relative paths")
+	}
+	cleaned := filepath.Clean(relative)
+	if cleaned == ".." || strings.HasPrefix(cleaned, ".."+string(filepath.Separator)) {
+		return "", fail(mcpproto.ErrorWorkspaceViolation, "path escapes the workspace")
+	}
+	if cleaned == "." {
+		return s.workspace, nil
+	}
+	if existing, err := s.resolvePath(cleaned); err == nil {
+		return existing, nil
+	} else {
+		var typed *toolError
+		if !errors.As(err, &typed) || typed.Category != mcpproto.ErrorToolError || typed.Message != "path does not exist" {
+			return "", err
+		}
+	}
+	var missing []string
+	cur := cleaned
+	for cur != "." && cur != string(filepath.Separator) {
+		parent := filepath.Dir(cur)
+		missing = append(missing, filepath.Base(cur))
+		resolved, err := s.resolvePath(parent)
+		if err == nil {
+			info, statErr := os.Stat(resolved)
+			if statErr != nil || !info.IsDir() {
+				return "", fail(mcpproto.ErrorInvalidArguments, "parent directory is not available")
+			}
+			target := resolved
+			for i := len(missing) - 1; i >= 0; i-- {
+				target = filepath.Join(target, missing[i])
+			}
+			if !s.inside(target) {
+				return "", fail(mcpproto.ErrorWorkspaceViolation, "path escapes the workspace")
+			}
+			return target, nil
+		}
+		var typed *toolError
+		if !errors.As(err, &typed) || typed.Category != mcpproto.ErrorToolError || typed.Message != "path does not exist" {
+			return "", err
+		}
+		cur = parent
+	}
+	return "", fail(mcpproto.ErrorWorkspaceViolation, "path escapes the workspace")
+}
+
 func (s *Server) inside(path string) bool {
 	if path == s.workspace {
 		return true

@@ -750,6 +750,49 @@ func TestLocalMCPExecutorNormalizesWorkspacePrefixAndCreatesParents(t *testing.T
 	}
 }
 
+func TestResolveMiddleArtifactDirAndSnapshotsEqual(t *testing.T) {
+	base := t.TempDir()
+
+	// Empty run-guid preserves the base artifacts directory directly.
+	dir, err := resolveMiddleArtifactDir(base, "", "work", "task-1")
+	if err != nil || dir != base {
+		t.Fatalf("empty run-guid: got dir=%q err=%v", dir, err)
+	}
+
+	// Valid GUID creates runs/<guid>/ and run-manifest.json.
+	guid := "a1b2c3d4-e5f6-4789-abcd-ef0123456789"
+	dir, err = resolveMiddleArtifactDir(base, guid, "work", "task-1")
+	if err != nil {
+		t.Fatalf("valid run-guid failed: %v", err)
+	}
+	expected := filepath.Join(base, "runs", guid)
+	if dir != expected {
+		t.Fatalf("expected %q, got %q", expected, dir)
+	}
+	manifestBytes, err := os.ReadFile(filepath.Join(expected, "run-manifest.json"))
+	if err != nil || !strings.Contains(string(manifestBytes), guid) {
+		t.Fatalf("expected run-manifest.json with guid, err=%v content=%s", err, string(manifestBytes))
+	}
+
+	// Path traversal or invalid characters are rejected.
+	for _, bad := range []string{"../escape", "a/b", "..", "has space"} {
+		if _, err := resolveMiddleArtifactDir(base, bad, "work", "task-1"); err == nil {
+			t.Fatalf("expected invalid run-guid %q to fail", bad)
+		}
+	}
+
+	// Snapshot equality detects identical vs changed workspaces.
+	a := map[string]string{"workspace/tetris/a.go": "hash1"}
+	b := map[string]string{"workspace/tetris/a.go": "hash1"}
+	c := map[string]string{"workspace/tetris/a.go": "hash2"}
+	if !workspaceSnapshotsEqual(a, b) {
+		t.Fatalf("expected identical snapshots to be equal")
+	}
+	if workspaceSnapshotsEqual(a, c) {
+		t.Fatalf("expected different snapshots not to be equal")
+	}
+}
+
 func writeTestJSON(t *testing.T, path string, value any) {
 	t.Helper()
 	data, err := json.Marshal(value)

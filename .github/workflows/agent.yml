@@ -76,6 +76,8 @@ jobs:
         working-directory: control
         run: |
           mkdir -p artifacts
+          run_guid=$(cat /proc/sys/kernel/random/uuid)
+          echo "run_guid=$run_guid" >> "$GITHUB_OUTPUT"
           if [ "$ACTION" = start ]; then
             go run ./cmd/gossoon task-from-issue \
               --root . --event "$GITHUB_EVENT_PATH" \
@@ -116,6 +118,7 @@ jobs:
           MODEL_IMAGE: ${{ vars.GOSSOON_QWEN_IMAGE }}
           VERIFIER_IMAGE: ${{ vars.GOSSOON_VERIFIER_IMAGE }}
           CANDIDATE_SHA: ${{ steps.prepare.outputs.candidate_sha }}
+          RUN_GUID: ${{ steps.prepare.outputs.run_guid }}
         working-directory: control
         run: |
           docker pull "$MODEL_IMAGE"
@@ -129,7 +132,8 @@ jobs:
             go run ./cmd/gossoon plan \
               --root . --task artifacts/task.json \
               --workspace-dir "$RUNNER_TEMP/planner-workspace" \
-              --artifacts artifacts
+              --artifacts artifacts \
+              --run-guid "$RUN_GUID"
           else
             go run ./cmd/gossoon work \
               --root . --task artifacts/task.json \
@@ -139,8 +143,15 @@ jobs:
               --base-revision "$CANDIDATE_SHA" \
               --verifier-image "$VERIFIER_IMAGE" \
               --artifacts artifacts \
+              --run-guid "$RUN_GUID" \
               --out artifacts/proposal.json
           fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: middle-results-${{ steps.prepare.outputs.run_guid }}
+          path: control/artifacts/runs/${{ steps.prepare.outputs.run_guid }}/
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: proposal

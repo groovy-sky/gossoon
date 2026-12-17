@@ -141,6 +141,47 @@ func TestGrepSupportsPathOrTextInputs(t *testing.T) {
 	}
 }
 
+func TestMkdirIsRecursiveIdempotentAndBounded(t *testing.T) {
+	workspace := t.TempDir()
+	outside := t.TempDir()
+	mustWrite(t, filepath.Join(workspace, "regular.txt"), "data")
+	if err := os.Symlink(outside, filepath.Join(workspace, "escape")); err != nil {
+		t.Fatal(err)
+	}
+	server := newTestServer(t, workspace)
+
+	// Recursive creation creates missing parent directories.
+	body := call(t, server, "mkdir", `{"path":"tetris/cmd/tetris"}`)
+	if body["success"] != true {
+		t.Fatalf("recursive mkdir failed: %v", body)
+	}
+	if info, err := os.Stat(filepath.Join(workspace, "tetris", "cmd", "tetris")); err != nil || !info.IsDir() {
+		t.Fatalf("expected directory to exist, err=%v", err)
+	}
+
+	// Idempotent on existing directory.
+	body = call(t, server, "mkdir", `{"path":"tetris"}`)
+	if body["success"] != true {
+		t.Fatalf("idempotent mkdir failed: %v", body)
+	}
+
+	// Rejects existing regular file.
+	if body := call(t, server, "mkdir", `{"path":"regular.txt"}`); body["error"] != mcpproto.ErrorInvalidArguments {
+		t.Fatalf("expected existing file rejection, got %v", body)
+	}
+
+	// Rejects traversal and symlink escapes.
+	if body := call(t, server, "mkdir", `{"path":"../outside-dir"}`); body["error"] != mcpproto.ErrorWorkspaceViolation {
+		t.Fatalf("expected traversal rejection, got %v", body)
+	}
+	if body := call(t, server, "mkdir", `{"path":"escape/nested/dir"}`); body["error"] != mcpproto.ErrorWorkspaceViolation {
+		t.Fatalf("expected symlink escape rejection, got %v", body)
+	}
+	if _, err := os.Stat(filepath.Join(outside, "nested")); !os.IsNotExist(err) {
+		t.Fatalf("expected symlink escape not to create directory outside workspace")
+	}
+}
+
 func mustWrite(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
