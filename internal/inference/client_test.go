@@ -186,3 +186,51 @@ func TestRunToolLoopDiscoversAndExecutesCoreutilsTools(t *testing.T) {
 		t.Fatalf("expected 5 conversation messages (sys, user, assistant+tool_call, tool, assistant), got %d", len(msgs))
 	}
 }
+
+func TestRunToolLoopRespectsMaxTurnTokens(t *testing.T) {
+	var seenMaxTokens int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/tools":
+			_ = json.NewEncoder(w).Encode([]any{
+				map[string]any{
+					"tool":        "coreutils_write_file",
+					"description": "Write file",
+					"parameters":  map[string]any{"type": "object", "properties": map[string]any{}},
+				},
+			})
+		case "/apply-template":
+			_ = json.NewEncoder(w).Encode(map[string]any{"prompt": "rendered"})
+		case "/tokenize":
+			_ = json.NewEncoder(w).Encode(map[string]any{"tokens": []int{1, 2, 3}})
+		case "/v1/chat/completions":
+			var req Request
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Errorf("decode request: %v", err)
+			}
+			seenMaxTokens = req.MaxTokens
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []any{map[string]any{
+					"finish_reason": "stop",
+					"message":       map[string]any{"role": "assistant", "content": "ok"},
+				}},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	client := Client{Endpoint: server.URL, MaxInput: 100000, MaxOutput: 100000, SafetyTokens: 64}
+	profile := config.Profile{MaxOutputTokens: 4096, ContextTokens: 16384, TimeoutSeconds: 5, RepeatPenalty: 1}
+	_, _, err := client.RunToolLoop(context.Background(), profile, []Message{
+		{Role: "system", Content: "sys"},
+		{Role: "user", Content: "write test"},
+	}, ToolLoopOptions{Prefix: "coreutils_", MaxRounds: 1, MaxToolCalls: 1, MaxTurnTokens: 1024})
+	if err != nil {
+		t.Fatalf("RunToolLoop failed: %v", err)
+	}
+	if seenMaxTokens != 1024 {
+		t.Fatalf("max_tokens = %d, want 1024", seenMaxTokens)
+	}
+}

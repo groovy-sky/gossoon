@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -153,13 +154,20 @@ func runPlan(args []string) error {
 					autoOverwrite:    true,
 					firstRoundTool:   "coreutils_write_file",
 					maxRounds:        1,
+					maxTurnTokens:    1024,
 				})
+			var stepResult contracts.StepTestResult
+			var completeErr error
 			if err != nil {
-				return fmt.Errorf("test session for step %d: %w", stepNumber, err)
-			}
-			stepResult, completeErr := detectWrittenStepTest(*workspaceDir, step, usedPaths, workspaceBefore, targetToolPath)
-			if completeErr != nil && execOutcome.lastRejectErr != nil {
-				completeErr = execOutcome.lastRejectErr
+				if ctx.Err() != nil || !isInferenceTimeoutError(err) {
+					return fmt.Errorf("test session for step %d: %w", stepNumber, err)
+				}
+				completeErr = fmt.Errorf("test session timed out; write a shorter, concise test (30-80 lines): %w", err)
+			} else {
+				stepResult, completeErr = detectWrittenStepTest(*workspaceDir, step, usedPaths, workspaceBefore, targetToolPath)
+				if completeErr != nil && execOutcome.lastRejectErr != nil {
+					completeErr = execOutcome.lastRejectErr
+				}
 			}
 			artifactPayload := map[string]any{"result": stepResult}
 			if stepResult.Path != "" {
@@ -459,6 +467,18 @@ type mcpToolScope struct {
 	autoOverwrite    bool
 	firstRoundTool   string
 	maxRounds        int
+	maxTurnTokens    int
+}
+
+func isInferenceTimeoutError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
 }
 
 type mcpToolOutcome struct {
@@ -504,6 +524,7 @@ func runToolLoopScopedWithOutcome(ctx context.Context, client *inference.Client,
 		AllowedTools:   allowed,
 		MaxRounds:      maxRounds,
 		MaxToolCalls:   limits.MaxToolCalls,
+		MaxTurnTokens:  scope.maxTurnTokens,
 		FirstRoundTool: scope.firstRoundTool,
 		LocalExecutor:  executor,
 	})

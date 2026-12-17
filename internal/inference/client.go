@@ -56,6 +56,7 @@ type ToolLoopOptions struct {
 	AllowedTools   []string
 	MaxRounds      int
 	MaxToolCalls   int
+	MaxTurnTokens  int
 	LocalExecutor  ToolExecutor
 	FirstRoundTool string
 }
@@ -536,6 +537,9 @@ func (c Client) RunToolLoop(ctx context.Context, profile config.Profile, initial
 	turnMaxTokens := profile.MaxOutputTokens
 	if turnMaxTokens > 2048 {
 		turnMaxTokens = 2048
+	}
+	if opts.MaxTurnTokens > 0 && opts.MaxTurnTokens < turnMaxTokens {
+		turnMaxTokens = opts.MaxTurnTokens
 	}
 
 	// Check initial prompt budget (including tool definitions) once before round 0;
