@@ -471,6 +471,11 @@ func normalizeMCPToolParams(
 					return raw, loggedPath, fmt.Errorf("planner test path %q must end with _test.go%s", target, hint)
 				}
 				content, _ := args["content"].(string)
+				if normalized, ok := contracts.NormalizeGoTestImports(clean, content); ok {
+					content = normalized
+					args["content"] = content
+					changed = true
+				}
 				if err := contracts.ValidateGoTest(clean, content); err != nil {
 					return raw, loggedPath, formatGoTestRejection(target, err)
 				}

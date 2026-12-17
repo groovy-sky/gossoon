@@ -1,8 +1,10 @@
 package contracts
 
 import (
+	"bytes"
 	"fmt"
 	"go/ast"
+	"go/format"
 	"go/parser"
 	"go/token"
 	"path"
@@ -251,22 +253,27 @@ var commonStdlibPackages = map[string]string{
 	"utf8":     "unicode/utf8",
 }
 
-// validateImports rejects third-party imports, missing standard-library imports,
-// and unused imports so frozen planner tests compile cleanly under go vet/test.
-func validateImports(file *ast.File) error {
+type importAnalysis struct {
+	imported map[string]string
+	used     map[string]bool
+	missing  map[string]string
+}
+
+func importSpecLocalName(spec *ast.ImportSpec, importPath string) string {
+	if spec.Name != nil {
+		return spec.Name.Name
+	}
+	return defaultImportName(importPath)
+}
+
+func analyzeImports(file *ast.File) (importAnalysis, error) {
 	imported := make(map[string]string, len(file.Imports))
 	for _, spec := range file.Imports {
 		importPath, err := strconv.Unquote(spec.Path.Value)
 		if err != nil {
-			return fmt.Errorf("invalid import path %s: %w", spec.Path.Value, err)
+			return importAnalysis{}, fmt.Errorf("invalid import path %s: %w", spec.Path.Value, err)
 		}
-		if isThirdPartyImport(importPath) {
-			return fmt.Errorf("imports non-standard-library package %q; use only the Go standard library", importPath)
-		}
-		localName := defaultImportName(importPath)
-		if spec.Name != nil {
-			localName = spec.Name.Name
-		}
+		localName := importSpecLocalName(spec, importPath)
 		if localName == "_" || localName == "." || localName == "" {
 			continue
 		}
@@ -294,22 +301,142 @@ func validateImports(file *ast.File) error {
 		return true
 	})
 
-	if len(missing) > 0 {
-		names := make([]string, 0, len(missing))
-		for name := range missing {
+	return importAnalysis{
+		imported: imported,
+		used:     used,
+		missing:  missing,
+	}, nil
+}
+
+// NormalizeGoTestImports removes unused standard-library/module-local imports
+// and adds missing common standard-library imports in syntactically valid Go
+// test source. Third-party imports are left intact so ValidateGoTest still
+// rejects them explicitly.
+func NormalizeGoTestImports(filename, content string) (string, bool) {
+	fset := token.NewFileSet()
+	parsed, err := parser.ParseFile(fset, filename, content, parser.ParseComments)
+	if err != nil {
+		return content, false
+	}
+	analysis, err := analyzeImports(parsed)
+	if err != nil {
+		return content, false
+	}
+
+	hasUnused := false
+	for name, importPath := range analysis.imported {
+		if !analysis.used[name] && !isThirdPartyImport(importPath) {
+			hasUnused = true
+			break
+		}
+	}
+	if !hasUnused && len(analysis.missing) == 0 {
+		return content, false
+	}
+
+	cmap := ast.NewCommentMap(fset, parsed, parsed.Comments)
+	var firstImportDecl *ast.GenDecl
+	keptDecls := make([]ast.Decl, 0, len(parsed.Decls))
+	for _, decl := range parsed.Decls {
+		gen, ok := decl.(*ast.GenDecl)
+		if !ok || gen.Tok != token.IMPORT {
+			keptDecls = append(keptDecls, decl)
+			continue
+		}
+		keptSpecs := make([]ast.Spec, 0, len(gen.Specs))
+		for _, spec := range gen.Specs {
+			imp, ok := spec.(*ast.ImportSpec)
+			if !ok {
+				keptSpecs = append(keptSpecs, spec)
+				continue
+			}
+			importPath, err := strconv.Unquote(imp.Path.Value)
+			if err != nil {
+				keptSpecs = append(keptSpecs, spec)
+				continue
+			}
+			localName := importSpecLocalName(imp, importPath)
+			if localName == "_" || localName == "." || localName == "" ||
+				isThirdPartyImport(importPath) || analysis.used[localName] {
+				keptSpecs = append(keptSpecs, spec)
+			}
+		}
+		if len(keptSpecs) == 0 {
+			continue
+		}
+		gen.Specs = keptSpecs
+		if firstImportDecl == nil {
+			firstImportDecl = gen
+		}
+		keptDecls = append(keptDecls, gen)
+	}
+	parsed.Decls = keptDecls
+
+	if len(analysis.missing) > 0 {
+		missingPaths := make([]string, 0, len(analysis.missing))
+		for _, stdPath := range analysis.missing {
+			missingPaths = append(missingPaths, stdPath)
+		}
+		sort.Strings(missingPaths)
+		newSpecs := make([]ast.Spec, 0, len(missingPaths))
+		for _, stdPath := range missingPaths {
+			newSpecs = append(newSpecs, &ast.ImportSpec{
+				Path: &ast.BasicLit{Kind: token.STRING, Value: strconv.Quote(stdPath)},
+			})
+		}
+		if firstImportDecl != nil {
+			firstImportDecl.Specs = append(firstImportDecl.Specs, newSpecs...)
+		} else {
+			importDecl := &ast.GenDecl{
+				Tok:   token.IMPORT,
+				Specs: newSpecs,
+			}
+			parsed.Decls = append([]ast.Decl{importDecl}, parsed.Decls...)
+		}
+	}
+
+	parsed.Comments = cmap.Filter(parsed).Comments()
+	var buf bytes.Buffer
+	if err := format.Node(&buf, fset, parsed); err != nil {
+		return content, false
+	}
+	return buf.String(), true
+}
+
+// validateImports rejects third-party imports, missing standard-library imports,
+// and unused imports so frozen planner tests compile cleanly under go vet/test.
+func validateImports(file *ast.File) error {
+	for _, spec := range file.Imports {
+		importPath, err := strconv.Unquote(spec.Path.Value)
+		if err != nil {
+			return fmt.Errorf("invalid import path %s: %w", spec.Path.Value, err)
+		}
+		if isThirdPartyImport(importPath) {
+			return fmt.Errorf("imports non-standard-library package %q; use only the Go standard library", importPath)
+		}
+	}
+
+	analysis, err := analyzeImports(file)
+	if err != nil {
+		return err
+	}
+
+	if len(analysis.missing) > 0 {
+		names := make([]string, 0, len(analysis.missing))
+		for name := range analysis.missing {
 			names = append(names, name)
 		}
 		sort.Strings(names)
 		parts := make([]string, 0, len(names))
 		for _, name := range names {
-			parts = append(parts, fmt.Sprintf("%q (import %q)", name, missing[name]))
+			parts = append(parts, fmt.Sprintf("%q (import %q)", name, analysis.missing[name]))
 		}
 		return fmt.Errorf("references standard-library package without importing it: %s", strings.Join(parts, ", "))
 	}
 
 	var unused []string
-	for name, importPath := range imported {
-		if !used[name] {
+	for name, importPath := range analysis.imported {
+		if !analysis.used[name] {
 			unused = append(unused, fmt.Sprintf("%q", importPath))
 		}
 	}

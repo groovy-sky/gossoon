@@ -734,6 +734,20 @@ func TestLocalMCPExecutorNormalizesWorkspacePrefixAndCreatesParents(t *testing.T
 			t.Fatalf("expected valid Go test write attempt %d to succeed with autoOverwrite, got out=%s err=%v", attempt+1, out, err)
 		}
 	}
+	unusedImportArgs, _ := json.Marshal(map[string]any{
+		"path":    "tetris/src/game/step_01_test.go",
+		"content": "package game\n\nimport (\n\t\"os\"\n\t\"strings\"\n\t\"testing\"\n)\n\nfunc TestNormalized(t *testing.T) {\n\tif !strings.Contains(\"tetris\", \"tet\") {\n\t\tt.Fatal(\"bad\")\n\t}\n}\n",
+	})
+	if out, err := scoped.ExecuteTool(context.Background(), "coreutils_write_file", string(unusedImportArgs)); err != nil || strings.Contains(out, `"success":false`) {
+		t.Fatalf("expected Go test with unused stdlib import to be auto-normalized and accepted, got out=%s err=%v", out, err)
+	}
+	written, err := os.ReadFile(filepath.Join(workspace, "tetris", "src", "game", "step_01_test.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(written), `"os"`) {
+		t.Fatalf("expected written test to have unused os import removed, got:\n%s", string(written))
+	}
 }
 
 func writeTestJSON(t *testing.T, path string, value any) {

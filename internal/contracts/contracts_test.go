@@ -100,6 +100,59 @@ func TestValidateGoTestRejectsMissingAndUnusedImports(t *testing.T) {
 	}
 }
 
+func TestNormalizeGoTestImports(t *testing.T) {
+	const unusedOS = `package tetris
+
+import (
+	"os"
+	"strings"
+	"testing"
+)
+
+func TestCLI(t *testing.T) {
+	if !strings.Contains("ok", "o") {
+		t.Fatal("bad")
+	}
+}
+`
+	fixed, changed := NormalizeGoTestImports("workspace/tetris/cmd/tetris/step_06_test.go", unusedOS)
+	if !changed {
+		t.Fatal("expected unused import to be normalized")
+	}
+	if strings.Contains(fixed, `"os"`) {
+		t.Fatalf("expected unused os import removed, got:\n%s", fixed)
+	}
+	if err := ValidateGoTest("workspace/tetris/cmd/tetris/step_06_test.go", fixed); err != nil {
+		t.Fatalf("normalized test failed validation: %v\n%s", err, fixed)
+	}
+
+	const missingAndUnused = "package cmd\n\nimport \"os\"\n\nfunc TestHelp(t *testing.T) {\n\tif !strings.Contains(\"help\", \"h\") {\n\t\tt.Fatal(\"bad\")\n\t}\n}\n"
+	fixed, changed = NormalizeGoTestImports("workspace/tetris/cmd/step_01_test.go", missingAndUnused)
+	if !changed {
+		t.Fatal("expected missing and unused imports to be normalized")
+	}
+	if strings.Contains(fixed, `"os"`) || !strings.Contains(fixed, `"strings"`) || !strings.Contains(fixed, `"testing"`) {
+		t.Fatalf("unexpected normalized imports:\n%s", fixed)
+	}
+	if err := ValidateGoTest("workspace/tetris/cmd/step_01_test.go", fixed); err != nil {
+		t.Fatalf("normalized test failed validation: %v\n%s", err, fixed)
+	}
+
+	const thirdParty = "package game\n\nimport (\n\t\"testing\"\n\t\"github.com/stretchr/testify/assert\"\n)\n\nfunc TestThirdParty(t *testing.T) {\n\tassert.True(t, true)\n}\n"
+	fixed, changed = NormalizeGoTestImports("workspace/tetris/game/step_02_test.go", thirdParty)
+	if changed {
+		t.Fatalf("expected third-party import not to be modified, got:\n%s", fixed)
+	}
+	if err := ValidateGoTest("workspace/tetris/game/step_02_test.go", fixed); err == nil {
+		t.Fatal("expected third-party import to still be rejected by ValidateGoTest")
+	}
+
+	const alreadyClean = "package game\n\nimport \"testing\"\n\nfunc TestClean(t *testing.T) { t.Helper() }\n"
+	if _, changed := NormalizeGoTestImports("workspace/tetris/game/step_02_test.go", alreadyClean); changed {
+		t.Fatal("expected already clean test not to report changed")
+	}
+}
+
 func TestDraftRequiresEveryRequirement(t *testing.T) {
 	task := Task{TaskID: "fixture", Requirements: []string{"one", "two", "three"}, SourceRevision: "abc"}
 	draft := Draft{
