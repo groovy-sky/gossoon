@@ -1,0 +1,45 @@
+{
+  "schema_version": 3,
+  "task_id": "issue-8",
+  "job_guid": "caa02e04-738d-56b9-986d-8ad476eedfae",
+  "issue_number": 8,
+  "state_branch": "gossoon/state/caa02e04-738d-56b9-986d-8ad476eedfae",
+  "candidate_branch": "agent/issue-8/caa02e04-738d-56b9-986d-8ad476eedfae",
+  "phase": "AWAITING_APPROVAL",
+  "step": 0,
+  "total_steps": 8,
+  "cycle_count": 1,
+  "attempt_count": 0,
+  "contract_revision": 1,
+  "contract_sha256": "2c4fa498a4a44a25978dc28c1abf9aa3308968e04e46a526a60d0ca0480d6ad5",
+  "acceptance_sha256": "4a96c7df8bb9ae6a8ced92a1021faaea8267a106460bc4ba2227ffe9363a59f7",
+  "source_revision": "a7ed967afe09aa3503034d0fce7588f8f9019aa3",
+  "candidate_revision": "a7ed967afe09aa3503034d0fce7588f8f9019aa3",
+  "prompt_revision": "8b1b8f83e9efe2f5f8ca8740be1210636f022d9eb2830f91d0e678175c42a9fc",
+  "profile_revision": "bd158b6f63e3c720974a39cffd6b7a6b39f4429247a1fc0c0e769fcaa01bf147",
+  "policy_revision": "e4410a9f7fe149459404234ee0fbc19906781ffbfb3532275254f27ec15706c2",
+  "runtime_digest": "ghcr.io/groovy-sky/gossoon-runtime:latest",
+  "model_digest": "ghcr.io/groovy-sky/gossoon-qwen@sha256:a5df9cc1fff19eee662747fa417db42526919ff0d0924c003ca2dcbabdfa681d",
+  "provenance": {
+    "controller_image": "ghcr.io/groovy-sky/gossoon-controller@sha256:bfe9a19c074551a1d8bd51855f9343cd1923ff7dc327fb471a0ecac5a1303116",
+    "doer_profile": "52026c48a685e63be815948ba77ac5fd2b38764f8fb29f41dccf8fd7dd5400a2",
+    "doer_prompt": "2342f382ee6bfe771bd253592d456a9f6bdaaa48f1dc314d28f26b2437c09555",
+    "model_image": "ghcr.io/groovy-sky/gossoon-qwen@sha256:a5df9cc1fff19eee662747fa417db42526919ff0d0924c003ca2dcbabdfa681d",
+    "planner_profile": "bd158b6f63e3c720974a39cffd6b7a6b39f4429247a1fc0c0e769fcaa01bf147",
+    "planner_prompt": "8b1b8f83e9efe2f5f8ca8740be1210636f022d9eb2830f91d0e678175c42a9fc",
+    "planner_test_prompt": "3ee8b8fce8f3b76bbef61394a15f147f0acfb19f93b74fa237cb586861adcd07",
+    "runtime_image": "ghcr.io/groovy-sky/gossoon-runtime:latest",
+    "task_file_sha256": "29a0f8882727e4e0a657dd0825fa84a69ab57c7c5a3611728b9e9577f404bb9b"
+  },
+  "next_action": "await maintainer approval",
+  "history": [
+    {
+      "timestamp": "2026-12-17T21:13:53Z",
+      "from": "SPECIFYING",
+      "to": "AWAITING_APPROVAL",
+      "event": "plan_ready",
+      "revision": 1,
+      "evidence_ref": "evidence/baseline.json"
+    }
+  ]
+}
