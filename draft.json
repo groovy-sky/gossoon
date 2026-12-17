@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "steps": [
+    {
+      "summary": "Create the tetris directory structure under workspace/",
+      "editable_path": "workspace/tetris",
+      "requirement_ids": [
+        "R1",
+        "R2",
+        "R7"
+      ]
+    },
+    {
+      "summary": "Implement the game board with 10 columns and 20 rows.",
+      "editable_path": "workspace/tetris/game",
+      "requirement_ids": [
+        "R3"
+      ]
+    },
+    {
+      "summary": "Implement tetrominoes and their spawning logic.",
+      "editable_path": "workspace/tetris/game",
+      "requirement_ids": [
+        "R3"
+      ]
+    },
+    {
+      "summary": "Add gravity, movement, rotation, and locking mechanics for the game pieces.",
+      "editable_path": "workspace/tetris/game",
+      "requirement_ids": [
+        "R3"
+      ]
+    },
+    {
+      "summary": "Implement line clearing, scoring, level progression, and game-over detection.",
+      "editable_path": "workspace/tetris/game",
+      "requirement_ids": [
+        "R3"
+      ]
+    },
+    {
+      "summary": "Create the CLI interface for the Tetris game with required controls and rendering.",
+      "editable_path": "workspace/tetris/cmd/tetris",
+      "requirement_ids": [
+        "R1",
+        "R5",
+        "R6"
+      ]
+    },
+    {
+      "summary": "Implement deterministic behavior by injecting a random source or seed into the game core.",
+      "editable_path": "workspace/tetris/game",
+      "requirement_ids": [
+        "R4"
+      ]
+    },
+    {
+      "summary": "Write focused Go tests for all required aspects of the Tetris game.",
+      "editable_path": "workspace/tetris/internal/test",
+      "requirement_ids": [
+        "R8"
+      ]
+    }
+  ]
+}

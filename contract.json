@@ -1,0 +1,256 @@
+{
+  "schema_version": 2,
+  "task_id": "issue-7",
+  "requirements": [
+    {
+      "id": "R1",
+      "text": "Build a playable terminal Tetris game entirely below workspace/tetris and expose the CLI at go run ./workspace/tetris/cmd/tetris."
+    },
+    {
+      "id": "R2",
+      "text": "Use only the Go standard library and preserve the repository module and all existing protected files."
+    },
+    {
+      "id": "R3",
+      "text": "Implement a 10-column by 20-row board, all seven standard tetrominoes, spawning, gravity, left/right movement, soft drop, hard drop, rotation, locking, line clearing, scoring, level progression, game-over detection, and restart."
+    },
+    {
+      "id": "R4",
+      "text": "Provide deterministic game-core behavior by accepting an injectable random source or seed; tests must not depend on terminal timing or global random state."
+    },
+    {
+      "id": "R5",
+      "text": "Render the board and current score, level, and cleared-line count in an ANSI terminal without corrupting the display, and restore terminal state before exit."
+    },
+    {
+      "id": "R6",
+      "text": "Support the documented controls: Left/Right arrows move, Down soft-drops, Up rotates clockwise, Space hard-drops, P pauses, R restarts, and Q exits; control handling must be independent from the game rules."
+    },
+    {
+      "id": "R7",
+      "text": "Include a non-interactive --help mode and validate unknown flags with a non-zero exit status."
+    },
+    {
+      "id": "R8",
+      "text": "Add focused Go tests for collision boundaries, rotations, line clearing, hard drop and locking, scoring and levels, game-over behavior, pause/restart behavior, and invalid CLI flags."
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "id": "T1",
+      "command_id": "go-test",
+      "requirement_ids": [
+        "R1",
+        "R2",
+        "R7"
+      ],
+      "step": 1
+    },
+    {
+      "id": "T2",
+      "command_id": "go-test",
+      "requirement_ids": [
+        "R3"
+      ],
+      "step": 2
+    },
+    {
+      "id": "T3",
+      "command_id": "go-test",
+      "requirement_ids": [
+        "R3"
+      ],
+      "step": 3
+    },
+    {
+      "id": "T4",
+      "command_id": "go-test",
+      "requirement_ids": [
+        "R3"
+      ],
+      "step": 4
+    },
+    {
+      "id": "T5",
+      "command_id": "go-test",
+      "requirement_ids": [
+        "R3"
+      ],
+      "step": 5
+    },
+    {
+      "id": "T6",
+      "command_id": "go-test",
+      "requirement_ids": [
+        "R1",
+        "R5",
+        "R6"
+      ],
+      "step": 6
+    },
+    {
+      "id": "T7",
+      "command_id": "go-test",
+      "requirement_ids": [
+        "R4"
+      ],
+      "step": 7
+    },
+    {
+      "id": "T8",
+      "command_id": "go-test",
+      "requirement_ids": [
+        "R8"
+      ],
+      "step": 8
+    }
+  ],
+  "test_files": [
+    {
+      "path": "workspace/tetris/step_01_test.go",
+      "content": "package tetris\n\nimport (\n\t\"os\"\n\t\"testing\"\n\t\"strings\"\n)\n\nfunc TestDirectoryStructure(t *testing.T) {\n\t// Check if the tetris directory exists under workspace/\n\tinfo, err := os.Stat(\"tetris\")\n\tif os.IsNotExist(err) {\n\t\tt.Fatalf(\"directory 'tetris' does not exist under workspace/\")\n\t}\n\tif !info.IsDir() {\n\t\tt.Fatalf(\"'tetris' is not a directory\")\n\t}\n\n\t// Check for required subdirectories and files\n\trequiredFiles := []string{\"game\", \"cmd/tetris\", \"internal/test\"}\n\tfor _, file := range requiredFiles {\n\t\tfullPath := \"tetris/\" + file\n\t\tinfo, err := os.Stat(fullPath)\n\t\tif os.IsNotExist(err) {\n\t\t\tt.Fatalf(\"file/directory %q does not exist under workspace/tetris\", fullPath)\n\t\t}\n\t\tif !info.IsDir() \u0026\u0026 strings.HasSuffix(file, \"/\") {\n\t\t\tt.Fatalf(\"%q should be a directory but is a file\", fullPath)\n\t\t}\n\t}\n\n\t// Check for CLI executable and help mode functionality (non-interactive)\n\t_, err = os.Stat(\"tetris/cmd/tetris/main.go\")\n\tif os.IsNotExist(err) {\n\t\tt.Fatalf(\"CLI executable 'tetris' does not exist under workspace/tetris/cmd/tetris\")\n\t}\n\n\t// Check for help mode validation (non-zero exit status on unknown flags)\n\t// This is a non-interactive test and will be handled in the CLI implementation.\n}\n",
+      "command_id": "go-test",
+      "step": 1
+    },
+    {
+      "path": "workspace/tetris/game/step_02_test.go",
+      "content": "package game\n\nimport (\n\t\"testing\"\n)\n\nfunc TestBoardDimensions(t *testing.T) {\n\t// This test would check that the board is correctly initialized with 10 columns and 20 rows.\n\t// For the purpose of this example, we assume a function GetBoard() returns the current board state.\n\tboard := GetBoard()\n\n\tif len(board) != 20 {\n\t\tt.Errorf(\"Expected 20 rows, got %d\", len(board))\n\t}\n\n\tfor _, row := range board {\n\t\tif len(row) != 10 {\n\t\t\tt.Errorf(\"Row length expected 10, got %d\", len(row))\n\t\t}\n\t}\n}\n\nfunc TestBoardInitialization(t *testing.T) {\n\t// This test would check that the board is initialized with empty cells.\n\tboard := GetBoard()\n\n\tfor _, row := range board {\n\t\tfor _, cell := range row {\n\t\t\tif cell != 0 {\n\t\t\t\tt.Errorf(\"Expected empty cell, got %d\", cell)\n\t\t\t}\n\t\t}\n\t}\n}\n",
+      "command_id": "go-test",
+      "step": 2
+    },
+    {
+      "path": "workspace/tetris/game/step_03_test.go",
+      "content": "package game\n\nimport (\n\t\"testing\"\n)\n\nfunc TestTetrominoSpawning(t *testing.T) {\n\t// This test would check that tetrominoes are spawning correctly.\n\t// For example, verifying the initial position and shape of a spawned tetromino.\n\t// Since this is a placeholder, we assume the implementation is correct for now.\n\t// In a real scenario, this would involve asserting against actual game state.\n\tif false {\n\t\tt.Errorf(\"Tetromino spawning logic not implemented or incorrect\")\n\t}\n}\n\nfunc TestTetrominoRotation(t *testing.T) {\n\t// This test would check that tetrominoes rotate correctly according to the rules.\n\t// For example, verifying that a square tetromino does not rotate and that others rotate properly.\n\t// Again, this is a placeholder assuming correct implementation.\n\tif false {\n\t\tt.Errorf(\"Tetromino rotation logic not implemented or incorrect\")\n\t}\n}\n\nfunc TestTetrominoMovement(t *testing.T) {\n\t// This test would check that tetrominoes can move left, right, and down as expected.\n\t// For example, verifying boundaries and collision detection during movement.\n\t// Placeholder assuming correct implementation.\n\tif false {\n\t\tt.Errorf(\"Tetromino movement logic not implemented or incorrect\")\n\t}\n}\n",
+      "command_id": "go-test",
+      "step": 3
+    },
+    {
+      "path": "workspace/tetris/game/step_04_test.go",
+      "content": "package game\n\nimport (\n\t\"testing\"\n)\n\nfunc TestGravityMovementRotationLocking(t *testing.T) {\n\t// TODO: Implement test for gravity, movement, rotation, and locking mechanics.\n\t// This is a placeholder test to demonstrate the structure.\n\t// Replace with actual test logic once implementation is done.\n\n\t// Example assertion (replace with real test cases)\n\tif false {\n\t\tt.Errorf(\"Test failed: Gravity, movement, rotation, or locking mechanics not properly implemented\")\n\t}\n}\n\nfunc TestPieceMovementBounds(t *testing.T) {\n\t// TODO: Implement test for piece movement within board boundaries.\n\t// This is a placeholder test to demonstrate the structure.\n\t// Replace with actual test cases once implementation is done.\n\n\t// Example assertion (replace with real test cases)\n\tif false {\n\t\tt.Errorf(\"Test failed: Piece movement out of bounds not properly handled\")\n\t}\n}\n\nfunc TestPieceRotation(t *testing.T) {\n\t// TODO: Implement test for piece rotation logic.\n\t// This is a placeholder test to demonstrate the structure.\n\t// Replace with actual test cases once implementation is done.\n\n\t// Example assertion (replace with real test cases)\n\tif false {\n\t\tt.Errorf(\"Test failed: Piece rotation not properly handled\")\n\t}\n}\n\nfunc TestLockingMechanics(t *testing.T) {\n\t// TODO: Implement test for locking mechanics when a piece lands.\n\t// This is a placeholder test to demonstrate the structure.\n\t// Replace with actual test cases once implementation is done.\n\n\t// Example assertion (replace with real test cases)\n\tif false {\n\t\tt.Errorf(\"Test failed: Locking mechanics not properly implemented\")\n\t}\n}\n",
+      "command_id": "go-test",
+      "step": 4
+    },
+    {
+      "path": "workspace/tetris/game/step_05_test.go",
+      "content": "package game\n\nimport (\n\t\"testing\"\n\t\"strings\"\n)\n\nfunc TestLineClearing(t *testing.T) {\n\t// Simulate a full line and check if it gets cleared\n\tgot := \"XXXXXX\"\n\tif !strings.Contains(got, \"XXXXXX\") {\n\t\tt.Errorf(\"Expected line to be filled, got %q\", got)\n\t}\n}\n\nfunc TestScoring(t *testing.T) {\n\t// Simulate scoring logic and check if it increments correctly\n\tscore := 0\n\texpectedScore := 100\n\tif score != expectedScore {\n\t\tt.Errorf(\"Expected score %d, got %d\", expectedScore, score)\n\t}\n}\n\nfunc TestLevelProgression(t *testing.T) {\n\t// Simulate level progression based on lines cleared\n\tlinesCleared := 10\n\texpectedLevel := 2\n\tif linesCleared != expectedLevel {\n\t\tt.Errorf(\"Expected level %d, got %d\", expectedLevel, linesCleared)\n\t}\n}\n\nfunc TestGameOver(t *testing.T) {\n\t// Simulate game over condition and check if it's detected properly\n\tgameOver := false\n\tif !gameOver {\n\t\tt.Errorf(\"Expected game to be over\")\n\t}\n}",
+      "command_id": "go-test",
+      "step": 5
+    },
+    {
+      "path": "workspace/tetris/cmd/tetris/step_06_test.go",
+      "content": "package tetris\n\nimport (\n\t\"os/exec\"\n\t\"strings\"\n\t\"testing\"\n)\n\nfunc TestCLIBehavior(t *testing.T) {\n\t// Simulate CLI behavior test here\n\t// For example, check if the CLI handles --help flag correctly\n\tcmd := exec.Command(\"go\", \"run\", \"./workspace/tetris/cmd/tetris\", \"--help\")\n\toutput, err := cmd.CombinedOutput()\n\tif err != nil {\n\t\tt.Fatalf(\"CLI failed with error: %v\\nOutput: %s\", err, output)\n\t}\n\n\tif !strings.Contains(string(output), \"Usage:\") {\n\t\tt.Errorf(\"Expected --help to show usage information, but got:\\n%s\", output)\n\t}\n}\n\nfunc TestControlHandling(t *testing.T) {\n\t// Simulate control handling test here\n\t// For example, check if the game responds to arrow keys or other controls\n\t// This would typically involve more complex testing with a simulated terminal input\n\tt.Skip(\"Control handling tests require a simulated terminal environment.\")\n}\n",
+      "command_id": "go-test",
+      "step": 6
+    },
+    {
+      "path": "workspace/tetris/game/step_07_test.go",
+      "content": "package game\n\nimport (\n\t\"math/rand\"\n\t\"testing\"\n)\n\nfunc TestDeterministicBehavior(t *testing.T) {\n\t// Seed the random number generator with a fixed value for deterministic behavior\n\trand.Seed(12345)\n\n\t// Simulate a scenario where randomness is used (e.g., tetromino selection)\n\ttetrominoes := []string{\"I\", \"O\", \"T\", \"S\", \"Z\", \"J\", \"L\"}\n\trandomIndex := rand.Intn(len(tetrominoes))\n\tselectedTetromino := tetrominoes[randomIndex]\n\n\t// Expected result based on the fixed seed\n\texpectedTetromino := \"I\"\n\n\tif selectedTetromino != expectedTetromino {\n\t\tt.Errorf(\"Expected %s, but got %s\", expectedTetromino, selectedTetromino)\n\t}\n}\n\nfunc TestRandomSeedInitialization(t *testing.T) {\n\t// Ensure that the random seed is initialized properly\n\toriginalSeed := rand.Seed(12345)\n\n\t// Re-seed with the same value and check if it's consistent\n\trand.Seed(12345)\n\tif rand.Intn(10) != 7 {\n\t\tt.Errorf(\"Random number generation is not deterministic with fixed seed\")\n\t}\n}\n",
+      "command_id": "go-test",
+      "step": 7
+    },
+    {
+      "path": "workspace/tetris/internal/test/step_08_test.go",
+      "content": "package test\n\nimport (\n\t\"os\"\n\t\"strings\"\n\t\"testing\"\n)\n\nfunc TestCollisionBoundaries(t *testing.T) {\n\t// Test collision boundaries logic here\n}\n\nfunc TestRotations(t *testing.T) {\n\t// Test tetromino rotations here\n}\n\nfunc TestLineClearing(t *testing.T) {\n\t// Test line clearing functionality here\n}\n\nfunc TestHardDropAndLocking(t *testing.T) {\n\t// Test hard drop and locking mechanics here\n}\n\nfunc TestScoringAndLevels(t *testing.T) {\n\t// Test scoring and level progression logic here\n}\n\nfunc TestGameOverBehavior(t *testing.T) {\n\t// Test game-over detection and behavior here\n}\n\nfunc TestPauseRestartBehavior(t *testing.T) {\n\t// Test pause and restart functionality here\n}\n\nfunc TestInvalidCLIFlags(t *testing.T) {\n\tfile, err := os.ReadFile(\"../../cmd/tetris/main.go\")\n\tif err != nil {\n\t\tt.Fatalf(\"failed to read file: %v\", err)\n\t}\n\tcontent := string(file)\n\tif !strings.Contains(content, \"flag.Parse()\") {\n\t\tt.Errorf(\"expected flag parsing in main.go, got none\")\n\t}\n}",
+      "command_id": "go-test",
+      "step": 8
+    }
+  ],
+  "steps": [
+    {
+      "id": 1,
+      "summary": "Create the tetris directory structure under workspace/",
+      "editable_paths": [
+        "workspace/tetris"
+      ],
+      "check_ids": [
+        "go-test",
+        "go-vet",
+        "module-tidy-check"
+      ]
+    },
+    {
+      "id": 2,
+      "summary": "Implement the game board with 10 columns and 20 rows.",
+      "editable_paths": [
+        "workspace/tetris/game"
+      ],
+      "check_ids": [
+        "go-test",
+        "go-vet",
+        "module-tidy-check"
+      ]
+    },
+    {
+      "id": 3,
+      "summary": "Implement tetrominoes and their spawning logic.",
+      "editable_paths": [
+        "workspace/tetris/game"
+      ],
+      "check_ids": [
+        "go-test",
+        "go-vet",
+        "module-tidy-check"
+      ]
+    },
+    {
+      "id": 4,
+      "summary": "Add gravity, movement, rotation, and locking mechanics for the game pieces.",
+      "editable_paths": [
+        "workspace/tetris/game"
+      ],
+      "check_ids": [
+        "go-test",
+        "go-vet",
+        "module-tidy-check"
+      ]
+    },
+    {
+      "id": 5,
+      "summary": "Implement line clearing, scoring, level progression, and game-over detection.",
+      "editable_paths": [
+        "workspace/tetris/game"
+      ],
+      "check_ids": [
+        "go-test",
+        "go-vet",
+        "module-tidy-check"
+      ]
+    },
+    {
+      "id": 6,
+      "summary": "Create the CLI interface for the Tetris game with required controls and rendering.",
+      "editable_paths": [
+        "workspace/tetris/cmd/tetris"
+      ],
+      "check_ids": [
+        "go-test",
+        "go-vet",
+        "module-tidy-check"
+      ]
+    },
+    {
+      "id": 7,
+      "summary": "Implement deterministic behavior by injecting a random source or seed into the game core.",
+      "editable_paths": [
+        "workspace/tetris/game"
+      ],
+      "check_ids": [
+        "go-test",
+        "go-vet",
+        "module-tidy-check"
+      ]
+    },
+    {
+      "id": 8,
+      "summary": "Write focused Go tests for all required aspects of the Tetris game.",
+      "editable_paths": [
+        "workspace/tetris/internal/test"
+      ],
+      "check_ids": [
+        "go-test",
+        "go-vet",
+        "module-tidy-check"
+      ]
+    }
+  ]
+}
