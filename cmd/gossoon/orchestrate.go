@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -334,6 +335,9 @@ func runWork(args []string) error {
 			taskText, contractText, stepNumber, len(contract.Steps), step.Summary,
 			strings.Join(step.EditablePaths, ", "), strings.Join(allowedWriteDirs, ", "),
 			strings.Join(step.CheckIDs, ", "), strings.Join(workspaceFiles, ", "))
+		if stepTests := formatStepAcceptanceTests(stepNumber, contract.TestFiles); stepTests != "" {
+			assignment += "\n\n## Frozen Acceptance Tests For This Step\n" + stepTests
+		}
 		conversation := []inference.Message{
 			{Role: "system", Content: string(prompt)},
 			{Role: "user", Content: assignment},
@@ -411,11 +415,12 @@ func runWork(args []string) error {
 			if snapErr != nil {
 				return snapErr
 			}
-			if attempt > 1 && feedback == previousFeedback && workspaceSnapshotsEqual(currentSnapshot, previousSnapshot) {
+			normalizedFeedback := normalizeFeedbackForComparison(feedback)
+			if attempt > 1 && normalizedFeedback == previousFeedback && workspaceSnapshotsEqual(currentSnapshot, previousSnapshot) {
 				return fmt.Errorf("step %d made no workspace changes and repeated the same verification failure on attempt %d:\n%s",
 					stepNumber, attempt, feedback)
 			}
-			previousFeedback = feedback
+			previousFeedback = normalizedFeedback
 			previousSnapshot = currentSnapshot
 			if attempt == assets.Limits.MaxAttemptsPerStep {
 				return fmt.Errorf("step %d exhausted %d implementation attempts; last feedback:\n%s",
@@ -1082,6 +1087,26 @@ func workspaceSnapshotsEqual(a, b map[string]string) bool {
 		}
 	}
 	return true
+}
+
+var goTestTimingRe = regexp.MustCompile(`\b\d+\.\d+s\b`)
+
+func normalizeFeedbackForComparison(feedback string) string {
+	return goTestTimingRe.ReplaceAllString(strings.TrimSpace(feedback), "0.000s")
+}
+
+func formatStepAcceptanceTests(stepNumber int, tests []contracts.TestFile) string {
+	var b strings.Builder
+	for _, test := range tests {
+		if test.Step != stepNumber {
+			continue
+		}
+		if b.Len() > 0 {
+			b.WriteString("\n\n")
+		}
+		fmt.Fprintf(&b, "### %s\n```go\n%s\n```", test.Path, strings.TrimSpace(test.Content))
+	}
+	return b.String()
 }
 
 func feedbackEvidenceJSON(report evidence.Report) []byte {

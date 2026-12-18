@@ -217,6 +217,139 @@ func ValidateGoTest(filename, content string) error {
 		if !hasRunnableGoTest(parsed) {
 			return fmt.Errorf("contains no runnable Go test")
 		}
+		if err := validateTestFilePaths(filename, parsed); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateTestFilePaths rejects filesystem path literals in Go tests that
+// assume the repository root or /workspace as the working directory instead of
+// the package directory where `go test` runs.
+func validateTestFilePaths(filename string, parsed *ast.File) error {
+	cleanName := strings.TrimPrefix(path.Clean(strings.ReplaceAll(filename, `\`, "/")), "workspace/")
+	pkgDir := path.Dir(cleanName)
+	if pkgDir == "." || pkgDir == "" || pkgDir == "/" {
+		return nil
+	}
+
+	isBadPath := func(lit string) bool {
+		cleaned := path.Clean(strings.ReplaceAll(lit, `\`, "/"))
+		if cleaned == "workspace" || strings.HasPrefix(cleaned, "workspace/") {
+			return true
+		}
+		if cleaned == pkgDir || strings.HasPrefix(cleaned, pkgDir+"/") {
+			return true
+		}
+		return false
+	}
+
+	var firstErr error
+	checkLit := func(expr ast.Expr) {
+		if firstErr != nil {
+			return
+		}
+		basic, ok := expr.(*ast.BasicLit)
+		if !ok || basic.Kind != token.STRING {
+			return
+		}
+		val, err := strconv.Unquote(basic.Value)
+		if err != nil {
+			return
+		}
+		if isBadPath(val) {
+			firstErr = fmt.Errorf("test checks path %q, but go test runs inside %q; use paths relative to the package directory (not prefixed with workspace/ or %s/)", val, pkgDir, pkgDir)
+		}
+	}
+
+	for _, decl := range parsed.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Body == nil {
+			continue
+		}
+		stringVars := map[string][]ast.Expr{}
+		sliceVars := map[string][]ast.Expr{}
+		rangeVars := map[string][]ast.Expr{}
+
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			switch node := n.(type) {
+			case *ast.AssignStmt:
+				for i := 0; i < len(node.Lhs) && i < len(node.Rhs); i++ {
+					ident, ok := node.Lhs[i].(*ast.Ident)
+					if !ok {
+						continue
+					}
+					switch rhs := node.Rhs[i].(type) {
+					case *ast.BasicLit:
+						if rhs.Kind == token.STRING {
+							stringVars[ident.Name] = append(stringVars[ident.Name], rhs)
+						}
+					case *ast.CompositeLit:
+						sliceVars[ident.Name] = append(sliceVars[ident.Name], rhs.Elts...)
+					}
+				}
+			case *ast.RangeStmt:
+				valIdent, ok := node.Value.(*ast.Ident)
+				if !ok || valIdent.Name == "_" {
+					return true
+				}
+				switch x := node.X.(type) {
+				case *ast.Ident:
+					if elts, ok := sliceVars[x.Name]; ok {
+						rangeVars[valIdent.Name] = append(rangeVars[valIdent.Name], elts...)
+					}
+				case *ast.CompositeLit:
+					rangeVars[valIdent.Name] = append(rangeVars[valIdent.Name], x.Elts...)
+				}
+			}
+			return true
+		})
+
+		checkExpr := func(expr ast.Expr) {
+			checkLit(expr)
+			if ident, ok := expr.(*ast.Ident); ok {
+				for _, e := range stringVars[ident.Name] {
+					checkLit(e)
+				}
+				for _, e := range rangeVars[ident.Name] {
+					checkLit(e)
+				}
+			}
+		}
+
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			if firstErr != nil {
+				return false
+			}
+			call, ok := n.(*ast.CallExpr)
+			if !ok || len(call.Args) == 0 {
+				return true
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			pkgIdent, ok := sel.X.(*ast.Ident)
+			if !ok {
+				return true
+			}
+			switch pkgIdent.Name + "." + sel.Sel.Name {
+			case "os.Stat", "os.Lstat", "os.ReadFile", "os.Open", "os.ReadDir", "os.OpenFile", "os.Chdir":
+				checkExpr(call.Args[0])
+				if joinCall, ok := call.Args[0].(*ast.CallExpr); ok {
+					if joinSel, ok := joinCall.Fun.(*ast.SelectorExpr); ok {
+						if joinPkg, ok := joinSel.X.(*ast.Ident); ok && joinPkg.Name == "filepath" && joinSel.Sel.Name == "Join" && len(joinCall.Args) > 0 {
+							checkExpr(joinCall.Args[0])
+						}
+					}
+				}
+			}
+			return true
+		})
+		if firstErr != nil {
+			return firstErr
+		}
 	}
 	return nil
 }

@@ -255,3 +255,84 @@ func TestContractNormalizeCanonicalizesMetadataOnly(t *testing.T) {
 		t.Fatalf("requirements not canonicalized: %+v", contract.Requirements)
 	}
 }
+
+func TestValidateGoTestRejectsRepoRootCWDPaths(t *testing.T) {
+	directBad := `package tetris
+
+import (
+	"os"
+	"testing"
+)
+
+func TestDir(t *testing.T) {
+	if _, err := os.Stat("tetris"); err != nil {
+		t.Fatal(err)
+	}
+}
+`
+	if err := ValidateGoTest("workspace/tetris/step_01_test.go", directBad); err == nil || !strings.Contains(err.Error(), `runs inside "tetris"`) {
+		t.Fatalf("expected direct os.Stat(\"tetris\") to be rejected, got err=%v", err)
+	}
+
+	sliceLoopBad := `package tetris
+
+import (
+	"os"
+	"testing"
+)
+
+func TestDirs(t *testing.T) {
+	dirs := []string{"tetris", "tetris/game"}
+	for _, d := range dirs {
+		if _, err := os.Stat(d); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+`
+	if err := ValidateGoTest("workspace/tetris/step_01_test.go", sliceLoopBad); err == nil || !strings.Contains(err.Error(), `runs inside "tetris"`) {
+		t.Fatalf("expected slice-loop os.Stat(\"tetris\") to be rejected, got err=%v", err)
+	}
+
+	workspacePrefixBad := `package tetris
+
+import (
+	"os"
+	"testing"
+)
+
+func TestWorkspacePrefix(t *testing.T) {
+	if _, err := os.ReadFile("workspace/tetris/README.md"); err != nil {
+		t.Fatal(err)
+	}
+}
+`
+	if err := ValidateGoTest("workspace/tetris/step_01_test.go", workspacePrefixBad); err == nil {
+		t.Fatal("expected workspace/-prefixed path to be rejected")
+	}
+
+	// Valid package-relative README test containing "tetris" as an expected substring must pass.
+	validReadme := `package tetris
+
+import (
+	"os"
+	"strings"
+	"testing"
+)
+
+func TestReadme(t *testing.T) {
+	data, err := os.ReadFile("README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"tetris", "go test"} {
+		if !strings.Contains(string(data), want) {
+			t.Fatalf("missing %q", want)
+		}
+	}
+}
+`
+	if err := ValidateGoTest("workspace/tetris/step_08_test.go", validReadme); err != nil {
+		t.Fatalf("expected valid package-relative README test to pass, got err=%v", err)
+	}
+}

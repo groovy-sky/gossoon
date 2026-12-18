@@ -791,6 +791,23 @@ func TestResolveMiddleArtifactDirAndSnapshotsEqual(t *testing.T) {
 	if workspaceSnapshotsEqual(a, c) {
 		t.Fatalf("expected different snapshots not to be equal")
 	}
+
+	// Feedback normalization ignores go test timing jitter.
+	fb1 := "ok\tgithub.com/groovy-sky/gossoon/tests\t1.283s\n--- FAIL: TestDir (0.00s)\nFAIL\tgithub.com/groovy-sky/gossoon/workspace/tetris\t0.002s"
+	fb2 := "ok\tgithub.com/groovy-sky/gossoon/tests\t1.544s\n--- FAIL: TestDir (0.01s)\nFAIL\tgithub.com/groovy-sky/gossoon/workspace/tetris\t0.005s"
+	if normalizeFeedbackForComparison(fb1) != normalizeFeedbackForComparison(fb2) {
+		t.Fatalf("expected timing-only differences to normalize equal:\n%s\nvs\n%s",
+			normalizeFeedbackForComparison(fb1), normalizeFeedbackForComparison(fb2))
+	}
+
+	// Step acceptance test formatting includes only the requested step's test files.
+	formatted := formatStepAcceptanceTests(1, []contracts.TestFile{
+		{Path: "workspace/tetris/step_01_test.go", Content: "package tetris\n", Step: 1},
+		{Path: "workspace/tetris/step_02_test.go", Content: "package tetris\n", Step: 2},
+	})
+	if !strings.Contains(formatted, "workspace/tetris/step_01_test.go") || strings.Contains(formatted, "step_02_test.go") {
+		t.Fatalf("unexpected formatted step acceptance tests: %q", formatted)
+	}
 }
 
 func writeTestJSON(t *testing.T, path string, value any) {
