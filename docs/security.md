@@ -5,7 +5,7 @@
 The single agent workflow has four trust zones:
 
 1. `resolve` reads the issue and state with `contents: read` and `issues: read`.
-   It authorizes both `gossoon:plan` and `gossoon:approved`.
+   It authorizes `gossoon:plan`, `gossoon:auto`, and `gossoon:approved`.
 2. `infer` reads trusted control state, starts one model container, and creates
    untrusted artifacts. It has no repository write credential and cannot call
    the GitHub App.
@@ -65,5 +65,5 @@ Protect `main` from direct pushes. Restrict `gossoon/state/**` and `agent/**`
 to the GitHub App. Do not grant the App Workflows or Actions write permission.
 It needs Issues, Contents, Pull requests, and Actions read access only.
 
-The `gossoon:plan` and `gossoon:approved` labels must be usable only by
-approval-authorized collaborators.
+The `gossoon:plan`, `gossoon:auto`, and `gossoon:approved` labels must be usable
+only by approval-authorized collaborators.

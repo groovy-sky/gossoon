@@ -6,13 +6,15 @@ Create the labels:
 
 - `gossoon` (marker)
 - `gossoon:plan`
+- `gossoon:auto` (optional: runs plan → work → verify → persist end-to-end without pausing for manual contract approval)
 - `gossoon:approved`
 - `gossoon:awaiting-approval`
 - `gossoon:done`
 - `gossoon:blocked`
 
-Only `gossoon` belongs in the issue form. The two maintainer-triggered labels
-are added after opening the issue.
+Only `gossoon` belongs in the issue form. The maintainer-triggered labels
+(`gossoon:plan`, `gossoon:auto`, and `gossoon:approved`) are added after opening
+the issue.
 
 Configure these repository variables:
 
@@ -58,9 +60,11 @@ profiles, policy, or workflows that are consumed by the image.
 
 1. Open the Gossoon task issue form with one requirement per line.
 2. Wait for repository validation.
-3. Add `gossoon:plan` as an authorized maintainer.
-4. Review the contract comment and state branch at `AWAITING_APPROVAL`.
-5. Add `gossoon:approved`.
+3. Add `gossoon:plan` as an authorized maintainer (or `gossoon:auto` to continue
+   straight from planning into implementation and PR creation when each stage
+   succeeds).
+4. For `gossoon:plan`, review the contract comment and state branch at
+   `AWAITING_APPROVAL`, then add `gossoon:approved`.
 
 The resulting candidate pull request closes the original issue.
 

@@ -28,6 +28,9 @@ func Resolve(ctx context.Context, client gh.Client, event Event, workflow string
 	case "agent:gossoon:plan":
 		result.Action = "start"
 		requiresApprovalRole = true
+	case "agent:gossoon:auto":
+		result.Action = "auto"
+		requiresApprovalRole = true
 	case "agent:gossoon:approved":
 		result.Action = "work"
 		expectedPhase = state.AwaitingApproval
@@ -79,7 +82,7 @@ func Resolve(ctx context.Context, client gh.Client, event Event, workflow string
 	}
 	branch := "gossoon/state/" + result.JobGUID
 	ref, err := client.Ref(ctx, branch)
-	if event.Label.Name == "gossoon:plan" {
+	if event.Label.Name == "gossoon:plan" || event.Label.Name == "gossoon:auto" {
 		if err == nil {
 			result.Reason = "state branch already exists"
 			return result, nil

@@ -167,3 +167,46 @@ func TestResolveOutOfOrderPhaseIsNoOp(t *testing.T) {
 		t.Fatal("out-of-order label proceeded")
 	}
 }
+
+func TestResolveAutoLabelRequiresMaintainerAndFreshState(t *testing.T) {
+	event := plannerEvent("gossoon:auto")
+	guid, _ := state.IssueGUID(event.Repository.FullName, event.Issue.Number)
+	stateExists := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/owner/repo/issues/12":
+			_ = json.NewEncoder(w).Encode(map[string]any{"number": 12, "state": "open"})
+		case "/repos/owner/repo/collaborators/maintainer/permission":
+			_ = json.NewEncoder(w).Encode(map[string]any{"permission": "maintain"})
+		case "/repos/owner/repo/git/ref/heads/gossoon/state/" + guid:
+			if stateExists {
+				_ = json.NewEncoder(w).Encode(map[string]any{"object": map[string]any{"sha": "existing-sha"}})
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		default:
+			t.Errorf("unexpected %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	client := gh.Client{
+		Owner: "owner", Repository: "repo", Token: "token",
+		BaseURL: server.URL, HTTPClient: server.Client(),
+	}
+	result, err := Resolve(context.Background(), client, event, "agent", []string{"maintain", "admin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Proceed || result.Action != "auto" || result.JobGUID != guid {
+		t.Fatalf("unexpected auto resolution: %+v", result)
+	}
+
+	stateExists = true
+	result, err = Resolve(context.Background(), client, event, "agent", []string{"maintain", "admin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Proceed {
+		t.Fatalf("expected gossoon:auto to skip when state branch already exists: %+v", result)
+	}
+}

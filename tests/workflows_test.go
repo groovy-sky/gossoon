@@ -511,7 +511,7 @@ func TestAgentWorkflowsPreservePrivilegeBoundaries(t *testing.T) {
 	if strings.Contains(resolve, "GOSSOON_APP_PRIVATE_KEY") || strings.Contains(resolve, "actions/create-github-app-token@") {
 		t.Fatal("resolve job receives persistence credentials")
 	}
-	for _, label := range []string{"gossoon:plan", "gossoon:approved"} {
+	for _, label := range []string{"gossoon:plan", "gossoon:auto", "gossoon:approved"} {
 		if !strings.Contains(data, label) {
 			t.Errorf("agent.yml missing %s trigger", label)
 		}
