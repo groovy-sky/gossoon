@@ -852,6 +852,56 @@ func TestBuildGoTestFuncDockerArgsEnforcesSandboxAndValidation(t *testing.T) {
 	}
 }
 
+func TestOption1PromptDeduplicationAndFeedbackCompression(t *testing.T) {
+	task := contracts.Task{
+		TaskID:         "tetris",
+		Requirements:   []string{"Build board", "Add CLI"},
+		SourceRevision: "abc",
+	}
+	contract := contracts.Contract{
+		SchemaVersion: 2,
+		TaskID:        "tetris",
+		Steps:         []contracts.Step{{ID: 1, Summary: "Board", EditablePaths: []string{"workspace/tetris"}, CheckIDs: []string{"go-test"}}},
+		TestFiles: []contracts.TestFile{
+			{Path: "workspace/tetris/step_01_test.go", Step: 1, CommandID: "go-test", Content: "SECRET_LARGE_TEST_BODY_STEP_1"},
+			{Path: "workspace/tetris/step_02_test.go", Step: 2, CommandID: "go-test", Content: "SECRET_LARGE_TEST_BODY_STEP_2"},
+		},
+	}
+	doerJSON, err := marshalDoerInput(task, contract)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(doerJSON)
+	if strings.Contains(text, "SECRET_LARGE_TEST_BODY") || strings.Contains(text, `"requirements"`) {
+		t.Fatalf("marshalDoerInput should omit duplicate task requirements and test contents:\n%s", text)
+	}
+	if !strings.Contains(text, "workspace/tetris/step_01_test.go") {
+		t.Fatalf("marshalDoerInput should retain test file paths:\n%s", text)
+	}
+
+	rawGoTest := "ok  \tgithub.com/groovy-sky/gossoon/cmd/gossoon\t0.290s\n" +
+		"?   \tgithub.com/groovy-sky/gossoon/internal/mcpproto\t[no test files]\n" +
+		"# github.com/groovy-sky/gossoon/workspace/tetris\n" +
+		"workspace/tetris/step_01_test.go:10:2: declared and not used: info\n" +
+		"FAIL\tgithub.com/groovy-sky/gossoon/workspace/tetris [build failed]\n"
+	compressed := compressCheckOutput("go-test", rawGoTest)
+	if strings.Contains(compressed, "cmd/gossoon") || strings.Contains(compressed, "[no test files]") {
+		t.Fatalf("compressCheckOutput did not strip passing/no-test lines:\n%s", compressed)
+	}
+	if !strings.Contains(compressed, "declared and not used: info") || !strings.Contains(compressed, "FAIL\t") {
+		t.Fatalf("compressCheckOutput dropped failure details:\n%s", compressed)
+	}
+
+	sameVet := "# github.com/groovy-sky/gossoon/workspace/tetris\nvet: workspace/tetris/step_01_test.go:10:2: declared and not used: info\n"
+	if !isRedundantGoVetOutput(compressed, sameVet) {
+		t.Fatalf("expected duplicate go-vet output to be detected as redundant")
+	}
+	uniqueVet := "# github.com/groovy-sky/gossoon/workspace/tetris\nworkspace/tetris/board.go:42: fmt.Printf format %d has arg s of wrong type string\n"
+	if isRedundantGoVetOutput(compressed, uniqueVet) {
+		t.Fatalf("expected unique go-vet warning not to be marked redundant")
+	}
+}
+
 func TestResolveMiddleArtifactDirAndSnapshotsEqual(t *testing.T) {
 	base := t.TempDir()
 

@@ -18,12 +18,42 @@ import (
 
 var ErrInvalidModelOutput = errors.New("decode structured model result")
 
+type TokenUsage struct {
+	Requests         int `json:"requests"`
+	PromptTokens     int `json:"prompt_tokens"`
+	CompletionTokens int `json:"completion_tokens"`
+	TotalTokens      int `json:"total_tokens"`
+}
+
+func (u *TokenUsage) Add(delta TokenUsage) {
+	u.Requests += delta.Requests
+	u.PromptTokens += delta.PromptTokens
+	u.CompletionTokens += delta.CompletionTokens
+	u.TotalTokens += delta.TotalTokens
+}
+
 type Client struct {
 	Endpoint     string
 	HTTPClient   *http.Client
 	MaxInput     int
 	MaxOutput    int
 	SafetyTokens int
+	OnUsage      func(TokenUsage)
+}
+
+func (c Client) recordUsage(promptTokens, completionTokens, totalTokens int) {
+	if c.OnUsage == nil {
+		return
+	}
+	if totalTokens == 0 {
+		totalTokens = promptTokens + completionTokens
+	}
+	c.OnUsage(TokenUsage{
+		Requests:         1,
+		PromptTokens:     promptTokens,
+		CompletionTokens: completionTokens,
+		TotalTokens:      totalTokens,
+	})
 }
 
 type ToolCallFunction struct {
@@ -216,6 +246,7 @@ func (c Client) completeMessages(ctx context.Context, profile config.Profile, me
 	if len(completion.Choices) != 1 {
 		return StructuredResult{}, fmt.Errorf("expected one completion choice, got %d", len(completion.Choices))
 	}
+	c.recordUsage(completion.Usage.PromptTokens, completion.Usage.CompletionTokens, completion.Usage.TotalTokens)
 	choice := completion.Choices[0]
 	if choice.FinishReason == "" {
 		return StructuredResult{}, fmt.Errorf("completion is missing finish_reason")
@@ -618,6 +649,7 @@ func (c Client) RunToolLoop(ctx context.Context, profile config.Profile, initial
 		if len(completion.Choices) != 1 {
 			return nil, totalCalls, fmt.Errorf("expected one tool-loop choice, got %d", len(completion.Choices))
 		}
+		c.recordUsage(completion.Usage.PromptTokens, completion.Usage.CompletionTokens, completion.Usage.TotalTokens)
 		if completion.Usage.PromptTokens+completion.Usage.CompletionTokens > 0 {
 			estimatedTokens = completion.Usage.PromptTokens + completion.Usage.CompletionTokens
 		}

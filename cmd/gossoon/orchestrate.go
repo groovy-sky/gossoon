@@ -71,6 +71,9 @@ func runPlan(args []string) error {
 		return err
 	}
 	client := newInferenceClient(assets, *endpoint)
+	var usage inference.TokenUsage
+	client.OnUsage = usage.Add
+	defer writeTokenUsageSummary(middleDir, "plan", &usage)
 	profile := assets.Profiles["planner"]
 	taskText := inference.SanitizePromptInput("contract", taskData, &task)
 
@@ -280,6 +283,9 @@ func runWork(args []string) error {
 		return err
 	}
 	client := newInferenceClient(assets, *endpoint)
+	var usage inference.TokenUsage
+	client.OnUsage = usage.Add
+	defer writeTokenUsageSummary(middleDir, "work", &usage)
 	profile := assets.Profiles["executor"]
 	statusProfile := profile
 	if statusProfile.MaxOutputTokens > 512 {
@@ -884,17 +890,31 @@ func runFeedbackVerification(ctx context.Context, candidateRoot, contractPath, v
 		return evidence.Report{}, "", err
 	}
 	var b strings.Builder
+	var goTestOutput string
 	for _, check := range report.Checks {
 		if check.ExitCode == 0 && !check.TimedOut && !check.Truncated {
+			continue
+		}
+		rawOutput := ""
+		if check.OutputArtifact != "" {
+			if data, readErr := os.ReadFile(filepath.Join(outDir, filepath.FromSlash(check.OutputArtifact))); readErr == nil {
+				rawOutput = string(data)
+			}
+		}
+		compressed := compressCheckOutput(check.ID, rawOutput)
+		if check.ID == "go-test" {
+			goTestOutput = compressed
+		}
+		if check.ID == "go-vet" && goTestOutput != "" && isRedundantGoVetOutput(goTestOutput, compressed) {
+			appendFeedback(&b, fmt.Sprintf("go-vet failed (exit=%d): same compile/vet error(s) already shown in go-test above\n", check.ExitCode))
 			continue
 		}
 		header := fmt.Sprintf("%s failed (exit=%d timed_out=%t truncated=%t):\n",
 			check.ID, check.ExitCode, check.TimedOut, check.Truncated)
 		appendFeedback(&b, header)
-		if check.OutputArtifact != "" {
-			data, readErr := os.ReadFile(filepath.Join(outDir, filepath.FromSlash(check.OutputArtifact)))
-			if readErr == nil {
-				appendFeedback(&b, string(data))
+		if compressed != "" {
+			appendFeedback(&b, compressed)
+			if !strings.HasSuffix(compressed, "\n") {
 				appendFeedback(&b, "\n")
 			}
 		}
@@ -988,12 +1008,86 @@ func orchestrationContext(limits config.Limits) (context.Context, context.Cancel
 	return ctx, cancel, nil
 }
 
-func marshalDoerInput(task contracts.Task, contract contracts.Contract) ([]byte, error) {
+type doerTestFileRef struct {
+	Path      string `json:"path"`
+	Step      int    `json:"step"`
+	CommandID string `json:"command_id"`
+}
+
+func marshalDoerInput(_ contracts.Task, contract contracts.Contract) ([]byte, error) {
+	refs := make([]doerTestFileRef, len(contract.TestFiles))
+	for i, tf := range contract.TestFiles {
+		refs[i] = doerTestFileRef{Path: tf.Path, Step: tf.Step, CommandID: tf.CommandID}
+	}
 	return json.Marshal(struct {
-		Task         *contracts.Task     `json:"task"`
-		Contract     *contracts.Contract `json:"contract"`
-		AssignedStep int                 `json:"assigned_step"`
-	}{Task: &task, Contract: &contract})
+		SchemaVersion   int                        `json:"schema_version"`
+		TaskID          string                     `json:"task_id"`
+		Steps           []contracts.Step           `json:"steps"`
+		AcceptanceTests []contracts.AcceptanceTest `json:"acceptance_tests"`
+		TestFiles       []doerTestFileRef          `json:"test_files"`
+	}{
+		SchemaVersion:   contract.SchemaVersion,
+		TaskID:          contract.TaskID,
+		Steps:           contract.Steps,
+		AcceptanceTests: contract.AcceptanceTests,
+		TestFiles:       refs,
+	})
+}
+
+func compressCheckOutput(checkID, raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || checkID != "go-test" {
+		return trimmed
+	}
+	lines := strings.Split(strings.ReplaceAll(trimmed, "\r\n", "\n"), "\n")
+	kept := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if strings.HasPrefix(line, "ok\t") || strings.HasPrefix(line, "ok  \t") ||
+			strings.HasPrefix(line, "?\t") || strings.HasPrefix(line, "?   \t") {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	if len(kept) == 0 {
+		return trimmed
+	}
+	return strings.Join(kept, "\n")
+}
+
+func isRedundantGoVetOutput(goTestOut, goVetOut string) bool {
+	if strings.TrimSpace(goVetOut) == "" {
+		return false
+	}
+	hasDiagnostic := false
+	for _, line := range strings.Split(strings.ReplaceAll(goVetOut, "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "# ") || trimmed == "exit status 1" {
+			continue
+		}
+		hasDiagnostic = true
+		normalized := strings.TrimPrefix(trimmed, "vet: ")
+		if !strings.Contains(goTestOut, normalized) {
+			return false
+		}
+	}
+	return hasDiagnostic
+}
+
+func writeTokenUsageSummary(middleDir, phase string, usage *inference.TokenUsage) {
+	if usage == nil || usage.Requests == 0 {
+		return
+	}
+	fmt.Fprintf(os.Stderr, "gossoon: token usage (%s): requests=%d prompt=%d completion=%d total=%d\n",
+		phase, usage.Requests, usage.PromptTokens, usage.CompletionTokens, usage.TotalTokens)
+	if middleDir != "" {
+		_ = writeJSONFile(filepath.Join(middleDir, fmt.Sprintf("token-usage-%s.json", phase)), map[string]any{
+			"phase":             phase,
+			"requests":          usage.Requests,
+			"prompt_tokens":     usage.PromptTokens,
+			"completion_tokens": usage.CompletionTokens,
+			"total_tokens":      usage.TotalTokens,
+		})
+	}
 }
 
 func listWorkspaceFiles(root string) ([]string, error) {
