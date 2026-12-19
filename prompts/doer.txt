@@ -1,14 +1,25 @@
 Implement exactly one assigned contract step. Use coreutils_* tools confined to
 /workspace to inspect and edit the workspace (tool paths are relative to
 /workspace, for example "tetris/game.go"). The frozen acceptance tests are
-already present and read-only.
+already present and read-only. `coreutils_write_file` creates parent directories
+automatically; use `coreutils_mkdir` only for directories, never for `.go` or
+other file paths.
 
 Only edit files beneath the assigned step's editable path. Do not edit frozen
 tests, controller files, or files outside workspace/. Match the exact `package`
-declaration used by the frozen `*_test.go` file in the same directory. Implement
-the behavior required by the authoritative task and the assigned step, then
-return the schema-valid work result. The controller derives the proposal by
-diffing files on disk; never return source code or structured edits.
+declaration used by the frozen `*_test.go` file in the same directory. Organize
+implementation code into small, single-purpose functions (prefer <50 lines and
+low branching complexity; split large functions into focused helpers). Prefer
+`coreutils_edit_file` for targeted refactors instead of rewriting whole files.
+
+Before finishing, run `coreutils_go_cleanup` and `coreutils_go_check` on your
+modified `.go` files to format code, normalize imports, and remove unused local
+variables, use `coreutils_go_outline` to verify function sizes and test mapping,
+and use `coreutils_go_test_func` to test individual `Test*` functions separately
+while iterating. Implement the behavior required by the authoritative task and
+the assigned step, then return the schema-valid work result. The controller
+derives the proposal by diffing files on disk; never return source code or
+structured edits.
 
 If verification feedback is supplied, read the failing frozen `*_test.go` file
 with `coreutils_cat` to inspect the exact assertion, make concrete file edits to

@@ -220,8 +220,295 @@ func ValidateGoTest(filename, content string) error {
 		if err := validateTestFilePaths(filename, parsed); err != nil {
 			return err
 		}
+		if err := validateUnusedLocalVars(fset, parsed); err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+type localVar struct {
+	name string
+	pos  token.Pos
+	used bool
+}
+
+type varScope struct {
+	vars map[string]*localVar
+}
+
+type unusedVarChecker struct {
+	fset     *token.FileSet
+	scopes   []*varScope
+	firstErr *localVar
+}
+
+// validateUnusedLocalVars rejects Go test files with local variables that are
+// declared and never read, which would otherwise cause compile/vet failures
+// after the acceptance test is frozen.
+func validateUnusedLocalVars(fset *token.FileSet, parsed *ast.File) error {
+	checker := &unusedVarChecker{fset: fset}
+	for _, decl := range parsed.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Body == nil {
+			continue
+		}
+		checker.push()
+		if fn.Type != nil {
+			checker.declareFieldList(fn.Type.Params)
+			checker.declareFieldList(fn.Type.Results)
+		}
+		checker.walkStmtList(fn.Body.List)
+		checker.pop()
+	}
+	if checker.firstErr != nil {
+		line := fset.Position(checker.firstErr.pos).Line
+		return fmt.Errorf("declared and not used: %q at line %d; use \"_\" or reference %q",
+			checker.firstErr.name, line, checker.firstErr.name)
+	}
+	return nil
+}
+
+func (c *unusedVarChecker) push() {
+	c.scopes = append(c.scopes, &varScope{vars: map[string]*localVar{}})
+}
+
+func (c *unusedVarChecker) pop() {
+	top := c.scopes[len(c.scopes)-1]
+	c.scopes = c.scopes[:len(c.scopes)-1]
+	for _, v := range top.vars {
+		if !v.used && (c.firstErr == nil || v.pos < c.firstErr.pos) {
+			c.firstErr = v
+		}
+	}
+}
+
+func (c *unusedVarChecker) declare(ident *ast.Ident, used bool) {
+	if ident == nil || ident.Name == "" || ident.Name == "_" {
+		return
+	}
+	top := c.scopes[len(c.scopes)-1]
+	if _, exists := top.vars[ident.Name]; exists {
+		return
+	}
+	top.vars[ident.Name] = &localVar{name: ident.Name, pos: ident.Pos(), used: used}
+}
+
+func (c *unusedVarChecker) markUsed(name string) {
+	for i := len(c.scopes) - 1; i >= 0; i-- {
+		if v, ok := c.scopes[i].vars[name]; ok {
+			v.used = true
+			return
+		}
+	}
+}
+
+func (c *unusedVarChecker) declareFieldList(fl *ast.FieldList) {
+	if fl == nil {
+		return
+	}
+	for _, field := range fl.List {
+		for _, name := range field.Names {
+			c.declare(name, true)
+		}
+	}
+}
+
+func (c *unusedVarChecker) walkStmtList(stmts []ast.Stmt) {
+	for _, stmt := range stmts {
+		c.walkStmt(stmt)
+	}
+}
+
+func (c *unusedVarChecker) walkStmt(stmt ast.Stmt) {
+	switch s := stmt.(type) {
+	case nil, *ast.EmptyStmt, *ast.BranchStmt, *ast.BadStmt:
+		return
+	case *ast.LabeledStmt:
+		c.walkStmt(s.Stmt)
+	case *ast.BlockStmt:
+		c.push()
+		c.walkStmtList(s.List)
+		c.pop()
+	case *ast.ExprStmt:
+		c.walkExpr(s.X)
+	case *ast.SendStmt:
+		c.walkExpr(s.Chan)
+		c.walkExpr(s.Value)
+	case *ast.IncDecStmt:
+		c.walkExpr(s.X)
+	case *ast.GoStmt:
+		c.walkExpr(s.Call)
+	case *ast.DeferStmt:
+		c.walkExpr(s.Call)
+	case *ast.ReturnStmt:
+		for _, res := range s.Results {
+			c.walkExpr(res)
+		}
+	case *ast.DeclStmt:
+		gen, ok := s.Decl.(*ast.GenDecl)
+		if !ok || gen.Tok != token.VAR {
+			return
+		}
+		for _, spec := range gen.Specs {
+			vs, ok := spec.(*ast.ValueSpec)
+			if !ok {
+				continue
+			}
+			for _, val := range vs.Values {
+				c.walkExpr(val)
+			}
+			for _, name := range vs.Names {
+				c.declare(name, false)
+			}
+		}
+	case *ast.AssignStmt:
+		for _, rhs := range s.Rhs {
+			c.walkExpr(rhs)
+		}
+		switch s.Tok {
+		case token.DEFINE:
+			for _, lhs := range s.Lhs {
+				if ident, ok := lhs.(*ast.Ident); ok {
+					c.declare(ident, false)
+				}
+			}
+		case token.ASSIGN:
+			for _, lhs := range s.Lhs {
+				if _, isPlainIdent := lhs.(*ast.Ident); !isPlainIdent {
+					c.walkExpr(lhs)
+				}
+			}
+		default:
+			for _, lhs := range s.Lhs {
+				c.walkExpr(lhs)
+			}
+		}
+	case *ast.IfStmt:
+		c.push()
+		c.walkStmt(s.Init)
+		c.walkExpr(s.Cond)
+		c.walkStmt(s.Body)
+		c.walkStmt(s.Else)
+		c.pop()
+	case *ast.ForStmt:
+		c.push()
+		c.walkStmt(s.Init)
+		c.walkExpr(s.Cond)
+		c.walkStmt(s.Post)
+		c.walkStmt(s.Body)
+		c.pop()
+	case *ast.RangeStmt:
+		c.push()
+		c.walkExpr(s.X)
+		switch s.Tok {
+		case token.DEFINE:
+			if ident, ok := s.Key.(*ast.Ident); ok {
+				c.declare(ident, false)
+			}
+			if ident, ok := s.Value.(*ast.Ident); ok {
+				c.declare(ident, false)
+			}
+		case token.ASSIGN:
+			if s.Key != nil {
+				if _, isPlainIdent := s.Key.(*ast.Ident); !isPlainIdent {
+					c.walkExpr(s.Key)
+				}
+			}
+			if s.Value != nil {
+				if _, isPlainIdent := s.Value.(*ast.Ident); !isPlainIdent {
+					c.walkExpr(s.Value)
+				}
+			}
+		}
+		c.walkStmt(s.Body)
+		c.pop()
+	case *ast.SwitchStmt:
+		c.push()
+		c.walkStmt(s.Init)
+		c.walkExpr(s.Tag)
+		c.walkStmt(s.Body)
+		c.pop()
+	case *ast.TypeSwitchStmt:
+		c.push()
+		c.walkStmt(s.Init)
+		c.walkStmt(s.Assign)
+		c.walkStmt(s.Body)
+		c.pop()
+	case *ast.SelectStmt:
+		c.walkStmt(s.Body)
+	case *ast.CaseClause:
+		for _, expr := range s.List {
+			c.walkExpr(expr)
+		}
+		c.push()
+		c.walkStmtList(s.Body)
+		c.pop()
+	case *ast.CommClause:
+		c.push()
+		c.walkStmt(s.Comm)
+		c.walkStmtList(s.Body)
+		c.pop()
+	}
+}
+
+func (c *unusedVarChecker) walkExpr(expr ast.Expr) {
+	switch e := expr.(type) {
+	case nil:
+		return
+	case *ast.Ident:
+		c.markUsed(e.Name)
+	case *ast.SelectorExpr:
+		c.walkExpr(e.X)
+	case *ast.KeyValueExpr:
+		c.walkExpr(e.Key)
+		c.walkExpr(e.Value)
+	case *ast.FuncLit:
+		c.push()
+		if e.Type != nil {
+			c.declareFieldList(e.Type.Params)
+			c.declareFieldList(e.Type.Results)
+		}
+		if e.Body != nil {
+			c.walkStmtList(e.Body.List)
+		}
+		c.pop()
+	case *ast.CallExpr:
+		c.walkExpr(e.Fun)
+		for _, arg := range e.Args {
+			c.walkExpr(arg)
+		}
+	case *ast.UnaryExpr:
+		c.walkExpr(e.X)
+	case *ast.BinaryExpr:
+		c.walkExpr(e.X)
+		c.walkExpr(e.Y)
+	case *ast.ParenExpr:
+		c.walkExpr(e.X)
+	case *ast.StarExpr:
+		c.walkExpr(e.X)
+	case *ast.IndexExpr:
+		c.walkExpr(e.X)
+		c.walkExpr(e.Index)
+	case *ast.IndexListExpr:
+		c.walkExpr(e.X)
+		for _, idx := range e.Indices {
+			c.walkExpr(idx)
+		}
+	case *ast.SliceExpr:
+		c.walkExpr(e.X)
+		c.walkExpr(e.Low)
+		c.walkExpr(e.High)
+		c.walkExpr(e.Max)
+	case *ast.TypeAssertExpr:
+		c.walkExpr(e.X)
+	case *ast.CompositeLit:
+		for _, elt := range e.Elts {
+			c.walkExpr(elt)
+		}
+	case *ast.Ellipsis:
+		c.walkExpr(e.Elt)
+	}
 }
 
 // validateTestFilePaths rejects filesystem path literals in Go tests that

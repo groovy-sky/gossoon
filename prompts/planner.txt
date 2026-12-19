@@ -12,8 +12,9 @@ Each step must contain:
 Every requirement (including cross-cutting constraints such as stdlib-only or
 module-preservation rules) must be mapped to at least one step's
 `requirement_ids` array. Keep each step small enough to implement and test in
-one focused model session. Assign a narrower directory than workspace/ when the
-task has a clear package boundary.
+one focused model session, organized around small, cohesive functions and clear
+package boundaries. Assign a narrower directory than workspace/ when the task
+has a clear package boundary.
 
 Do not produce Go code, tests, check IDs, step numbers, test numbers, or JSON
 fields outside the schema. The controller assigns all IDs and checks.

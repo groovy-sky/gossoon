@@ -748,6 +748,108 @@ func TestLocalMCPExecutorNormalizesWorkspacePrefixAndCreatesParents(t *testing.T
 	if strings.Contains(string(written), `"os"`) {
 		t.Fatalf("expected written test to have unused os import removed, got:\n%s", string(written))
 	}
+
+	fileLikeMkdirArgs, _ := json.Marshal(map[string]any{
+		"path": "tetris/src/game/board.go",
+	})
+	if _, err := scoped.ExecuteTool(context.Background(), "coreutils_mkdir", string(fileLikeMkdirArgs)); err == nil || !strings.Contains(err.Error(), "looks like a file path") {
+		t.Fatalf("expected file-like mkdir path to be rejected, got err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(workspace, "tetris", "src", "game", "board.go")); !os.IsNotExist(err) {
+		t.Fatalf("expected rejected file-like mkdir not to create directory, stat err=%v", err)
+	}
+
+	// Defense-in-depth: write_file with autoOverwrite replaces an empty directory at the target path,
+	// while still failing when the directory is non-empty.
+	execScoped := &localMCPExecutor{
+		server:           srv,
+		workspaceDir:     workspace,
+		allowedWriteDirs: []string{"tetris/src/game"},
+		autoOverwrite:    true,
+	}
+	emptyDir := filepath.Join(workspace, "tetris", "src", "game", "Makefile")
+	if err := os.MkdirAll(emptyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	overwriteEmptyDirArgs, _ := json.Marshal(map[string]any{
+		"path":    "tetris/src/game/Makefile",
+		"content": "all:\n\tgo test ./...\n",
+	})
+	if out, err := execScoped.ExecuteTool(context.Background(), "coreutils_write_file", string(overwriteEmptyDirArgs)); err != nil || strings.Contains(out, `"success":false`) {
+		t.Fatalf("expected write_file to replace empty directory, got out=%s err=%v", out, err)
+	}
+	nonEmptyDir := filepath.Join(workspace, "tetris", "src", "game", "nonempty")
+	if err := os.MkdirAll(nonEmptyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nonEmptyDir, "keep.txt"), []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	overwriteNonEmptyDirArgs, _ := json.Marshal(map[string]any{
+		"path":    "tetris/src/game/nonempty",
+		"content": "nope\n",
+	})
+	if out, err := execScoped.ExecuteTool(context.Background(), "coreutils_write_file", string(overwriteNonEmptyDirArgs)); err != nil || !strings.Contains(out, "path is a directory") {
+		t.Fatalf("expected write_file on non-empty directory to fail, got out=%s err=%v", out, err)
+	}
+
+	// Executor write_file rejects invalid Go syntax immediately and auto-formats valid Go files.
+	badGoArgs, _ := json.Marshal(map[string]any{
+		"path":    "tetris/src/game/bad.go",
+		"content": "package game\nfunc Broken( {\n",
+	})
+	if _, err := execScoped.ExecuteTool(context.Background(), "coreutils_write_file", string(badGoArgs)); err == nil || !strings.Contains(err.Error(), "invalid Go source") {
+		t.Fatalf("expected invalid Go syntax to be rejected on write_file, got err=%v", err)
+	}
+	unformattedGoArgs, _ := json.Marshal(map[string]any{
+		"path":    "tetris/src/game/good.go",
+		"content": "package game\nfunc Good() int {\nreturn 1\n}\n",
+	})
+	if out, err := execScoped.ExecuteTool(context.Background(), "coreutils_write_file", string(unformattedGoArgs)); err != nil || strings.Contains(out, `"success":false`) {
+		t.Fatalf("expected valid Go file to succeed, got out=%s err=%v", out, err)
+	}
+	goodBytes, err := os.ReadFile(filepath.Join(workspace, "tetris", "src", "game", "good.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(goodBytes), "\treturn 1") {
+		t.Fatalf("expected Go file to be auto-gofmt formatted, got:\n%s", string(goodBytes))
+	}
+
+	// edit_file and go_cleanup cannot modify frozen tests.
+	frozenEditArgs, _ := json.Marshal(map[string]any{
+		"path":     "tetris/src/game/frozen_test.go",
+		"old_text": "a",
+		"new_text": "b",
+	})
+	if _, err := scoped.ExecuteTool(context.Background(), "coreutils_edit_file", string(frozenEditArgs)); err == nil || !strings.Contains(err.Error(), "frozen acceptance test") {
+		t.Fatalf("expected edit_file on frozen test to be rejected, got err=%v", err)
+	}
+	frozenCleanupArgs, _ := json.Marshal(map[string]any{
+		"path": "tetris/src/game/frozen_test.go",
+	})
+	if _, err := scoped.ExecuteTool(context.Background(), "coreutils_go_cleanup", string(frozenCleanupArgs)); err == nil || !strings.Contains(err.Error(), "frozen acceptance test") {
+		t.Fatalf("expected go_cleanup on frozen test to be rejected, got err=%v", err)
+	}
+}
+
+func TestBuildGoTestFuncDockerArgsEnforcesSandboxAndValidation(t *testing.T) {
+	args, err := buildGoTestFuncDockerArgs("1000:1000", "candidate", "ghcr.io/groovy-sky/gossoon-verifier:latest", "tetris/game", "TestMoveLeft")
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(args, " ")
+	for _, want := range []string{"--network=none", "--read-only", "--cap-drop=ALL", ":/src:ro", "test -v -count=1 -run ^TestMoveLeft$ ./workspace/tetris/game"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("docker args missing %q:\n%s", want, joined)
+		}
+	}
+	if _, err := buildGoTestFuncDockerArgs("1000:1000", "candidate", "ghcr.io/groovy-sky/gossoon-verifier:latest", "../escape", "TestMoveLeft"); err == nil {
+		t.Fatal("expected traversal package path to be rejected")
+	}
+	if _, err := buildGoTestFuncDockerArgs("1000:1000", "candidate", "ghcr.io/groovy-sky/gossoon-verifier:latest", "tetris/game", "TestFoo|TestBar"); err == nil {
+		t.Fatal("expected regex metacharacters in test_name to be rejected")
+	}
 }
 
 func TestResolveMiddleArtifactDirAndSnapshotsEqual(t *testing.T) {

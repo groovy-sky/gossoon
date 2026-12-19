@@ -7,9 +7,14 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"go/format"
+	"go/parser"
+	"go/token"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -293,9 +298,9 @@ func runValidateContract(args []string) error {
 func defaultRoleMCPTools(role string) []string {
 	switch role {
 	case "planner":
-		return []string{"ls", "find", "cat", "grep", "write_file"}
+		return []string{"ls", "find", "cat", "grep", "go_outline", "write_file"}
 	case "executor":
-		return []string{"ls", "find", "cat", "grep", "mkdir", "write_file"}
+		return []string{"ls", "find", "cat", "grep", "mkdir", "mv", "write_file", "edit_file", "go_outline", "go_check", "go_cleanup"}
 	default:
 		return []string{"ls", "find", "cat", "grep"}
 	}
@@ -304,6 +309,9 @@ func defaultRoleMCPTools(role string) []string {
 type localMCPExecutor struct {
 	server              *mcpserver.Server
 	workspaceDir        string
+	candidateRoot       string
+	verifierImage       string
+	checkTimeout        time.Duration
 	allowedWriteDirs    []string
 	frozenPaths         map[string]bool
 	suggestedFile       string
@@ -349,6 +357,32 @@ func (e *localMCPExecutor) DiscoverTools(_ context.Context, prefix string, allow
 			},
 		})
 	}
+	if e.verifierImage != "" && e.candidateRoot != "" {
+		result = append(result, map[string]any{
+			"type": "function",
+			"function": map[string]any{
+				"name":        prefix + "go_test_func",
+				"description": "Run a single Go test function (go test -v -count=1 -run ^<test_name>$) inside the networkless verifier container.",
+				"parameters": map[string]any{
+					"type":                 "object",
+					"additionalProperties": false,
+					"required":             []string{"package", "test_name"},
+					"properties": map[string]any{
+						"package": map[string]any{
+							"type":        "string",
+							"description": "Workspace-relative Go package directory (for example \"tetris/game\").",
+							"maxLength":   512,
+						},
+						"test_name": map[string]any{
+							"type":        "string",
+							"description": "Exact Go test function name matching ^Test[A-Za-z0-9_]+$.",
+							"maxLength":   128,
+						},
+					},
+				},
+			},
+		})
+	}
 	return result, nil
 }
 
@@ -359,6 +393,9 @@ func (e *localMCPExecutor) ExecuteTool(ctx context.Context, name, rawArgs string
 		return "", fmt.Errorf("invalid arguments for %s", name)
 	} else if trimmed != "" {
 		params = json.RawMessage(trimmed)
+	}
+	if toolName == "go_test_func" {
+		return e.executeGoTestFunc(ctx, params)
 	}
 	normalizedParams, loggedPath, scopeErr := normalizeMCPToolParams(
 		toolName, params, e.workspaceDir, e.allowedWriteDirs, e.frozenPaths, e.suggestedFile, e.requireGoTest, e.autoOverwrite,
@@ -435,8 +472,11 @@ func normalizeMCPToolParams(
 			if err := checkMutatingPath(target, false); err != nil {
 				return raw, loggedPath, err
 			}
+			if looksLikeFilePath(target) {
+				return raw, loggedPath, fmt.Errorf("mkdir path %q looks like a file path, not a directory; use coreutils_write_file to create files (parent directories are created automatically)", target)
+			}
 		}
-	case "touch", "rm":
+	case "touch", "rm", "edit_file", "go_cleanup":
 		if target, ok := args["path"].(string); ok {
 			if err := checkMutatingPath(target, true); err != nil {
 				return raw, loggedPath, err
@@ -479,6 +519,16 @@ func normalizeMCPToolParams(
 				if err := contracts.ValidateGoTest(clean, content); err != nil {
 					return raw, loggedPath, formatGoTestRejection(target, err)
 				}
+			} else if strings.HasSuffix(clean, ".go") {
+				content, _ := args["content"].(string)
+				fset := token.NewFileSet()
+				if _, parseErr := parser.ParseFile(fset, clean, content, parser.ParseComments); parseErr != nil {
+					return raw, loggedPath, fmt.Errorf("invalid Go source in %q: %w", target, parseErr)
+				}
+				if formatted, fmtErr := format.Source([]byte(content)); fmtErr == nil && string(formatted) != content {
+					args["content"] = string(formatted)
+					changed = true
+				}
 			}
 			if autoOverwrite {
 				if _, hasOverwrite := args["overwrite"]; !hasOverwrite {
@@ -492,6 +542,14 @@ func normalizeMCPToolParams(
 				parent := filepath.ToSlash(filepath.Dir(clean))
 				if parent != "." && parent != "" {
 					_ = ensureWorkspaceDir(workspaceDir, "workspace/"+parent)
+				}
+				if autoOverwrite {
+					absTarget := filepath.Join(workspaceDir, filepath.FromSlash(clean))
+					if info, statErr := os.Lstat(absTarget); statErr == nil && info.IsDir() {
+						if entries, readErr := os.ReadDir(absTarget); readErr == nil && len(entries) == 0 {
+							_ = os.Remove(absTarget)
+						}
+					}
 				}
 			}
 		}
@@ -527,9 +585,109 @@ func goTestRejectionHint(err error) string {
 		return "include at least one non-empty func Test...(t *testing.T) with real Go assertions (not empty or comments-only stubs)"
 	case strings.Contains(msg, "contains ignore build tag"):
 		return "remove any // +build ignore or //go:build ignore directive"
+	case strings.Contains(msg, "declared and not used"):
+		return "remove unused local variables, replace them with \"_\" (for example `_, err := os.Stat(...)`), or assert on them"
 	default:
 		return ""
 	}
+}
+
+var fileLikeExtensions = map[string]bool{
+	".go": true, ".md": true, ".txt": true, ".json": true,
+	".yaml": true, ".yml": true, ".toml": true, ".sh": true,
+	".mod": true, ".sum": true, ".xml": true, ".html": true,
+	".css": true, ".js": true, ".ts": true, ".py": true,
+	".sql": true, ".csv": true, ".ini": true, ".cfg": true,
+	".conf": true, ".env": true, ".lock": true,
+}
+
+func looksLikeFilePath(target string) bool {
+	base := filepath.Base(filepath.ToSlash(filepath.Clean(target)))
+	if base == "" || base == "." || base == "/" || strings.HasPrefix(base, ".") {
+		return false
+	}
+	return fileLikeExtensions[strings.ToLower(filepath.Ext(base))]
+}
+
+var validGoTestFuncName = regexp.MustCompile(`^Test[A-Za-z0-9_]+$`)
+
+func buildGoTestFuncDockerArgs(uid, candidateRoot, verifierImage, pkgRel, testName string) ([]string, error) {
+	cleanPkg := filepath.ToSlash(filepath.Clean(stripWorkspacePrefix(strings.TrimSpace(pkgRel))))
+	if cleanPkg == "" || cleanPkg == ".." || strings.HasPrefix(cleanPkg, "../") || strings.HasPrefix(cleanPkg, "/") {
+		return nil, fmt.Errorf("invalid package path %q", pkgRel)
+	}
+	if !validGoTestFuncName.MatchString(testName) {
+		return nil, fmt.Errorf("test_name %q must match %s", testName, validGoTestFuncName.String())
+	}
+	absCandidate, err := filepath.Abs(candidateRoot)
+	if err != nil {
+		return nil, fmt.Errorf("resolve candidate root %q: %w", candidateRoot, err)
+	}
+	pkgArg := "./workspace"
+	if cleanPkg != "." {
+		pkgArg = "./workspace/" + cleanPkg
+	}
+	return []string{
+		"run", "--rm",
+		"--user", uid,
+		"--env", "HOME=/tmp",
+		"--network=none",
+		"--read-only",
+		"--cap-drop=ALL",
+		"--security-opt=no-new-privileges",
+		"--tmpfs", "/tmp:rw,exec,nosuid,nodev",
+		"--env", "GOCACHE=/tmp/go-cache",
+		"--env", "GOMODCACHE=/tmp/go-mod",
+		"--env", "GOTOOLCHAIN=local",
+		"--env", "GOPROXY=off",
+		"--volume", absCandidate + ":/src:ro",
+		"--workdir", "/src",
+		"--entrypoint", "go",
+		verifierImage,
+		"test", "-v", "-count=1", "-run", "^" + testName + "$", pkgArg,
+	}, nil
+}
+
+func (e *localMCPExecutor) executeGoTestFunc(ctx context.Context, raw json.RawMessage) (string, error) {
+	if e.verifierImage == "" || e.candidateRoot == "" {
+		return "", fmt.Errorf("go_test_func is unavailable in this session")
+	}
+	var args struct {
+		Package  string `json:"package"`
+		TestName string `json:"test_name"`
+	}
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return "", fmt.Errorf("invalid go_test_func arguments: %w", err)
+	}
+	uid := fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid())
+	dockerArgs, err := buildGoTestFuncDockerArgs(uid, e.candidateRoot, e.verifierImage, args.Package, args.TestName)
+	if err != nil {
+		return "", err
+	}
+	timeout := e.checkTimeout
+	if timeout <= 0 || timeout > 60*time.Second {
+		timeout = 60 * time.Second
+	}
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	cmd := exec.CommandContext(runCtx, "docker", dockerArgs...)
+	combined, runErr := cmd.CombinedOutput()
+	outStr := string(combined)
+	truncated := false
+	if len(outStr) > maxFeedbackBytes {
+		outStr = outStr[len(outStr)-maxFeedbackBytes:]
+		truncated = true
+	}
+	passed := runErr == nil
+	fmt.Fprintf(os.Stderr, "gossoon: tool go_test_func pkg=%q test=%q passed=%t\n", args.Package, args.TestName, passed)
+	resp, _ := json.Marshal(map[string]any{
+		"success":   passed,
+		"package":   args.Package,
+		"test_name": args.TestName,
+		"truncated": truncated,
+		"output":    outStr,
+	})
+	return string(resp), nil
 }
 
 func isPathWithinAllowedDirs(clean string, allowedDirs []string) bool {

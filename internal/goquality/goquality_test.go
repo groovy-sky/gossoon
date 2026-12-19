@@ -1,0 +1,121 @@
+package goquality
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestOutlineFileExtractsMetricsAndFlagsOversizedFunctions(t *testing.T) {
+	var body strings.Builder
+	body.WriteString("package demo\n\ntype Board struct{ W, H int }\n\nfunc Small(x int) int {\n\tif x > 0 {\n\t\treturn x\n\t}\n\treturn 0\n}\n\nfunc Big(x int) int {\n")
+	for i := 0; i < 55; i++ {
+		body.WriteString("\tx++\n")
+	}
+	body.WriteString("\treturn x\n}\n")
+
+	outline, err := OutlineFile("demo/board.go", body.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outline.Package != "demo" || len(outline.Types) != 1 || outline.Types[0].Name != "Board" {
+		t.Fatalf("unexpected outline metadata: %+v", outline)
+	}
+	if len(outline.Functions) != 2 {
+		t.Fatalf("got %d functions, want 2", len(outline.Functions))
+	}
+	if outline.Functions[0].Oversized || outline.Functions[0].Complexity != 2 {
+		t.Fatalf("unexpected Small metrics: %+v", outline.Functions[0])
+	}
+	if !outline.Functions[1].Oversized || outline.Functions[1].Lines <= MaxFuncLines {
+		t.Fatalf("expected Big to be flagged oversized: %+v", outline.Functions[1])
+	}
+	formatted := FormatOutline([]FileOutline{outline})
+	if !strings.Contains(formatted, "[SPLIT:") {
+		t.Fatalf("expected SPLIT warning in formatted outline:\n%s", formatted)
+	}
+}
+
+func TestCleanupSourceRemovesUnusedVarsImportsAndFormats(t *testing.T) {
+	src := `package demo
+
+import (
+"fmt"
+"os"
+)
+
+func Run() error {
+unusedPure := 42
+var deadVar string
+info, err := os.Stat("README.md")
+if err != nil {
+return err
+}
+for i, v := range []string{"a", "b"} {
+if v == "" {
+return os.ErrInvalid
+}
+}
+return nil
+}
+`
+	res, err := CleanupSource("demo/run.go", src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Changed || !res.Formatted || !res.ImportsFixed {
+		t.Fatalf("expected changed/formatted/imports_fixed, got %+v", res)
+	}
+	if len(res.RemovedVars) < 4 {
+		t.Fatalf("expected at least 4 removed vars, got %v", res.RemovedVars)
+	}
+	if strings.Contains(res.Content, "unusedPure") || strings.Contains(res.Content, "deadVar") || strings.Contains(res.Content, `"fmt"`) {
+		t.Fatalf("cleanup left unused code behind:\n%s", res.Content)
+	}
+	if !strings.Contains(res.Content, "_, err := os.Stat") || !strings.Contains(res.Content, "for _, v := range") {
+		t.Fatalf("cleanup did not blank multi-assign/range unused vars:\n%s", res.Content)
+	}
+	if len(res.RemainingIssues) != 0 {
+		t.Fatalf("expected clean output after cleanup, got issues: %v\n%s", res.RemainingIssues, res.Content)
+	}
+}
+
+func TestCleanupSourcePreservesSideEffectCallWhenBlanking(t *testing.T) {
+	src := `package demo
+
+func helper() int { return 1 }
+
+func Run() {
+	x := helper()
+}
+`
+	res, err := CleanupSource("demo/run.go", src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(res.Content, "_ = helper()") {
+		t.Fatalf("expected side-effect call to be preserved as _ = helper(), got:\n%s", res.Content)
+	}
+	if len(res.RemainingIssues) != 0 {
+		t.Fatalf("unexpected remaining issues: %v", res.RemainingIssues)
+	}
+}
+
+func TestCheckSourceReportsIssuesAndWarnings(t *testing.T) {
+	src := `package demo
+import "os"
+func Run() {
+x := 1
+}
+`
+	report := CheckSource("demo/run.go", src)
+	if report.Clean {
+		t.Fatalf("expected dirty report, got %+v", report)
+	}
+	joined := strings.Join(report.Issues, "\n")
+	if !strings.Contains(joined, `unused import "os"`) || !strings.Contains(joined, `declared and not used: "x"`) {
+		t.Fatalf("unexpected issues: %v", report.Issues)
+	}
+	if len(report.Warnings) == 0 {
+		t.Fatalf("expected formatting warning, got none")
+	}
+}

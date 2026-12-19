@@ -182,6 +182,60 @@ func TestMkdirIsRecursiveIdempotentAndBounded(t *testing.T) {
 	}
 }
 
+func TestEditFileAndGoQualityTools(t *testing.T) {
+	workspace := t.TempDir()
+	mustMkdir(t, filepath.Join(workspace, "demo"))
+	srcPath := filepath.Join(workspace, "demo", "calc.go")
+	mustWrite(t, srcPath, `package demo
+
+import (
+"fmt"
+"os"
+)
+
+func Add(a, b int) int {
+unused := 123
+return a + b
+}
+`)
+	server := newTestServer(t, workspace)
+
+	// go_check flags unused imports, unused local vars, and formatting.
+	checkBody := call(t, server, "go_check", `{"path":"demo"}`)
+	if checkBody["success"] != true || !strings.Contains(checkBody["output"].(string), `declared and not used: "unused"`) {
+		t.Fatalf("unexpected go_check output: %v", checkBody)
+	}
+
+	// go_cleanup removes unused var & imports and formats with gofmt.
+	cleanBody := call(t, server, "go_cleanup", `{"path":"demo/calc.go"}`)
+	if cleanBody["success"] != true {
+		t.Fatalf("go_cleanup failed: %v", cleanBody)
+	}
+	cleanedBytes, err := os.ReadFile(srcPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cleaned := string(cleanedBytes)
+	if strings.Contains(cleaned, "unused") || strings.Contains(cleaned, `"fmt"`) || strings.Contains(cleaned, `"os"`) {
+		t.Fatalf("go_cleanup did not clean file:\n%s", cleaned)
+	}
+
+	// edit_file replaces one exact match and rejects non-unique or missing matches.
+	editBody := call(t, server, "edit_file", `{"path":"demo/calc.go","old_text":"return a + b","new_text":"sum := a + b\n\treturn sum"}`)
+	if editBody["success"] != true {
+		t.Fatalf("edit_file failed: %v", editBody)
+	}
+	if missing := call(t, server, "edit_file", `{"path":"demo/calc.go","old_text":"does not exist","new_text":"x"}`); missing["error"] != mcpproto.ErrorInvalidArguments {
+		t.Fatalf("expected missing old_text error, got %v", missing)
+	}
+
+	// go_outline reports functions and line counts.
+	outlineBody := call(t, server, "go_outline", `{"path":"demo"}`)
+	if outlineBody["success"] != true || !strings.Contains(outlineBody["output"].(string), "func Add") {
+		t.Fatalf("unexpected go_outline output: %v", outlineBody)
+	}
+}
+
 func mustWrite(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {

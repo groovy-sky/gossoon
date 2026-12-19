@@ -326,6 +326,9 @@ func runWork(args []string) error {
 			allowedWriteDirs: allowedWriteDirs,
 			frozenPaths:      frozenToolPaths,
 			autoOverwrite:    true,
+			candidateRoot:    *candidateRoot,
+			verifierImage:    *verifierImage,
+			checkTimeout:     time.Duration(assets.Limits.CheckTimeoutSeconds) * time.Second,
 		}
 		stepWorkspaceBefore, err := snapshotWorkspace(filepath.Join(*candidateRoot, "workspace"))
 		if err != nil {
@@ -506,6 +509,9 @@ type mcpToolScope struct {
 	firstRoundTool   string
 	maxRounds        int
 	maxTurnTokens    int
+	candidateRoot    string
+	verifierImage    string
+	checkTimeout     time.Duration
 }
 
 func isInferenceTimeoutError(err error) bool {
@@ -551,6 +557,9 @@ func runToolLoopScopedWithOutcome(ctx context.Context, client *inference.Client,
 	executor := &localMCPExecutor{
 		server:           server,
 		workspaceDir:     workspaceDir,
+		candidateRoot:    scope.candidateRoot,
+		verifierImage:    scope.verifierImage,
+		checkTimeout:     scope.checkTimeout,
 		allowedWriteDirs: scope.allowedWriteDirs,
 		frozenPaths:      scope.frozenPaths,
 		suggestedFile:    scope.suggestedFile,

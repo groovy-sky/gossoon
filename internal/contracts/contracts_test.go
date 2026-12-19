@@ -336,3 +336,102 @@ func TestReadme(t *testing.T) {
 		t.Fatalf("expected valid package-relative README test to pass, got err=%v", err)
 	}
 }
+
+func TestValidateGoTestRejectsUnusedLocalVars(t *testing.T) {
+	unusedStat := `package tetris
+
+import (
+	"os"
+	"testing"
+)
+
+func TestLayout(t *testing.T) {
+	info, err := os.Stat("game")
+	if err != nil {
+		t.Fatalf("missing game dir: %v", err)
+	}
+}
+`
+	if err := ValidateGoTest("workspace/tetris/step_01_test.go", unusedStat); err == nil || !strings.Contains(err.Error(), `declared and not used: "info"`) {
+		t.Fatalf("expected unused info to be rejected, got err=%v", err)
+	}
+
+	assignOnly := `package tetris
+
+import "testing"
+
+func TestAssignOnly(t *testing.T) {
+	x := 1
+	x = 2
+	t.Helper()
+}
+`
+	if err := ValidateGoTest("workspace/tetris/step_01_test.go", assignOnly); err == nil || !strings.Contains(err.Error(), `declared and not used: "x"`) {
+		t.Fatalf("expected assign-only variable to be rejected, got err=%v", err)
+	}
+
+	shadowedOuter := `package tetris
+
+import "testing"
+
+func TestShadow(t *testing.T) {
+	x := 1
+	if true {
+		x := 2
+		if x != 2 {
+			t.Fatal("bad")
+		}
+	}
+}
+`
+	if err := ValidateGoTest("workspace/tetris/step_01_test.go", shadowedOuter); err == nil || !strings.Contains(err.Error(), `declared and not used: "x"`) {
+		t.Fatalf("expected unused shadowed outer variable to be rejected, got err=%v", err)
+	}
+
+	unusedRange := `package tetris
+
+import "testing"
+
+func TestRange(t *testing.T) {
+	for i, v := range []string{"a", "b"} {
+		if v == "" {
+			t.Fatal("empty")
+		}
+	}
+}
+`
+	if err := ValidateGoTest("workspace/tetris/step_01_test.go", unusedRange); err == nil || !strings.Contains(err.Error(), `declared and not used: "i"`) {
+		t.Fatalf("expected unused range key to be rejected, got err=%v", err)
+	}
+
+	validCases := `package tetris
+
+import (
+	"os"
+	"testing"
+)
+
+func TestValidUses(t *testing.T) {
+	info, err := os.Stat("game")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.IsDir() {
+		t.Fatal("expected dir")
+	}
+	_, err = os.Stat("cmd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	count += 1
+	fn := func() int { return count }
+	if fn() != 1 {
+		t.Fatal("bad count")
+	}
+}
+`
+	if err := ValidateGoTest("workspace/tetris/step_01_test.go", validCases); err != nil {
+		t.Fatalf("expected valid local variable uses to pass, got err=%v", err)
+	}
+}

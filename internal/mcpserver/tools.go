@@ -134,6 +134,40 @@ func definitions() []tool {
 			run: runWriteFile,
 		},
 		{
+			name:        "edit_file",
+			description: "Replace one exact text occurrence in an existing workspace file. Prefer this over write_file for targeted refactors or fixes.",
+			schema: object(map[string]any{
+				"path":     pathField(),
+				"old_text": stringField("Exact existing text to replace (must match once).", 64<<10),
+				"new_text": stringField("Replacement text.", 64<<10),
+			}, "path", "old_text", "new_text"),
+			run: runEditFile,
+		},
+		{
+			name:        "go_outline",
+			description: "Inspect Go files/directories as an AST outline with function line counts, cyclomatic complexity, oversized-function flags, and test mapping.",
+			schema: object(map[string]any{
+				"path": pathField(),
+			}),
+			run: runGoOutline,
+		},
+		{
+			name:        "go_check",
+			description: "Run pure-Go static diagnostics (syntax, imports, unused local variables, formatting, oversized/complex functions) on a .go file or directory.",
+			schema: object(map[string]any{
+				"path": pathField(),
+			}),
+			run: runGoCheck,
+		},
+		{
+			name:        "go_cleanup",
+			description: "Auto-format a workspace .go file with gofmt, normalize stdlib imports, and remove or blank unused local variables.",
+			schema: object(map[string]any{
+				"path": pathField(),
+			}, "path"),
+			run: runGoCleanup,
+		},
+		{
 			name:        "mkdir",
 			description: "Create a workspace directory (and any missing parent directories); succeeds if the directory already exists.",
 			schema:      object(map[string]any{"path": pathField()}, "path"),
