@@ -749,6 +749,21 @@ func TestLocalMCPExecutorNormalizesWorkspacePrefixAndCreatesParents(t *testing.T
 		t.Fatalf("expected written test to have unused os import removed, got:\n%s", string(written))
 	}
 
+	unusedVarArgs, _ := json.Marshal(map[string]any{
+		"path":    "tetris/src/game/step_01_test.go",
+		"content": "package game\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestLayout(t *testing.T) {\n\tinfo, err := os.Stat(\"README.md\")\n\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n}\n",
+	})
+	if out, err := scoped.ExecuteTool(context.Background(), "coreutils_write_file", string(unusedVarArgs)); err != nil || strings.Contains(out, `"success":false`) {
+		t.Fatalf("expected Go test with unused local var to be auto-cleaned and accepted, got out=%s err=%v", out, err)
+	}
+	cleanedTest, err := os.ReadFile(filepath.Join(workspace, "tetris", "src", "game", "step_01_test.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(cleanedTest), "_, err := os.Stat") {
+		t.Fatalf("expected unused info variable to be blanked to _, got:\n%s", string(cleanedTest))
+	}
+
 	fileLikeMkdirArgs, _ := json.Marshal(map[string]any{
 		"path": "tetris/src/game/board.go",
 	})
