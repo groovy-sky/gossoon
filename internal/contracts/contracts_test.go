@@ -435,3 +435,23 @@ func TestValidUses(t *testing.T) {
 		t.Fatalf("expected valid local variable uses to pass, got err=%v", err)
 	}
 }
+
+func TestValidateGoTestSuggestsPackageRelativePath(t *testing.T) {
+	content := `package tetris
+
+import (
+	"os"
+	"testing"
+)
+
+func TestStat(t *testing.T) {
+	if _, err := os.Stat("tetris/game"); err != nil {
+		t.Fatal(err)
+	}
+}
+`
+	err := ValidateGoTest("workspace/tetris/step_01_test.go", content)
+	if err == nil || !strings.Contains(err.Error(), `use "game" instead`) {
+		t.Fatalf("expected suggestion to use package-relative path, got err=%v", err)
+	}
+}

@@ -152,6 +152,8 @@ func runPlan(args []string) error {
 		var lastErr error
 		var lastRejectedPath string
 		var lastRejectedContent string
+		var prevFailure string
+		var prevSnapshot map[string]string
 		for attempt := 1; attempt <= assets.Limits.MaxAttemptsPerStep; attempt++ {
 			userPrompt := buildPlannerTestPrompt(assignment, targetToolPath, pkgName, lastErr, lastRejectedPath, lastRejectedContent)
 			conversation := []inference.Message{
@@ -206,6 +208,15 @@ func runPlan(args []string) error {
 				}
 				break
 			}
+			snapshotAfter, err := snapshotWorkspace(*workspaceDir)
+			if err != nil {
+				return err
+			}
+			if attempt > 1 && completeErr.Error() == prevFailure && workspaceSnapshotsEqual(snapshotAfter, prevSnapshot) {
+				return fmt.Errorf("step %d test made no workspace changes and repeated the same rejection on attempt %d: %w",
+					stepNumber, attempt, completeErr)
+			}
+			prevFailure, prevSnapshot = completeErr.Error(), snapshotAfter
 			if attempt == assets.Limits.MaxAttemptsPerStep {
 				return fmt.Errorf("step %d test failed after %d attempts: %w",
 					stepNumber, attempt, completeErr)

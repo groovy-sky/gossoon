@@ -65,7 +65,7 @@ func main() {
 
 func serveHTTP(ctx context.Context, logger *log.Logger, server *mcpserver.Server, listen, path, token string) error {
 	if shouldWarnUnauthenticated(listen, token) {
-		logger.Printf("WARNING: --listen=%s has no --http-token set; every reachable client gets unauthenticated filesystem tool access", listen)
+		return fmt.Errorf("refusing to serve unauthenticated filesystem tools on %s; set --http-token or listen on a loopback address", listen)
 	}
 
 	listener, err := net.Listen("tcp", listen)

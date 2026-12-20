@@ -511,6 +511,17 @@ func (c *unusedVarChecker) walkExpr(expr ast.Expr) {
 	}
 }
 
+// relativeTestPath maps a repository-rooted path literal to the equivalent path
+// relative to the package directory, for use in rejection feedback.
+func relativeTestPath(lit, pkgDir string) string {
+	cleaned := path.Clean(strings.ReplaceAll(lit, `\`, "/"))
+	cleaned = strings.TrimPrefix(cleaned, "workspace/")
+	if cleaned == pkgDir || cleaned == "workspace" {
+		return "."
+	}
+	return strings.TrimPrefix(cleaned, pkgDir+"/")
+}
+
 // validateTestFilePaths rejects filesystem path literals in Go tests that
 // assume the repository root or /workspace as the working directory instead of
 // the package directory where `go test` runs.
@@ -546,7 +557,8 @@ func validateTestFilePaths(filename string, parsed *ast.File) error {
 			return
 		}
 		if isBadPath(val) {
-			firstErr = fmt.Errorf("test checks path %q, but go test runs inside %q; use paths relative to the package directory (not prefixed with workspace/ or %s/)", val, pkgDir, pkgDir)
+			firstErr = fmt.Errorf("test uses path %q, but go test runs inside %q; use %q instead (paths relative to the package directory)",
+				val, pkgDir, relativeTestPath(val, pkgDir))
 		}
 	}
 

@@ -83,3 +83,11 @@ func TestServeHTTPReturnsListenError(t *testing.T) {
 		t.Fatal("expected serveHTTP to return a listen error for an already-bound address")
 	}
 }
+
+func TestServeHTTPRefusesUnauthenticatedNonLoopback(t *testing.T) {
+	server := newTestMCPServer(t)
+	logger := log.New(io.Discard, "", 0)
+	if err := serveHTTP(context.Background(), logger, server, "0.0.0.0:0", mcpserver.DefaultHTTPPath, ""); err == nil {
+		t.Fatal("expected unauthenticated non-loopback serveHTTP to be refused")
+	}
+}
