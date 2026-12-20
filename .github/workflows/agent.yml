@@ -127,6 +127,7 @@ jobs:
           VERIFIER_IMAGE: ${{ vars.GOSSOON_VERIFIER_IMAGE }}
           CANDIDATE_SHA: ${{ steps.prepare.outputs.candidate_sha }}
           RUN_GUID: ${{ steps.prepare.outputs.run_guid }}
+          JOB_GUID: ${{ needs.resolve.outputs.job_guid }}
         working-directory: control
         run: |
           docker pull "$MODEL_IMAGE"
@@ -141,7 +142,8 @@ jobs:
               --root . --task artifacts/task.json \
               --workspace-dir "$RUNNER_TEMP/planner-workspace" \
               --artifacts artifacts \
-              --run-guid "$RUN_GUID"
+              --run-guid "$RUN_GUID" \
+              --job-guid "$JOB_GUID"
           fi
           if [ "$ACTION" = work ] || [ "$ACTION" = auto ]; then
             go run ./cmd/gossoon work \

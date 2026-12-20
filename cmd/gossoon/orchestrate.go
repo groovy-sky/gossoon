@@ -35,6 +35,7 @@ func runPlan(args []string) error {
 	workspaceDir := flags.String("workspace-dir", "", "writable copy of repository workspace/")
 	outputDir := flags.String("artifacts", "artifacts", "artifact output directory")
 	runGUID := flags.String("run-guid", "", "optional per-run GUID subfolder under artifacts/runs/<guid> for intermediate results")
+	jobGUID := flags.String("job-guid", "", "optional per-issue GUID; included in generated step test filenames to keep them unique")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -138,7 +139,11 @@ func runPlan(args []string) error {
 			return err
 		}
 		toolDir := stripWorkspacePrefix(step.EditablePath)
-		targetRepoPath := step.EditablePath + fmt.Sprintf("/step_%02d_test.go", stepNumber)
+		testFileName, err := stepTestFileName(stepNumber, task.TaskID, *jobGUID)
+		if err != nil {
+			return err
+		}
+		targetRepoPath := step.EditablePath + "/" + testFileName
 		targetToolPath := stripWorkspacePrefix(targetRepoPath)
 		pkgName := inferGoPackageName(step.EditablePath)
 		assignment := fmt.Sprintf("%s\n\n## Approved Draft\n%s\n\n## Assigned Step\nnumber: %d\nsummary: %s\neditable_path: %s\ntool_directory: %s\ntarget_test_file: %s\npackage_name: %s\nrequirements: %s",
@@ -1193,6 +1198,21 @@ func workspaceSnapshotsEqual(a, b map[string]string) bool {
 }
 
 var goTestTimingRe = regexp.MustCompile(`\b\d+\.\d+s\b`)
+
+var fileSafeGUIDRe = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
+
+// stepTestFileName returns a test filename unique to one issue step, such as
+// step_01_issue-11_<guid>_test.go. The GUID part is omitted when not supplied.
+func stepTestFileName(stepNumber int, taskID, jobGUID string) (string, error) {
+	name := fmt.Sprintf("step_%02d_%s", stepNumber, taskID)
+	if jobGUID != "" {
+		if !fileSafeGUIDRe.MatchString(jobGUID) {
+			return "", fmt.Errorf("invalid job-guid %q", jobGUID)
+		}
+		name += "_" + jobGUID
+	}
+	return name + "_test.go", nil
+}
 
 func normalizeFeedbackForComparison(feedback string) string {
 	return goTestTimingRe.ReplaceAllString(strings.TrimSpace(feedback), "0.000s")

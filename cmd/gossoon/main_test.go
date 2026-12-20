@@ -1002,3 +1002,24 @@ func modelResponse(content, finishReason string, toolCalls []any) map[string]any
 		"usage": map[string]any{"prompt_tokens": 100, "completion_tokens": 20},
 	}
 }
+
+func TestStepTestFileName(t *testing.T) {
+	const guid = "3f2a9c1e-8b7d-4a6f-9e0d-1c2b3a4d5e6f"
+	got, err := stepTestFileName(1, "issue-11", guid)
+	if err != nil {
+		t.Fatalf("stepTestFileName: %v", err)
+	}
+	if want := "step_01_issue-11_" + guid + "_test.go"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	other, err := stepTestFileName(1, "issue-12", guid)
+	if err != nil || other == got {
+		t.Errorf("different issues must produce different names: %q, %v", other, err)
+	}
+	if got, err := stepTestFileName(2, "issue-11", ""); err != nil || got != "step_02_issue-11_test.go" {
+		t.Errorf("without job guid got %q, %v", got, err)
+	}
+	if _, err := stepTestFileName(1, "issue-11", "../evil"); err == nil {
+		t.Error("expected invalid job guid to be rejected")
+	}
+}
