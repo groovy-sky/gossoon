@@ -5,6 +5,7 @@ ARG TARGETARCH=amd64
 COPY go.mod ./
 COPY cmd/coreutils-mcp ./cmd/coreutils-mcp
 COPY internal/coreutils ./internal/coreutils
+COPY internal/goquality ./internal/goquality
 COPY internal/jsonschema ./internal/jsonschema
 COPY internal/mcpproto ./internal/mcpproto
 COPY internal/mcpserver ./internal/mcpserver
