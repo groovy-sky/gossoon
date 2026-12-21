@@ -587,6 +587,12 @@ func TestModelImagesUsePinnedSources(t *testing.T) {
 	model := read(t, filepath.Join(root, "containers", "model.Dockerfile"))
 	for _, required := range []string{
 		`"--ctx-size"`, `"16384"`,
+		`"--flash-attn"`, `"on"`,
+		`"--cache-type-k"`, `"q8_0"`,
+		`"--cache-type-v"`, `"q8_0"`,
+		`"--batch-size"`, `"1024"`,
+		`"--ubatch-size"`, `"512"`,
+		`"--cache-reuse"`, `"256"`,
 		`/usr/local/bin/coreutils-mcp`,
 		`"--mcp-servers-config"`, `"/etc/gossoon/mcp-servers.json"`,
 		`"--allow-unauthenticated-tools"`,
@@ -596,7 +602,12 @@ func TestModelImagesUsePinnedSources(t *testing.T) {
 		}
 	}
 	runtime := read(t, filepath.Join(root, "containers", "runtime.Dockerfile"))
-	for _, required := range []string{`/usr/local/bin/coreutils-mcp`, `./cmd/coreutils-mcp`, `/etc/gossoon/mcp-servers.json`} {
+	for _, required := range []string{
+		`-DGGML_CPU_ALL_VARIANTS=ON`,
+		`-DGGML_BACKEND_DL=ON`,
+		`-DBUILD_SHARED_LIBS=ON`,
+		`/usr/local/bin/coreutils-mcp`, `./cmd/coreutils-mcp`, `/etc/gossoon/mcp-servers.json`,
+	} {
 		if !strings.Contains(runtime, required) {
 			t.Errorf("runtime.Dockerfile does not configure %s", required)
 		}

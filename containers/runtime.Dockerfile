@@ -28,14 +28,19 @@ RUN apt-get update \
        -DCMAKE_BUILD_TYPE=Release \
        -DGGML_NATIVE=OFF \
        -DGGML_CPU=ON \
+       -DGGML_CPU_ALL_VARIANTS=ON \
+       -DGGML_BACKEND_DL=ON \
        -DGGML_CUDA=OFF \
        -DGGML_METAL=OFF \
        -DGGML_RPC=OFF \
        -DLLAMA_BUILD_SERVER=ON \
        -DLLAMA_BUILD_TESTS=OFF \
        -DLLAMA_BUILD_EXAMPLES=OFF \
-       -DBUILD_SHARED_LIBS=OFF \
-    && cmake --build /src/build --target llama-server --parallel 4 \
+       -DBUILD_SHARED_LIBS=ON \
+    && cpu_targets=$(cmake --build /src/build --target help | awk '$2 ~ /^ggml-cpu/ {print $2}') \
+    && test -n "$cpu_targets" \
+    && cmake --build /src/build --target llama-server $cpu_targets --parallel 4 \
+    && ls /src/build/bin/libggml-cpu-*.so >/dev/null \
     && /src/build/bin/llama-server --help >/dev/null
 
 FROM ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b
@@ -46,9 +51,15 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=build /src/build/bin/llama-server /usr/local/bin/llama-server
+COPY --from=build /src/build/bin/*.so* /usr/local/bin/
 COPY --from=coreutils-builder /out/coreutils-mcp /usr/local/bin/coreutils-mcp
 COPY containers/mcp-servers.json /etc/gossoon/mcp-servers.json
-RUN mkdir -p /workspace \
+RUN echo /usr/local/bin > /etc/ld.so.conf.d/llama.conf \
+    && ldconfig \
+    && /usr/local/bin/llama-server --help >/dev/null \
+    && /usr/local/bin/llama-server --list-devices >/dev/null \
+    && ls /usr/local/bin/libggml-cpu-*.so >/dev/null \
+    && mkdir -p /workspace \
     && chmod 0444 /etc/gossoon/mcp-servers.json \
     && test -x /usr/local/bin/coreutils-mcp \
     && printf '{"jsonrpc":"2.0","id":1,"method":"initialize"}\n' \

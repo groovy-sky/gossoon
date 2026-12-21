@@ -43,4 +43,4 @@ LABEL org.opencontainers.image.description="Checksum-pinned ${MODEL_NAME} GGUF m
 LABEL io.gossoon.model.revision="${MODEL_REVISION}"
 LABEL io.gossoon.model.sha256="${MODEL_SHA256}"
 LABEL io.gossoon.chat-template.sha256="${CHAT_TEMPLATE_SHA256}"
-ENTRYPOINT ["/usr/local/bin/llama-server", "--model", "/models/model.gguf", "--host", "0.0.0.0", "--port", "8080", "--ctx-size", "16384", "--jinja", "--threads", "4", "--parallel", "1", "--mcp-servers-config", "/etc/gossoon/mcp-servers.json", "--allow-unauthenticated-tools"]
+ENTRYPOINT ["/usr/local/bin/llama-server", "--model", "/models/model.gguf", "--host", "0.0.0.0", "--port", "8080", "--ctx-size", "16384", "--jinja", "--threads", "4", "--parallel", "1", "--flash-attn", "on", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0", "--batch-size", "1024", "--ubatch-size", "512", "--cache-reuse", "256", "--mcp-servers-config", "/etc/gossoon/mcp-servers.json", "--allow-unauthenticated-tools"]
