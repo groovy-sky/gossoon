@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"go/ast"
 	"go/format"
+	"go/importer"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"path"
 	"sort"
 	"strconv"
@@ -223,8 +225,134 @@ func ValidateGoTest(filename, content string) error {
 		if err := validateUnusedLocalVars(fset, parsed); err != nil {
 			return err
 		}
+		if err := validateStdlibCalls(fset, parsed); err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+// knownStdlibReturnCounts lists common multi-return Go stdlib functions so
+// arity mismatches (such as `err := os.Stat(...)`) are caught even when the
+// Go toolchain/importer is unavailable (for example inside controller images).
+var knownStdlibReturnCounts = map[string]int{
+	"os.Stat":               2,
+	"os.Lstat":              2,
+	"os.ReadFile":           2,
+	"os.ReadDir":            2,
+	"os.Open":               2,
+	"os.Create":             2,
+	"os.OpenFile":           2,
+	"os.Getwd":              2,
+	"os.UserHomeDir":        2,
+	"os.MkdirTemp":          2,
+	"os.CreateTemp":         2,
+	"filepath.Abs":          2,
+	"filepath.Rel":          2,
+	"filepath.Match":        2,
+	"filepath.Glob":         2,
+	"strconv.Atoi":          2,
+	"strconv.ParseInt":      2,
+	"strconv.ParseUint":     2,
+	"strconv.ParseFloat":    2,
+	"strconv.ParseBool":     2,
+	"strconv.Unquote":       2,
+	"json.Marshal":          2,
+	"json.MarshalIndent":    2,
+	"regexp.Compile":        2,
+	"io.ReadAll":            2,
+	"exec.LookPath":         2,
+	"time.Parse":            2,
+	"time.ParseDuration":    2,
+	"strings.Cut":           3,
+	"strings.CutPrefix":     2,
+	"strings.CutSuffix":     2,
+}
+
+func validateStdlibCalls(fset *token.FileSet, parsed *ast.File) error {
+	var arityErr error
+	ast.Inspect(parsed, func(n ast.Node) bool {
+		if arityErr != nil {
+			return false
+		}
+		assign, ok := n.(*ast.AssignStmt)
+		if !ok || len(assign.Rhs) != 1 {
+			return true
+		}
+		call, ok := assign.Rhs[0].(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok {
+			return true
+		}
+		pkg, ok := sel.X.(*ast.Ident)
+		if !ok {
+			return true
+		}
+		qualified := pkg.Name + "." + sel.Sel.Name
+		want, known := knownStdlibReturnCounts[qualified]
+		if known && len(assign.Lhs) != want {
+			line := fset.Position(assign.Pos()).Line
+			arityErr = fmt.Errorf("line %d: assignment mismatch: %d variable(s) but %s returns %d values",
+				line, len(assign.Lhs), qualified, want)
+			return false
+		}
+		return true
+	})
+	if arityErr != nil {
+		return arityErr
+	}
+
+	// Best-effort go/types check against stdlib packages. Undefined symbols from
+	// not-yet-implemented package code and missing GOROOT imports are ignored.
+	var firstTypeErr string
+	conf := types.Config{
+		Importer: importer.Default(),
+		Error: func(err error) {
+			if firstTypeErr != "" {
+				return
+			}
+			te, ok := err.(types.Error)
+			if !ok {
+				return
+			}
+			msg := te.Msg
+			if strings.Contains(msg, "could not import") ||
+				strings.Contains(msg, "undefined:") ||
+				strings.Contains(msg, "undeclared name:") {
+				return
+			}
+			if isDefiniteCompileError(msg) {
+				line := fset.Position(te.Pos).Line
+				firstTypeErr = fmt.Sprintf("line %d: %s", line, msg)
+			}
+		},
+	}
+	_, _ = conf.Check(parsed.Name.Name, fset, []*ast.File{parsed}, nil)
+	if firstTypeErr != "" {
+		return fmt.Errorf("%s", firstTypeErr)
+	}
+	return nil
+}
+
+func isDefiniteCompileError(msg string) bool {
+	for _, needle := range []string{
+		"assignment mismatch:",
+		"not enough arguments in call to",
+		"too many arguments in call to",
+		"has no field or method",
+		"cannot use ",
+		"multiple-value ",
+		"invalid operation:",
+		"cannot convert ",
+	} {
+		if strings.Contains(msg, needle) {
+			return true
+		}
+	}
+	return false
 }
 
 type localVar struct {

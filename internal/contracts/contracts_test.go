@@ -455,3 +455,54 @@ func TestStat(t *testing.T) {
 		t.Fatalf("expected suggestion to use package-relative path, got err=%v", err)
 	}
 }
+
+func TestValidateGoTestRejectsStdlibArityAndTypeErrorsWhileAllowingUnimplementedLocalSymbols(t *testing.T) {
+	statMismatch := `package tetris
+
+import (
+	"os"
+	"testing"
+)
+
+func TestPackageStructure(t *testing.T) {
+	err := os.Stat("game")
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+`
+	if err := ValidateGoTest("workspace/tetris/step_01_test.go", statMismatch); err == nil || !strings.Contains(err.Error(), "assignment mismatch") {
+		t.Fatalf("expected os.Stat assignment mismatch to be rejected, got err=%v", err)
+	}
+
+	stringMethodErr := `package tetris
+
+import "testing"
+
+func TestBadStringMethod(t *testing.T) {
+	s := "hello"
+	if !s.Contains("he") {
+		t.Fatal("missing")
+	}
+}
+`
+	if err := ValidateGoTest("workspace/tetris/step_02_test.go", stringMethodErr); err == nil || !strings.Contains(err.Error(), "has no field or method") {
+		t.Fatalf("expected string.Contains error to be rejected, got err=%v", err)
+	}
+
+	// Unimplemented same-package symbols (NewBoard, MoveLeft) must still be allowed during planning.
+	unimplementedLocal := `package game
+
+import "testing"
+
+func TestMoveLeft(t *testing.T) {
+	b := NewBoard(10, 20)
+	if !b.MoveLeft() {
+		t.Fatal("expected move left to succeed")
+	}
+}
+`
+	if err := ValidateGoTest("workspace/tetris/game/step_02_test.go", unimplementedLocal); err != nil {
+		t.Fatalf("expected unimplemented package-local symbols to be allowed during planning, got err=%v", err)
+	}
+}

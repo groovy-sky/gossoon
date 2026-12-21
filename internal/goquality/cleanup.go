@@ -66,6 +66,11 @@ func CleanupSource(filename, content string) (CleanupResult, error) {
 	}
 
 	var result CleanupResult
+	// Pass 0: fix common 1-LHS error assignments to 2-return (T, error) stdlib
+	// functions (for example `err := os.Stat(...)` -> `_, err := os.Stat(...)`).
+	if fixSingleErrorStdlibAssigns(parsed) {
+		result.Changed = true
+	}
 	// Pass 1: clean up unused local variables (iterate up to 4 times so
 	// removing one unused var that was the only reader of another var cascades).
 	for pass := 0; pass < 4; pass++ {
@@ -114,6 +119,71 @@ func CleanupSource(filename, content string) (CleanupResult, error) {
 	report := CheckSource(filename, result.Content)
 	result.RemainingIssues = report.Issues
 	return result, nil
+}
+
+var stdlibTwoValueErrorFuncs = map[string]bool{
+	"os.Stat":            true,
+	"os.Lstat":           true,
+	"os.ReadFile":        true,
+	"os.ReadDir":         true,
+	"os.Open":            true,
+	"os.Create":          true,
+	"os.OpenFile":        true,
+	"os.Getwd":           true,
+	"os.UserHomeDir":     true,
+	"os.MkdirTemp":       true,
+	"os.CreateTemp":      true,
+	"filepath.Abs":       true,
+	"filepath.Rel":       true,
+	"filepath.Match":     true,
+	"filepath.Glob":      true,
+	"strconv.Atoi":       true,
+	"strconv.ParseInt":   true,
+	"strconv.ParseUint":  true,
+	"strconv.ParseFloat": true,
+	"strconv.ParseBool":  true,
+	"json.Marshal":       true,
+	"json.MarshalIndent": true,
+	"regexp.Compile":     true,
+	"io.ReadAll":         true,
+	"exec.LookPath":      true,
+	"time.Parse":         true,
+	"time.ParseDuration": true,
+}
+
+func fixSingleErrorStdlibAssigns(file *ast.File) bool {
+	fixed := false
+	ast.Inspect(file, func(n ast.Node) bool {
+		assign, ok := n.(*ast.AssignStmt)
+		if !ok || (assign.Tok != token.DEFINE && assign.Tok != token.ASSIGN) {
+			return true
+		}
+		if len(assign.Lhs) != 1 || len(assign.Rhs) != 1 {
+			return true
+		}
+		lhsIdent, ok := assign.Lhs[0].(*ast.Ident)
+		if !ok || (lhsIdent.Name != "err" && lhsIdent.Name != "_") {
+			return true
+		}
+		call, ok := assign.Rhs[0].(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok {
+			return true
+		}
+		pkg, ok := sel.X.(*ast.Ident)
+		if !ok {
+			return true
+		}
+		if stdlibTwoValueErrorFuncs[pkg.Name+"."+sel.Sel.Name] {
+			assign.Lhs = []ast.Expr{ast.NewIdent("_"), assign.Lhs[0]}
+			fixed = true
+		}
+		return true
+	})
+	return fixed
 }
 
 func cleanUnusedVarsInFile(file *ast.File, unused map[*ast.Ident]string) []string {

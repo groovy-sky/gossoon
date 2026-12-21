@@ -100,6 +100,37 @@ func Run() {
 	}
 }
 
+func TestCleanupSourceFixesSingleErrorAssignForTwoValueStdlibCall(t *testing.T) {
+	src := `package tetris
+
+import (
+	"os"
+	"testing"
+)
+
+func TestPackageStructure(t *testing.T) {
+	if err := os.Stat("game"); err != nil {
+		t.Fatal(err)
+	}
+	err := os.Stat("cmd")
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+`
+	res, err := CleanupSource("tetris/step_01_test.go", src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Changed {
+		t.Fatal("expected CleanupSource to report change")
+	}
+	if !strings.Contains(res.Content, `if _, err := os.Stat("game"); err != nil`) ||
+		!strings.Contains(res.Content, `_, err := os.Stat("cmd")`) {
+		t.Fatalf("expected single-LHS os.Stat assignments to become _, err := os.Stat(...), got:\n%s", res.Content)
+	}
+}
+
 func TestCheckSourceReportsIssuesAndWarnings(t *testing.T) {
 	src := `package demo
 import "os"

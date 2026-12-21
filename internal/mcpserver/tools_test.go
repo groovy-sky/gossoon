@@ -234,6 +234,21 @@ return a + b
 	if outlineBody["success"] != true || !strings.Contains(outlineBody["output"].(string), "func Add") {
 		t.Fatalf("unexpected go_outline output: %v", outlineBody)
 	}
+
+	// go_cleanup on a directory cleans writable .go files and skips read-only (frozen) tests.
+	frozenPath := filepath.Join(workspace, "demo", "frozen_test.go")
+	mustWrite(t, frozenPath, "package demo\nimport \"testing\"\nfunc TestFrozen(t *testing.T){t.Helper()}\n")
+	if err := os.Chmod(frozenPath, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(frozenPath, 0o600)
+	dirClean := call(t, server, "go_cleanup", `{"path":"demo"}`)
+	if dirClean["success"] != true {
+		t.Fatalf("directory go_cleanup failed: %v", dirClean)
+	}
+	if strings.Contains(dirClean["output"].(string), "frozen_test.go") {
+		t.Fatalf("directory go_cleanup should skip read-only frozen files: %v", dirClean)
+	}
 }
 
 func mustWrite(t *testing.T, path, content string) {

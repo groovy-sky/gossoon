@@ -226,9 +226,6 @@ func runGoCleanup(_ context.Context, s *Server, arguments map[string]any) (paylo
 	if err != nil {
 		return payload{}, err
 	}
-	if !strings.HasSuffix(relative, ".go") {
-		return payload{}, fail(mcpproto.ErrorInvalidArguments, "path must be a .go file")
-	}
 	path, err := s.resolvePath(relative)
 	if err != nil {
 		return payload{}, err
@@ -236,54 +233,116 @@ func runGoCleanup(_ context.Context, s *Server, arguments map[string]any) (paylo
 	info, err := os.Lstat(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return payload{}, fail(mcpproto.ErrorInvalidArguments, "file does not exist")
+			return payload{}, fail(mcpproto.ErrorInvalidArguments, "path does not exist")
 		}
-		return payload{}, fail(mcpproto.ErrorToolError, "file could not be inspected")
+		return payload{}, fail(mcpproto.ErrorToolError, "path could not be inspected")
 	}
-	if !info.Mode().IsRegular() {
-		return payload{}, fail(mcpproto.ErrorInvalidArguments, "path is not a regular file")
-	}
-	if info.Size() > int64(s.limits.MaxFileWriteBytes) {
-		return payload{}, fail(mcpproto.ErrorResultTooLarge, "file exceeds the editable size limit")
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return payload{}, fail(mcpproto.ErrorToolError, "file could not be read")
-	}
-	res, err := goquality.CleanupSource(relative, string(data))
-	if err != nil {
-		return payload{}, fail(mcpproto.ErrorInvalidArguments, "%s", err.Error())
-	}
-	if len(res.Content) > s.limits.MaxFileWriteBytes {
-		return payload{}, fail(mcpproto.ErrorInvalidArguments, "cleaned file exceeds the allowed size")
-	}
-	if res.Changed {
-		if err := os.WriteFile(path, []byte(res.Content), info.Mode().Perm()); err != nil {
-			if os.IsPermission(err) {
-				return payload{}, fail(mcpproto.ErrorPermissionDenied, "file could not be written")
+	var targets []string
+	switch {
+	case info.Mode().IsRegular():
+		if !strings.HasSuffix(relative, ".go") {
+			return payload{}, fail(mcpproto.ErrorInvalidArguments, "path must be a .go file or directory")
+		}
+		targets = []string{path}
+	case info.IsDir():
+		walkErr := filepath.WalkDir(path, func(p string, d fs.DirEntry, wErr error) error {
+			if wErr != nil {
+				return wErr
 			}
-			return payload{}, fail(mcpproto.ErrorToolError, "file could not be written")
+			if d.IsDir() {
+				if p != path && strings.HasPrefix(d.Name(), ".") {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if d.Type()&os.ModeSymlink != 0 || !strings.HasSuffix(d.Name(), ".go") {
+				return nil
+			}
+			fi, statErr := d.Info()
+			if statErr != nil || fi.Mode().Perm()&0o200 == 0 {
+				return nil
+			}
+			targets = append(targets, p)
+			return nil
+		})
+		if walkErr != nil {
+			return payload{}, fail(mcpproto.ErrorToolError, "directory could not be scanned")
+		}
+		sort.Strings(targets)
+		if len(targets) > 50 {
+			targets = targets[:50]
+		}
+	default:
+		return payload{}, fail(mcpproto.ErrorInvalidArguments, "path must be a regular .go file or directory")
+	}
+
+	var b strings.Builder
+	anyChanged := false
+	anyFormatted := false
+	anyImportsFixed := false
+	var allRemoved []string
+	totalRemaining := 0
+	for _, target := range targets {
+		fi, statErr := os.Lstat(target)
+		if statErr != nil || !fi.Mode().IsRegular() {
+			continue
+		}
+		if fi.Size() > int64(s.limits.MaxFileWriteBytes) {
+			return payload{}, fail(mcpproto.ErrorResultTooLarge, "file exceeds the editable size limit")
+		}
+		data, readErr := os.ReadFile(target)
+		if readErr != nil {
+			return payload{}, fail(mcpproto.ErrorToolError, "file could not be read")
+		}
+		rel := s.relativePath(target)
+		res, cleanErr := goquality.CleanupSource(rel, string(data))
+		if cleanErr != nil {
+			if len(targets) == 1 {
+				return payload{}, fail(mcpproto.ErrorInvalidArguments, "%s", cleanErr.Error())
+			}
+			fmt.Fprintf(&b, "%s: error=%s\n", rel, cleanErr.Error())
+			totalRemaining++
+			continue
+		}
+		if len(res.Content) > s.limits.MaxFileWriteBytes {
+			return payload{}, fail(mcpproto.ErrorInvalidArguments, "cleaned file exceeds the allowed size")
+		}
+		if res.Changed {
+			if err := os.WriteFile(target, []byte(res.Content), fi.Mode().Perm()); err != nil {
+				if os.IsPermission(err) {
+					return payload{}, fail(mcpproto.ErrorPermissionDenied, "file could not be written")
+				}
+				return payload{}, fail(mcpproto.ErrorToolError, "file could not be written")
+			}
+		}
+		anyChanged = anyChanged || res.Changed
+		anyFormatted = anyFormatted || res.Formatted
+		anyImportsFixed = anyImportsFixed || res.ImportsFixed
+		allRemoved = append(allRemoved, res.RemovedVars...)
+		totalRemaining += len(res.RemainingIssues)
+		fmt.Fprintf(&b, "%s: changed=%t formatted=%t imports_fixed=%t removed_vars=%d",
+			rel, res.Changed, res.Formatted, res.ImportsFixed, len(res.RemovedVars))
+		if len(res.RemovedVars) > 0 {
+			fmt.Fprintf(&b, " (%s)", strings.Join(res.RemovedVars, ", "))
+		}
+		b.WriteByte('\n')
+		for _, issue := range res.RemainingIssues {
+			fmt.Fprintf(&b, "  REMAINING: %s\n", issue)
 		}
 	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "%s: changed=%t formatted=%t imports_fixed=%t removed_vars=%d",
-		relative, res.Changed, res.Formatted, res.ImportsFixed, len(res.RemovedVars))
-	if len(res.RemovedVars) > 0 {
-		fmt.Fprintf(&b, " (%s)", strings.Join(res.RemovedVars, ", "))
-	}
-	b.WriteByte('\n')
-	for _, issue := range res.RemainingIssues {
-		fmt.Fprintf(&b, "  REMAINING: %s\n", issue)
+	if len(targets) == 0 {
+		fmt.Fprintf(&b, "%s: no writable .go files found\n", relative)
 	}
 	return payload{
 		Output: b.String(),
 		Metadata: map[string]any{
 			"path":             relative,
-			"changed":          res.Changed,
-			"formatted":        res.Formatted,
-			"imports_fixed":    res.ImportsFixed,
-			"removed_vars":     res.RemovedVars,
-			"remaining_issues": len(res.RemainingIssues),
+			"files":            len(targets),
+			"changed":          anyChanged,
+			"formatted":        anyFormatted,
+			"imports_fixed":    anyImportsFixed,
+			"removed_vars":     allRemoved,
+			"remaining_issues": totalRemaining,
 		},
 	}, nil
 }
