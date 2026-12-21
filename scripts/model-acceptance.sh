@@ -13,6 +13,23 @@ case "$model" in
   *) echo "unknown model $model" >&2; exit 1 ;;
 esac
 
+pull_ok=false
+for attempt in 1 2 3 4 5; do
+  if docker pull "$image"; then
+    pull_ok=true
+    break
+  fi
+  if [ "$attempt" -lt 5 ]; then
+    delay=$(( attempt * 5 ))
+    echo "docker pull attempt $attempt failed; retrying in ${delay}s..." >&2
+    sleep "$delay"
+  fi
+done
+if [ "$pull_ok" != true ]; then
+  echo "failed to pull $image after 5 attempts" >&2
+  exit 1
+fi
+
 container=$(docker run -d --rm -p 127.0.0.1:8080:8080 "$image")
 cleanup() {
   docker logs "$container" || true
