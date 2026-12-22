@@ -535,6 +535,13 @@ func normalizeMCPToolParams(
 			}
 		}
 	case "write_file":
+		if requireGoTest && suggestedFile != "" {
+			if rawTarget, _ := args["path"].(string); strings.TrimSpace(rawTarget) == "" {
+				args["path"] = suggestedFile
+				loggedPath = suggestedFile
+				changed = true
+			}
+		}
 		if target, ok := args["path"].(string); ok && target != "" {
 			if err := checkMutatingPath(target, true); err != nil {
 				return raw, loggedPath, err

@@ -16,6 +16,7 @@ import (
 
 	"github.com/groovy-sky/gossoon/internal/config"
 	"github.com/groovy-sky/gossoon/internal/contracts"
+	"github.com/groovy-sky/gossoon/internal/inference"
 	"github.com/groovy-sky/gossoon/internal/mcpserver"
 )
 
@@ -976,6 +977,28 @@ func TestExecutorAutoCleanupOnWriteAndEditAndCachedGoTestFunc(t *testing.T) {
 	}
 	if !strings.Contains(cachedOut, `"cached":true`) || !strings.Contains(cachedOut, `"success":true`) {
 		t.Fatalf("expected cached pass response, got: %s", cachedOut)
+	}
+}
+
+func TestTryRecoverFencedGoTestCleansNormalizesAndValidates(t *testing.T) {
+	workspace := t.TempDir()
+	msgs := []inference.Message{
+		{
+			Role: "assistant",
+			Content: "Here is the test:\n```go\npackage tetris\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestLayout(t *testing.T) {\n\tinfo, err := os.Stat(\"/workspace/tetris/game\")\n\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n}\n```\n",
+		},
+	}
+	ok, err := tryRecoverFencedGoTest(workspace, "tetris/step_01_test.go", msgs)
+	if err != nil || !ok {
+		t.Fatalf("expected recovery to succeed, ok=%t err=%v", ok, err)
+	}
+	data, err := os.ReadFile(filepath.Join(workspace, "tetris", "step_01_test.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(data)
+	if !strings.Contains(got, `_, err := os.Stat("game")`) {
+		t.Fatalf("expected recovered test to blank unused var and normalize /workspace/tetris/game -> game, got:\n%s", got)
 	}
 }
 

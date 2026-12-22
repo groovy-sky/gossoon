@@ -643,8 +643,9 @@ func (c *unusedVarChecker) walkExpr(expr ast.Expr) {
 // relative to the package directory, for use in rejection feedback.
 func relativeTestPath(lit, pkgDir string) string {
 	cleaned := path.Clean(strings.ReplaceAll(lit, `\`, "/"))
+	cleaned = strings.TrimPrefix(cleaned, "/workspace/")
 	cleaned = strings.TrimPrefix(cleaned, "workspace/")
-	if cleaned == pkgDir || cleaned == "workspace" {
+	if cleaned == "/workspace" || cleaned == "workspace" || cleaned == pkgDir {
 		return "."
 	}
 	return strings.TrimPrefix(cleaned, pkgDir+"/")
@@ -652,6 +653,9 @@ func relativeTestPath(lit, pkgDir string) string {
 
 func isBadTestPath(lit, pkgDir string) bool {
 	cleaned := path.Clean(strings.ReplaceAll(lit, `\`, "/"))
+	if cleaned == "/workspace" || strings.HasPrefix(cleaned, "/workspace/") {
+		return true
+	}
 	if cleaned == "workspace" || strings.HasPrefix(cleaned, "workspace/") {
 		return true
 	}
@@ -800,7 +804,8 @@ func visitTestFilePathLits(parsed *ast.File, visit func(*ast.BasicLit)) {
 				return true
 			}
 			switch pkgIdent.Name + "." + sel.Sel.Name {
-			case "os.Stat", "os.Lstat", "os.ReadFile", "os.Open", "os.ReadDir", "os.OpenFile", "os.Chdir":
+			case "os.Stat", "os.Lstat", "os.ReadFile", "os.Open", "os.ReadDir", "os.OpenFile", "os.Chdir",
+				"os.Create", "os.Mkdir", "os.MkdirAll", "filepath.Walk", "filepath.WalkDir":
 				checkExpr(call.Args[0])
 				if joinCall, ok := call.Args[0].(*ast.CallExpr); ok {
 					if joinSel, ok := joinCall.Fun.(*ast.SelectorExpr); ok {

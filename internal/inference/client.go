@@ -16,7 +16,10 @@ import (
 	"github.com/groovy-sky/gossoon/internal/config"
 )
 
-var ErrInvalidModelOutput = errors.New("decode structured model result")
+var (
+	ErrInvalidModelOutput = errors.New("decode structured model result")
+	ErrToolCallTruncated  = errors.New("tool call response was truncated at max_tokens")
+)
 
 type TokenUsage struct {
 	Requests         int `json:"requests"`
@@ -700,6 +703,9 @@ func (c Client) RunToolLoop(ctx context.Context, profile config.Profile, initial
 			})
 			messages = append(messages, toolMessages...)
 			continue
+		}
+		if choice.FinishReason == "length" && len(choice.Message.ToolCalls) == 0 {
+			return messages, totalCalls, fmt.Errorf("%w (%d); produce a shorter, more concise response", ErrToolCallTruncated, turnMaxTokens)
 		}
 		if strings.TrimSpace(choice.Message.Content) != "" {
 			messages = append(messages, Message{

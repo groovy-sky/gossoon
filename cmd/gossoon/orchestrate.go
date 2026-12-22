@@ -22,6 +22,7 @@ import (
 	"github.com/groovy-sky/gossoon/internal/contracts"
 	"github.com/groovy-sky/gossoon/internal/controller"
 	"github.com/groovy-sky/gossoon/internal/evidence"
+	"github.com/groovy-sky/gossoon/internal/goquality"
 	"github.com/groovy-sky/gossoon/internal/inference"
 	"github.com/groovy-sky/gossoon/internal/mcpserver"
 	"github.com/groovy-sky/gossoon/internal/verification"
@@ -161,7 +162,8 @@ func runPlan(args []string) error {
 				{Role: "user", Content: userPrompt},
 			}
 			var execOutcome mcpToolOutcome
-			_, execOutcome, err = runToolLoopScopedWithOutcome(ctx, &client, profile, conversation,
+			var loopMessages []inference.Message
+			loopMessages, execOutcome, err = runToolLoopScopedWithOutcome(ctx, &client, profile, conversation,
 				*workspaceDir, []string{"write_file"}, assets.Limits,
 				mcpToolScope{
 					allowedWriteDirs: []string{toolDir},
@@ -170,17 +172,30 @@ func runPlan(args []string) error {
 					autoOverwrite:    true,
 					firstRoundTool:   "coreutils_write_file",
 					maxRounds:        1,
-					maxTurnTokens:    1024,
+					maxTurnTokens:    2048,
 				})
 			var stepResult contracts.StepTestResult
 			var completeErr error
 			if err != nil {
-				if ctx.Err() != nil || !isInferenceTimeoutError(err) {
+				switch {
+				case ctx.Err() != nil:
+					return fmt.Errorf("test session for step %d: %w", stepNumber, err)
+				case errors.Is(err, inference.ErrToolCallTruncated):
+					completeErr = fmt.Errorf("test response was truncated at the token limit; write a much shorter Go test (25-50 lines, 1-2 focused Test* functions): %w", err)
+				case isInferenceTimeoutError(err):
+					completeErr = fmt.Errorf("test session timed out; write a shorter, concise test (30-60 lines): %w", err)
+				default:
 					return fmt.Errorf("test session for step %d: %w", stepNumber, err)
 				}
-				completeErr = fmt.Errorf("test session timed out; write a shorter, concise test (30-80 lines): %w", err)
 			} else {
 				stepResult, completeErr = detectWrittenStepTest(*workspaceDir, step, usedPaths, workspaceBefore, targetToolPath)
+				if completeErr != nil && execOutcome.lastRejectErr == nil {
+					if recovered, recErr := tryRecoverFencedGoTest(*workspaceDir, targetToolPath, loopMessages); recovered {
+						stepResult, completeErr = detectWrittenStepTest(*workspaceDir, step, usedPaths, workspaceBefore, targetToolPath)
+					} else if recErr != nil {
+						completeErr = recErr
+					}
+				}
 				if completeErr != nil && execOutcome.lastRejectErr != nil {
 					completeErr = execOutcome.lastRejectErr
 				}
@@ -667,6 +682,48 @@ func detectWrittenStepTest(workspaceRoot string, step contracts.DraftStep,
 		return result, err
 	}
 	return result, nil
+}
+
+var fencedGoBlockRe = regexp.MustCompile("(?s)```(?:go|golang)?\\s*\\n(.*?)\\n```")
+
+// tryRecoverFencedGoTest extracts a Go test from the last assistant message
+// when the model emitted a fenced code block instead of invoking write_file,
+// runs the full CleanupSource -> NormalizeGoTestPaths -> ValidateGoTest
+// pipeline, and writes it to the authoritative targetToolPath inside workspaceRoot.
+func tryRecoverFencedGoTest(workspaceRoot, targetToolPath string, messages []inference.Message) (bool, error) {
+	if len(messages) == 0 {
+		return false, nil
+	}
+	last := messages[len(messages)-1]
+	if last.Role != "assistant" || strings.TrimSpace(last.Content) == "" {
+		return false, nil
+	}
+	match := fencedGoBlockRe.FindStringSubmatch(last.Content)
+	if match == nil {
+		return false, nil
+	}
+	code := strings.TrimSpace(match[1]) + "\n"
+	clean := filepath.ToSlash(filepath.Clean(targetToolPath))
+	if strings.HasPrefix(clean, "/") || clean == ".." || strings.HasPrefix(clean, "../") || !strings.HasSuffix(clean, "_test.go") {
+		return false, nil
+	}
+	if cleaned, err := goquality.CleanupSource(clean, code); err == nil && cleaned.Changed {
+		code = cleaned.Content
+	} else if norm, ok := contracts.NormalizeGoTestImports(clean, code); ok {
+		code = norm
+	}
+	if normPaths, ok := contracts.NormalizeGoTestPaths(clean, code); ok {
+		code = normPaths
+	}
+	if err := contracts.ValidateGoTest(clean, code); err != nil {
+		return false, formatGoTestRejection(targetToolPath, err)
+	}
+	absPath := filepath.Join(workspaceRoot, filepath.FromSlash(clean))
+	if err := writeFile(absPath, []byte(code), 0o600); err != nil {
+		return false, err
+	}
+	fmt.Fprintf(os.Stderr, "gossoon: recovered Go test from assistant code block into %q\n", clean)
+	return true, nil
 }
 
 func withFinalInstruction(messages []inference.Message, instruction string) []inference.Message {
