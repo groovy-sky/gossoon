@@ -75,13 +75,13 @@ args=(
 )
 if [ -r /models/draft.gguf ]; then
   args+=(
-    "--model-draft" "/models/draft.gguf"
-    "--draft-max" "8"
-    "--draft-min" "1"
-    "--draft-p-min" "0.75"
-    "--threads-draft" "4"
-    "--cache-type-k-draft" "q8_0"
-    "--cache-type-v-draft" "q8_0"
+    "--spec-draft-model" "/models/draft.gguf"
+    "--spec-draft-n-max" "8"
+    "--spec-draft-n-min" "1"
+    "--spec-draft-p-min" "0.75"
+    "--spec-draft-threads" "4"
+    "--spec-draft-type-k" "q8_0"
+    "--spec-draft-type-v" "q8_0"
   )
 fi
 exec /usr/local/bin/llama-server "${args[@]}" "$@"

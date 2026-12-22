@@ -30,10 +30,11 @@ if [ "$pull_ok" != true ]; then
   exit 1
 fi
 
-container=$(docker run -d --rm -p 127.0.0.1:8080:8080 "$image")
+container=$(docker run -d -p 127.0.0.1:8080:8080 "$image")
 cleanup() {
   docker logs "$container" || true
   docker stop "$container" >/dev/null 2>&1 || true
+  docker rm -f "$container" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
