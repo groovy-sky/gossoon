@@ -1086,6 +1086,7 @@ func runPersistInitial(args []string) error {
 	controllerDigest := flags.String("controller-digest", "", "controller image digest")
 	issueNumber := flags.Int("issue-number", 0, "source issue number")
 	runURL := flags.String("run-url", "", "workflow run URL")
+	autoStart := flags.Bool("auto", false, "immediately transition to IMPLEMENTING so per-step runs start automatically")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -1102,6 +1103,7 @@ func runPersistInitial(args []string) error {
 		RuntimeDigest: *runtimeDigest, ModelDigest: *modelDigest,
 		ControllerDigest: *controllerDigest,
 		Repository:       os.Getenv("GITHUB_REPOSITORY"), IssueNumber: *issueNumber, RunURL: *runURL,
+		AutoStart: *autoStart,
 	})
 	if err != nil {
 		return err
@@ -1117,8 +1119,9 @@ func runPersistWork(args []string) error {
 	jobGUID := flags.String("job-guid", "", "job GUID")
 	expectedSHA := flags.String("expected-state-sha", "", "state ref SHA")
 	proposalPath := flags.String("proposal", "", "controller-generated proposal JSON")
-	evidencePath := flags.String("evidence", "", "final verification evidence JSON")
+	evidencePath := flags.String("evidence", "", "verification evidence JSON")
 	runURL := flags.String("run-url", "", "workflow run URL")
+	step := flags.Int("step", 0, "optional 1-based contract step to persist (0 persists all steps as final)")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -1133,6 +1136,7 @@ func runPersistWork(args []string) error {
 		JobGUID: *jobGUID, ExpectedStateSHA: *expectedSHA,
 		ProposalPath: *proposalPath, EvidencePath: *evidencePath,
 		Actor: os.Getenv("GITHUB_ACTOR"), RunURL: *runURL,
+		Step: *step,
 	})
 	if err != nil {
 		return err

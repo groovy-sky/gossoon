@@ -90,8 +90,75 @@ func TestResolveApprovedRequiresMatchingState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !result.Proceed || result.Action != "work" || result.StateSHA != "state-sha" {
+	if !result.Proceed || result.Action != "work" || result.StateSHA != "state-sha" || result.Step != 1 {
 		t.Fatalf("result = %+v", result)
+	}
+}
+
+func TestResolveStatePushTriggersNextStepAndIgnoresOtherPhases(t *testing.T) {
+	guid, _ := state.IssueGUID("owner/repo", 12)
+	makePushEvent := func(after string) Event {
+		return Event{
+			Ref:   "refs/heads/gossoon/state/" + guid,
+			After: after,
+			Repository: struct {
+				FullName string `json:"full_name"`
+			}{FullName: "owner/repo"},
+		}
+	}
+
+	checkpoint, _ := state.New("issue-12", guid, "main-sha")
+	checkpoint.IssueNumber = 12
+	checkpoint.Phase = state.Implementing
+	checkpoint.Step = 1
+	checkpoint.TotalSteps = 3
+	stateSHA := "1111111111111111111111111111111111111111"
+
+	currentPhase := state.Implementing
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/owner/repo/issues/12":
+			_ = json.NewEncoder(w).Encode(map[string]any{"number": 12, "state": "open"})
+		case "/repos/owner/repo/git/ref/heads/gossoon/state/" + guid:
+			_ = json.NewEncoder(w).Encode(map[string]any{"object": map[string]any{"sha": stateSHA}})
+		case "/repos/owner/repo/contents/state.json":
+			cp := *checkpoint
+			cp.Phase = currentPhase
+			data, _ := json.Marshal(cp)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"encoding": "base64",
+				"content":  base64.StdEncoding.EncodeToString(data),
+			})
+		default:
+			t.Errorf("unexpected %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	client := gh.Client{
+		Owner: "owner", Repository: "repo", Token: "token",
+		BaseURL: server.URL, HTTPClient: server.Client(),
+	}
+
+	// IMPLEMENTING with step 1/3 triggers step 2.
+	res, err := Resolve(context.Background(), client, makePushEvent(stateSHA), "agent", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Proceed || res.Action != "work" || res.Step != 2 || res.IssueNumber != 12 {
+		t.Fatalf("unexpected push resolution: %+v", res)
+	}
+
+	// AWAITING_APPROVAL and COMPLETE are no-ops.
+	for _, phase := range []state.Phase{state.AwaitingApproval, state.Complete} {
+		currentPhase = phase
+		res, err = Resolve(context.Background(), client, makePushEvent(stateSHA), "agent", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Proceed {
+			t.Fatalf("phase %s should not trigger work: %+v", phase, res)
+		}
 	}
 }
 

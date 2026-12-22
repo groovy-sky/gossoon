@@ -34,6 +34,7 @@ type PersistInitialOptions struct {
 	Repository       string
 	IssueNumber      int
 	RunURL           string
+	AutoStart        bool
 }
 
 func PersistInitial(ctx context.Context, client gh.Client, options PersistInitialOptions) (string, error) {
@@ -186,6 +187,14 @@ func PersistInitial(ctx context.Context, client gh.Client, options PersistInitia
 		return "", err
 	}
 	checkpoint.NextAction = "await maintainer approval"
+	initialLabel := "gossoon:awaiting-approval"
+	if options.AutoStart {
+		if err := checkpoint.Advance("approve", "", limits, time.Now()); err != nil {
+			return "", err
+		}
+		checkpoint.NextAction = fmt.Sprintf("implement step 1 of %d", checkpoint.TotalSteps)
+		initialLabel = "gossoon:in-progress"
+	}
 	if err := checkpoint.Validate(); err != nil {
 		return "", err
 	}
@@ -238,7 +247,7 @@ func PersistInitial(ctx context.Context, client gh.Client, options PersistInitia
 	}
 	if checkpoint.IssueNumber > 0 {
 		if err := signalIssue(ctx, client, *checkpoint, commitSHA, options.RunURL,
-			"gossoon:awaiting-approval", &contract); err != nil {
+			initialLabel, &contract); err != nil {
 			return "", err
 		}
 	}
@@ -254,6 +263,7 @@ type PersistWorkOptions struct {
 	EvidencePath     string
 	Actor            string
 	RunURL           string
+	Step             int
 }
 
 func PersistWork(ctx context.Context, client gh.Client, options PersistWorkOptions) (string, error) {
@@ -277,8 +287,24 @@ func PersistWork(ctx context.Context, client gh.Client, options PersistWorkOptio
 	if err := config.Decode(stateData, &checkpoint); err != nil {
 		return "", err
 	}
-	if checkpoint.JobGUID != options.JobGUID || checkpoint.Phase != state.AwaitingApproval {
-		return "", fmt.Errorf("state %s is not awaiting maintainer approval", checkpoint.Phase)
+	if checkpoint.JobGUID != options.JobGUID {
+		return "", fmt.Errorf("state job_guid %q does not match %q", checkpoint.JobGUID, options.JobGUID)
+	}
+	if options.Step < 0 || (options.Step > 0 && options.Step > checkpoint.TotalSteps) {
+		return "", fmt.Errorf("invalid step %d for total_steps %d", options.Step, checkpoint.TotalSteps)
+	}
+	if options.Step == 0 {
+		if checkpoint.Phase != state.AwaitingApproval {
+			return "", fmt.Errorf("state %s is not awaiting maintainer approval", checkpoint.Phase)
+		}
+	} else {
+		if options.Step != checkpoint.Step+1 {
+			return "", fmt.Errorf("expected next step %d, got %d", checkpoint.Step+1, options.Step)
+		}
+		validPhase := checkpoint.Phase == state.Implementing || (options.Step == 1 && checkpoint.Phase == state.AwaitingApproval)
+		if !validPhase {
+			return "", fmt.Errorf("state %s cannot persist step %d", checkpoint.Phase, options.Step)
+		}
 	}
 	mainRef, err := client.Ref(ctx, "main")
 	if err != nil {
@@ -337,15 +363,15 @@ func PersistWork(ctx context.Context, client gh.Client, options PersistWorkOptio
 	if proposal.Status != "ready_for_verification" {
 		return "", fmt.Errorf("proposal status %q is not ready", proposal.Status)
 	}
-	if err := validateFinalProposal(proposal, contract, checkpoint.CandidateRevision, options.CandidateRoot); err != nil {
+	if err := validateStepProposal(proposal, contract, options.Step, checkpoint.CandidateRevision, options.CandidateRoot); err != nil {
 		return "", err
 	}
 	report, err := readEvidence(options.EvidencePath)
 	if err != nil {
 		return "", err
 	}
-	if report.TaskID != task.TaskID || report.Step != 0 {
-		return "", fmt.Errorf("final evidence does not bind task %q step 0", task.TaskID)
+	if report.TaskID != task.TaskID || report.Step != options.Step {
+		return "", fmt.Errorf("verification evidence does not bind task %q step %d", task.TaskID, options.Step)
 	}
 	treeHash, err := evidence.HashTree(options.CandidateRoot)
 	if err != nil {
@@ -355,7 +381,7 @@ func PersistWork(ctx context.Context, client gh.Client, options PersistWorkOptio
 		return "", err
 	}
 	if !report.Passed {
-		return "", fmt.Errorf("final verification did not pass")
+		return "", fmt.Errorf("verification did not pass")
 	}
 	if err := compareProtectedTrees(options.ControlRoot, options.CandidateRoot, assets.Protected); err != nil {
 		return "", err
@@ -380,8 +406,13 @@ func PersistWork(ctx context.Context, client gh.Client, options PersistWorkOptio
 		}
 		files = append(files, gh.File{Path: edit.FilePath, Content: content})
 	}
+	isFinalStep := options.Step == 0 || options.Step == checkpoint.TotalSteps
+	candidateCommitMsg := "gossoon: complete " + checkpoint.TaskID
+	if !isFinalStep {
+		candidateCommitMsg = fmt.Sprintf("gossoon: complete step %d/%d for %s", options.Step, checkpoint.TotalSteps, checkpoint.TaskID)
+	}
 	candidateSHA, err := client.CommitFiles(ctx, checkpoint.CandidateBranch, checkpoint.CandidateRevision,
-		"gossoon: complete "+checkpoint.TaskID, files)
+		candidateCommitMsg, files)
 	if err != nil {
 		return "", err
 	}
@@ -390,22 +421,39 @@ func PersistWork(ctx context.Context, client gh.Client, options PersistWorkOptio
 		MaxAttemptsPerStep:   assets.Limits.MaxAttemptsPerStep,
 		MaxContractRevisions: assets.Limits.MaxContractRevisions,
 	}
-	if err := checkpoint.Advance("approve", "", limits, time.Now()); err != nil {
-		return "", err
+	now := time.Now()
+	if checkpoint.Phase == state.AwaitingApproval {
+		if err := checkpoint.Advance("approve", "", limits, now); err != nil {
+			return "", err
+		}
+		if len(checkpoint.History) > 0 {
+			checkpoint.History[len(checkpoint.History)-1].Actor = options.Actor
+		}
 	}
-	if len(checkpoint.History) > 0 {
-		checkpoint.History[len(checkpoint.History)-1].Actor = options.Actor
+	proposalArtifactPath := "proposals/final.json"
+	evidenceArtifactPath := "evidence/final.json"
+	stateCommitMsg := "gossoon: persist completed work"
+	if isFinalStep {
+		if err := checkpoint.Advance("verification_ready", evidenceArtifactPath, limits, now); err != nil {
+			return "", err
+		}
+		if err := checkpoint.Advance("checks_passed", evidenceArtifactPath, limits, now); err != nil {
+			return "", err
+		}
+		checkpoint.Step = checkpoint.TotalSteps
+		checkpoint.NextAction = "human review and merge the pull request"
+	} else {
+		proposalArtifactPath = fmt.Sprintf("proposals/step-%02d.json", options.Step)
+		evidenceArtifactPath = fmt.Sprintf("evidence/step-%02d.json", options.Step)
+		stateCommitMsg = fmt.Sprintf("gossoon: persist step %d/%d", options.Step, checkpoint.TotalSteps)
+		if err := checkpoint.Advance("step_passed", evidenceArtifactPath, limits, now); err != nil {
+			return "", err
+		}
+		checkpoint.Step = options.Step
+		checkpoint.NextAction = fmt.Sprintf("implement step %d of %d", options.Step+1, checkpoint.TotalSteps)
 	}
-	if err := checkpoint.Advance("verification_ready", "evidence/final.json", limits, time.Now()); err != nil {
-		return "", err
-	}
-	if err := checkpoint.Advance("checks_passed", "evidence/final.json", limits, time.Now()); err != nil {
-		return "", err
-	}
-	checkpoint.Step = checkpoint.TotalSteps
 	checkpoint.AttemptCount = 1
 	checkpoint.CandidateRevision = candidateSHA
-	checkpoint.NextAction = "human review and merge the pull request"
 	updatedState, err := json.MarshalIndent(checkpoint, "", "  ")
 	if err != nil {
 		return "", err
@@ -419,16 +467,16 @@ func PersistWork(ctx context.Context, client gh.Client, options PersistWorkOptio
 		return "", err
 	}
 	stateSHA, err := client.CommitFiles(ctx, stateBranch, options.ExpectedStateSHA,
-		"gossoon: persist completed work", []gh.File{
+		stateCommitMsg, []gh.File{
 			{Path: "state.json", Content: append(updatedState, '\n')},
 			{Path: "PLAN.md", Content: []byte(renderStatePlan(checkpoint))},
-			{Path: "proposals/final.json", Content: proposalData},
-			{Path: "evidence/final.json", Content: evidenceData},
+			{Path: proposalArtifactPath, Content: proposalData},
+			{Path: evidenceArtifactPath, Content: evidenceData},
 		})
 	if err != nil {
 		return "", err
 	}
-	if checkpoint.IssueNumber > 0 {
+	if isFinalStep && checkpoint.IssueNumber > 0 {
 		_, err := client.CreatePullRequest(ctx, checkpoint.CandidateBranch,
 			"Gossoon: complete "+checkpoint.TaskID,
 			fmt.Sprintf("Closes #%d\n\nAutomated implementation for `%s`.", checkpoint.IssueNumber, checkpoint.TaskID))
@@ -444,13 +492,24 @@ func PersistWork(ctx context.Context, client gh.Client, options PersistWorkOptio
 
 func validateFinalProposal(proposal contracts.DoerResult, contract contracts.Contract,
 	baseRevision, candidateRoot string) error {
+	return validateStepProposal(proposal, contract, 0, baseRevision, candidateRoot)
+}
+
+func validateStepProposal(proposal contracts.DoerResult, contract contracts.Contract,
+	step int, baseRevision, candidateRoot string) error {
 	if !sameSet(proposal.CheckIDs, activationChecks(contract)) {
 		return fmt.Errorf("proposal checks do not match the frozen contract")
 	}
 	allowed := map[string]bool{}
-	for _, step := range contract.Steps {
-		for _, editable := range step.EditablePaths {
+	if step > 0 && step <= len(contract.Steps) {
+		for _, editable := range contract.Steps[step-1].EditablePaths {
 			allowed[editable] = true
+		}
+	} else {
+		for _, s := range contract.Steps {
+			for _, editable := range s.EditablePaths {
+				allowed[editable] = true
+			}
 		}
 	}
 	frozen := map[string]bool{}

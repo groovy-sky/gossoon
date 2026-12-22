@@ -194,6 +194,8 @@ func nextPhase(s *State, event string, limits Limits) (Phase, error) {
 		}
 	case Implementing:
 		switch event {
+		case "step_passed":
+			return Implementing, nil
 		case "verification_ready":
 			return Verifying, nil
 		}

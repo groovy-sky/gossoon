@@ -14,6 +14,8 @@ import (
 
 type Event struct {
 	Action     string `json:"action"`
+	Ref        string `json:"ref"`
+	After      string `json:"after"`
 	Issue      Issue  `json:"issue"`
 	Label      Label  `json:"label"`
 	Sender     User   `json:"sender"`

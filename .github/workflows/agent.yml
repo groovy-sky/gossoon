@@ -1,21 +1,24 @@
 name: Gossoon agent
-run-name: "Agent #${{ github.event.issue.number }} (${{ github.event.label.name }})"
+run-name: ${{ github.event_name == 'push' && format('Agent step ({0})', github.ref_name) || format('Agent #{0} ({1})', github.event.issue.number, github.event.label.name) }}
 
 on:
   issues:
     types: [labeled]
+  push:
+    branches:
+      - 'gossoon/state/**'
 
 permissions:
   contents: read
   issues: read
 
 concurrency:
-  group: ${{ (github.event.label.name == 'gossoon:plan' || github.event.label.name == 'gossoon:auto' || github.event.label.name == 'gossoon:approved') && format('gossoon-issue-{0}', github.event.issue.number) || format('gossoon-event-{0}', github.run_id) }}
+  group: ${{ github.event_name == 'push' && format('gossoon-state-{0}', github.ref_name) || ((github.event.label.name == 'gossoon:plan' || github.event.label.name == 'gossoon:auto' || github.event.label.name == 'gossoon:approved') && format('gossoon-issue-{0}', github.event.issue.number) || format('gossoon-event-{0}', github.run_id)) }}
   cancel-in-progress: false
 
 jobs:
   resolve:
-    if: github.event.issue.state == 'open' && (github.event.label.name == 'gossoon:plan' || github.event.label.name == 'gossoon:auto' || github.event.label.name == 'gossoon:approved')
+    if: github.event_name == 'push' || (github.event.issue.state == 'open' && (github.event.label.name == 'gossoon:plan' || github.event.label.name == 'gossoon:auto' || github.event.label.name == 'gossoon:approved'))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -28,6 +31,7 @@ jobs:
       job_guid: ${{ steps.resolve.outputs.job_guid }}
       state_sha: ${{ steps.resolve.outputs.state_sha }}
       issue_number: ${{ steps.resolve.outputs.issue_number }}
+      step: ${{ steps.resolve.outputs.step }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -73,6 +77,7 @@ jobs:
           TASK_ID: ${{ needs.resolve.outputs.task_id }}
           JOB_GUID: ${{ needs.resolve.outputs.job_guid }}
           STATE_SHA: ${{ needs.resolve.outputs.state_sha }}
+          STEP: ${{ needs.resolve.outputs.step }}
         working-directory: control
         run: |
           mkdir -p artifacts
@@ -85,21 +90,19 @@ jobs:
               --out artifacts/task-source.json
             cp artifacts/task-source.json artifacts/task.json
             cp -a workspace "$RUNNER_TEMP/planner-workspace"
-            if [ "$ACTION" = auto ]; then
-              git init "$GITHUB_WORKSPACE/candidate"
-              git -C "$GITHUB_WORKSPACE/candidate" fetch --depth=1 \
-                "https://github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA"
-              git -C "$GITHUB_WORKSPACE/candidate" checkout --detach "$GITHUB_SHA"
-              mkdir -p "$RUNNER_TEMP/work-candidate"
-              cp -a "$GITHUB_WORKSPACE/candidate/." "$RUNNER_TEMP/work-candidate/"
-            fi
             echo "candidate_sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
           else
+            main_sha=$(git rev-parse HEAD)
             test "$(git -C "$GITHUB_WORKSPACE/state" rev-parse HEAD)" = "$STATE_SHA"
             test "$(jq -r .task_id "$GITHUB_WORKSPACE/state/state.json")" = "$TASK_ID"
             test "$(jq -r .job_guid "$GITHUB_WORKSPACE/state/state.json")" = "$JOB_GUID"
-            test "$(jq -r .phase "$GITHUB_WORKSPACE/state/state.json")" = AWAITING_APPROVAL
-            test "$(jq -r .source_revision "$GITHUB_WORKSPACE/state/state.json")" = "$GITHUB_SHA"
+            phase=$(jq -r .phase "$GITHUB_WORKSPACE/state/state.json")
+            test "$phase" = AWAITING_APPROVAL || test "$phase" = IMPLEMENTING
+            test "$(jq -r .source_revision "$GITHUB_WORKSPACE/state/state.json")" = "$main_sha"
+            if [ -n "$STEP" ] && [ "$STEP" -gt 0 ]; then
+              state_step=$(jq -r .step "$GITHUB_WORKSPACE/state/state.json")
+              test "$((state_step + 1))" = "$STEP"
+            fi
             cp "$GITHUB_WORKSPACE/state/requirements.json" artifacts/task.json
             cp "$GITHUB_WORKSPACE/state/task-source.json" artifacts/task-source.json
             cp "$GITHUB_WORKSPACE/state/contract.json" artifacts/contract.json
@@ -123,6 +126,7 @@ jobs:
         id: orchestrate
         env:
           ACTION: ${{ needs.resolve.outputs.action }}
+          STEP: ${{ needs.resolve.outputs.step }}
           MODEL_IMAGE: ${{ vars.GOSSOON_QWEN_IMAGE }}
           VERIFIER_IMAGE: ${{ vars.GOSSOON_VERIFIER_IMAGE }}
           CANDIDATE_SHA: ${{ steps.prepare.outputs.candidate_sha }}
@@ -144,8 +148,7 @@ jobs:
               --artifacts artifacts \
               --run-guid "$RUN_GUID" \
               --job-guid "$JOB_GUID"
-          fi
-          if [ "$ACTION" = work ] || [ "$ACTION" = auto ]; then
+          else
             go run ./cmd/gossoon work \
               --root . --task artifacts/task.json \
               --contract artifacts/contract.json \
@@ -155,6 +158,7 @@ jobs:
               --verifier-image "$VERIFIER_IMAGE" \
               --artifacts artifacts \
               --run-guid "$RUN_GUID" \
+              --step "${STEP:-0}" \
               --out artifacts/proposal.json
           fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -183,25 +187,13 @@ jobs:
       candidate_sha: ${{ needs.infer.outputs.candidate_sha }}
       check_ids: go-test,go-vet,module-tidy-check
       task_id: ${{ needs.resolve.outputs.task_id }}
-      step: "0"
+      step: ${{ needs.resolve.outputs.step || '0' }}
       evidence_name: evidence
       apply_proposal: ${{ needs.resolve.outputs.action == 'work' }}
 
-  verify_work:
-    if: needs.resolve.outputs.proceed == 'true' && needs.resolve.outputs.action == 'auto'
-    needs: [resolve, infer]
-    uses: ./.github/workflows/verify-candidate.yml
-    with:
-      candidate_sha: ${{ needs.infer.outputs.candidate_sha }}
-      check_ids: go-test,go-vet,module-tidy-check
-      task_id: ${{ needs.resolve.outputs.task_id }}
-      step: "0"
-      evidence_name: work-evidence
-      apply_proposal: true
-
   persist:
-    if: ${{ always() && !cancelled() && needs.resolve.result == 'success' && needs.resolve.outputs.proceed == 'true' && needs.infer.result == 'success' && needs.verify.result == 'success' && (needs.resolve.outputs.action != 'auto' || needs.verify_work.result == 'success') }}
-    needs: [resolve, infer, verify, verify_work]
+    if: ${{ needs.resolve.outputs.proceed == 'true' }}
+    needs: [resolve, infer, verify]
     runs-on: ubuntu-24.04
     environment: gossoon-persist
     timeout-minutes: 20
@@ -222,15 +214,11 @@ jobs:
         with:
           name: evidence
           path: evidence
-      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
-        if: needs.resolve.outputs.action == 'auto'
-        with:
-          name: work-evidence
-          path: work-evidence
       - name: Prepare verified candidate
-        if: needs.resolve.outputs.action == 'work' || needs.resolve.outputs.action == 'auto'
+        if: needs.resolve.outputs.action == 'work'
         env:
           CANDIDATE_SHA: ${{ needs.infer.outputs.candidate_sha }}
+          STEP: ${{ needs.resolve.outputs.step }}
         working-directory: control
         run: |
           git init "$GITHUB_WORKSPACE/candidate"
@@ -242,11 +230,12 @@ jobs:
             --proposal "$GITHUB_WORKSPACE/artifacts/proposal.json" \
             --task "$GITHUB_WORKSPACE/artifacts/task.json" \
             --contract "$GITHUB_WORKSPACE/artifacts/contract.json" \
-            --step 0 --expected-revision "$CANDIDATE_SHA" \
+            --step "${STEP:-0}" --expected-revision "$CANDIDATE_SHA" \
             --actual-revision "$CANDIDATE_SHA"
           go run ./cmd/gossoon materialize-acceptance \
             --contract "$GITHUB_WORKSPACE/artifacts/contract.json" \
-            --root "$GITHUB_WORKSPACE/candidate"
+            --root "$GITHUB_WORKSPACE/candidate" \
+            --through-step "${STEP:-0}"
       - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
         id: app-token
         with:
@@ -258,6 +247,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           ACTION: ${{ needs.resolve.outputs.action }}
+          STEP: ${{ needs.resolve.outputs.step }}
           JOB_GUID: ${{ needs.resolve.outputs.job_guid }}
           ISSUE_NUMBER: ${{ needs.resolve.outputs.issue_number }}
           EXPECTED_STATE_SHA: ${{ needs.resolve.outputs.state_sha }}
@@ -273,7 +263,11 @@ jobs:
           docker pull "$CONTROLLER_IMAGE"
           controller_digest=$(docker image inspect --format='{{index .RepoDigests 0}}' "$CONTROLLER_IMAGE")
           if [ "$ACTION" = start ] || [ "$ACTION" = auto ]; then
-            initial_state_sha=$(docker run --rm \
+            auto_flag=""
+            if [ "$ACTION" = auto ]; then
+              auto_flag="--auto"
+            fi
+            docker run --rm \
               --env GH_TOKEN --env GITHUB_REPOSITORY --env GITHUB_ACTOR \
               --volume "$GITHUB_WORKSPACE/control:/control:ro" \
               --volume "$GITHUB_WORKSPACE/artifacts:/artifacts:ro" \
@@ -291,23 +285,15 @@ jobs:
               --runtime-digest "$RUNTIME_IMAGE" \
               --model-digest "$MODEL_IMAGE" \
               --controller-digest "$controller_digest" \
-              --run-url "$RUN_URL")
-            echo "$initial_state_sha"
-            if [ "$ACTION" = auto ]; then
-              EXPECTED_STATE_SHA="$initial_state_sha"
-            fi
-          fi
-          if [ "$ACTION" = work ] || [ "$ACTION" = auto ]; then
-            work_evidence_dir="$GITHUB_WORKSPACE/evidence"
-            if [ "$ACTION" = auto ]; then
-              work_evidence_dir="$GITHUB_WORKSPACE/work-evidence"
-            fi
+              --run-url "$RUN_URL" \
+              $auto_flag
+          else
             docker run --rm \
               --env GH_TOKEN --env GITHUB_REPOSITORY --env GITHUB_ACTOR \
               --volume "$GITHUB_WORKSPACE/control:/control:ro" \
               --volume "$GITHUB_WORKSPACE/candidate:/candidate:ro" \
               --volume "$GITHUB_WORKSPACE/artifacts:/artifacts:ro" \
-              --volume "$work_evidence_dir:/evidence:ro" \
+              --volume "$GITHUB_WORKSPACE/evidence:/evidence:ro" \
               "$CONTROLLER_IMAGE" persist-work \
               --control-root /control \
               --candidate-root /candidate \
@@ -315,5 +301,6 @@ jobs:
               --expected-state-sha "$EXPECTED_STATE_SHA" \
               --proposal /artifacts/proposal.json \
               --evidence /evidence/evidence.json \
+              --step "${STEP:-0}" \
               --run-url "$RUN_URL"
           fi

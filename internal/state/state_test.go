@@ -38,7 +38,7 @@ func TestStateCompletesOnlyAfterVerification(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Unix(1, 0)
-	for _, event := range []string{"plan_ready", "approve", "verification_ready", "checks_passed"} {
+	for _, event := range []string{"plan_ready", "approve", "step_passed", "verification_ready", "checks_passed"} {
 		if err := checkpoint.Advance(event, "", testLimits(), now); err != nil {
 			t.Fatal(err)
 		}

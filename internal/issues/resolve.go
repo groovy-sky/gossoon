@@ -17,10 +17,14 @@ type Resolution struct {
 	JobGUID     string `json:"job_guid,omitempty"`
 	StateSHA    string `json:"state_sha,omitempty"`
 	IssueNumber int    `json:"issue_number,omitempty"`
+	Step        int    `json:"step,omitempty"`
 	Reason      string `json:"reason,omitempty"`
 }
 
 func Resolve(ctx context.Context, client gh.Client, event Event, workflow string, roles []string) (Resolution, error) {
+	if strings.HasPrefix(event.Ref, "refs/heads/gossoon/state/") {
+		return resolveStatePush(ctx, client, event, workflow)
+	}
 	result := Resolution{IssueNumber: event.Issue.Number}
 	expectedPhase := state.Phase("")
 	requiresApprovalRole := false
@@ -116,7 +120,74 @@ func Resolve(ctx context.Context, client gh.Client, event Event, workflow string
 		result.Reason = fmt.Sprintf("label expects %s, state is %s", expectedPhase, checkpoint.Phase)
 		return result, nil
 	}
+	result.Step = checkpoint.Step + 1
 	result.Proceed = true
+	return result, nil
+}
+
+func resolveStatePush(ctx context.Context, client gh.Client, event Event, workflow string) (Resolution, error) {
+	var result Resolution
+	if workflow != "agent" {
+		result.Reason = "state push is only handled by agent workflow"
+		return result, nil
+	}
+	if event.Repository.FullName != client.Owner+"/"+client.Repository {
+		return result, fmt.Errorf("event repository %q does not match GitHub repository %s/%s",
+			event.Repository.FullName, client.Owner, client.Repository)
+	}
+	if event.After == "" || event.After == strings.Repeat("0", 40) {
+		result.Reason = "state branch deleted"
+		return result, nil
+	}
+	jobGUID := strings.TrimPrefix(event.Ref, "refs/heads/gossoon/state/")
+	branch := "gossoon/state/" + jobGUID
+	ref, err := client.Ref(ctx, branch)
+	if err != nil {
+		return result, err
+	}
+	if ref.Object.SHA != event.After {
+		result.Reason = "state push superseded by newer commit"
+		return result, nil
+	}
+	data, err := client.FileAtRef(ctx, ref.Object.SHA, "state.json")
+	if err != nil {
+		return result, err
+	}
+	var checkpoint state.State
+	if err := config.Decode(data, &checkpoint); err != nil {
+		return result, err
+	}
+	if err := checkpoint.Validate(); err != nil {
+		return result, err
+	}
+	if checkpoint.JobGUID != jobGUID {
+		return result, fmt.Errorf("state job_guid %q does not match branch %q", checkpoint.JobGUID, jobGUID)
+	}
+	if checkpoint.Phase != state.Implementing {
+		result.Reason = fmt.Sprintf("state phase %s does not trigger step execution", checkpoint.Phase)
+		return result, nil
+	}
+	if checkpoint.TotalSteps <= 0 || checkpoint.Step >= checkpoint.TotalSteps {
+		result.Reason = "all contract steps are already completed"
+		return result, nil
+	}
+	if checkpoint.IssueNumber > 0 {
+		issue, err := client.GetIssue(ctx, checkpoint.IssueNumber)
+		if err != nil {
+			return result, err
+		}
+		if issue.State != "open" {
+			result.Reason = "issue is closed"
+			return result, nil
+		}
+	}
+	result.Proceed = true
+	result.Action = "work"
+	result.TaskID = checkpoint.TaskID
+	result.JobGUID = checkpoint.JobGUID
+	result.StateSHA = ref.Object.SHA
+	result.IssueNumber = checkpoint.IssueNumber
+	result.Step = checkpoint.Step + 1
 	return result, nil
 }
 
@@ -128,6 +199,7 @@ func (r Resolution) Outputs() string {
 		"job_guid=" + r.JobGUID,
 		"state_sha=" + r.StateSHA,
 		"issue_number=" + fmt.Sprint(r.IssueNumber),
+		"step=" + fmt.Sprint(r.Step),
 		"reason=" + strings.ReplaceAll(r.Reason, "\n", " "),
 	}
 	return strings.Join(values, "\n") + "\n"

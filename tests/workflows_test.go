@@ -484,6 +484,7 @@ func TestAgentWorkflowsPreservePrivilegeBoundaries(t *testing.T) {
 	data := read(t, filepath.Join(root, ".github", "workflows", "agent.yml"))
 	for _, required := range []string{
 		"issues:\n    types: [labeled]",
+		"gossoon/state/**",
 		"resolve:",
 		"resolve-issue",
 		"--workflow agent",
@@ -493,6 +494,7 @@ func TestAgentWorkflowsPreservePrivilegeBoundaries(t *testing.T) {
 		"persist-credentials: false",
 		"go run ./cmd/gossoon plan",
 		"go run ./cmd/gossoon work",
+		"--step",
 		"persist-initial",
 		"persist-work",
 	} {

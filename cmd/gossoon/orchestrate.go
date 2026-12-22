@@ -259,6 +259,7 @@ func runWork(args []string) error {
 	verifierImage := flags.String("verifier-image", "", "GHCR verifier image")
 	outputDir := flags.String("artifacts", "artifacts", "artifact output directory")
 	runGUID := flags.String("run-guid", "", "optional per-run GUID subfolder under artifacts/runs/<guid> for intermediate results")
+	stepFlag := flags.Int("step", 0, "optional 1-based contract step to implement (0 runs all steps)")
 	proposalPath := flags.String("out", "artifacts/proposal.json", "proposal output")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -323,7 +324,16 @@ func runWork(args []string) error {
 		frozen[test.Path] = test.Content
 		frozenToolPaths[stripWorkspacePrefix(test.Path)] = true
 	}
-	for i, step := range contract.Steps {
+	if *stepFlag < 0 || *stepFlag > len(contract.Steps) {
+		return fmt.Errorf("invalid step %d for contract with %d steps", *stepFlag, len(contract.Steps))
+	}
+	startIdx, endIdx := 0, len(contract.Steps)
+	if *stepFlag > 0 {
+		startIdx = *stepFlag - 1
+		endIdx = *stepFlag
+	}
+	for i := startIdx; i < endIdx; i++ {
+		step := contract.Steps[i]
 		stepNumber := i + 1
 		if err := unlockAcceptanceFiles(*candidateRoot, contract); err != nil {
 			return err
@@ -484,9 +494,13 @@ func runWork(args []string) error {
 	if len(edits) == 0 {
 		return fmt.Errorf("work produced no candidate edits")
 	}
+	summary := "implemented all approved contract steps"
+	if *stepFlag > 0 {
+		summary = fmt.Sprintf("implemented approved contract step %d of %d", *stepFlag, len(contract.Steps))
+	}
 	return writeJSONFile(*proposalPath, contracts.DoerResult{
 		Status:   "ready_for_verification",
-		Summary:  "implemented all approved contract steps",
+		Summary:  summary,
 		Edits:    edits,
 		CheckIDs: verification.IDs(),
 	})
