@@ -506,3 +506,36 @@ func TestMoveLeft(t *testing.T) {
 		t.Fatalf("expected unimplemented package-local symbols to be allowed during planning, got err=%v", err)
 	}
 }
+
+func TestNormalizeGoTestPathsRewritesPackageRelativeLiterals(t *testing.T) {
+	src := `package tetris
+
+import (
+	"os"
+	"testing"
+)
+
+func TestLayout(t *testing.T) {
+	if _, err := os.Stat("./tetris"); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"tetris/game", "workspace/tetris/README.md"} {
+		if _, err := os.Stat(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+`
+	normalized, ok := NormalizeGoTestPaths("workspace/tetris/step_01_test.go", src)
+	if !ok {
+		t.Fatal("expected NormalizeGoTestPaths to rewrite CWD-mismatched paths")
+	}
+	for _, want := range []string{`os.Stat(".")`, `"game"`, `"README.md"`} {
+		if !strings.Contains(normalized, want) {
+			t.Fatalf("normalized test missing %q:\n%s", want, normalized)
+		}
+	}
+	if err := ValidateGoTest("workspace/tetris/step_01_test.go", normalized); err != nil {
+		t.Fatalf("normalized test should pass ValidateGoTest, got err=%v\n%s", err, normalized)
+	}
+}

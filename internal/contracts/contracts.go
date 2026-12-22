@@ -650,6 +650,51 @@ func relativeTestPath(lit, pkgDir string) string {
 	return strings.TrimPrefix(cleaned, pkgDir+"/")
 }
 
+func isBadTestPath(lit, pkgDir string) bool {
+	cleaned := path.Clean(strings.ReplaceAll(lit, `\`, "/"))
+	if cleaned == "workspace" || strings.HasPrefix(cleaned, "workspace/") {
+		return true
+	}
+	if cleaned == pkgDir || strings.HasPrefix(cleaned, pkgDir+"/") {
+		return true
+	}
+	return false
+}
+
+// NormalizeGoTestPaths rewrites repository- or workspace-rooted filesystem path
+// literals in Go test files (such as "./tetris", "tetris/game", or
+// "workspace/tetris/README.md") into package-relative paths matching go test's
+// working directory.
+func NormalizeGoTestPaths(filename, content string) (string, bool) {
+	cleanName := strings.TrimPrefix(path.Clean(strings.ReplaceAll(filename, `\`, "/")), "workspace/")
+	pkgDir := path.Dir(cleanName)
+	if pkgDir == "." || pkgDir == "" || pkgDir == "/" {
+		return content, false
+	}
+	fset := token.NewFileSet()
+	parsed, err := parser.ParseFile(fset, filename, content, parser.ParseComments)
+	if err != nil {
+		return content, false
+	}
+	changed := false
+	visitTestFilePathLits(parsed, func(basic *ast.BasicLit) {
+		val, unquoteErr := strconv.Unquote(basic.Value)
+		if unquoteErr != nil || !isBadTestPath(val, pkgDir) {
+			return
+		}
+		basic.Value = strconv.Quote(relativeTestPath(val, pkgDir))
+		changed = true
+	})
+	if !changed {
+		return content, false
+	}
+	var buf bytes.Buffer
+	if err := format.Node(&buf, fset, parsed); err != nil {
+		return content, false
+	}
+	return buf.String(), true
+}
+
 // validateTestFilePaths rejects filesystem path literals in Go tests that
 // assume the repository root or /workspace as the working directory instead of
 // the package directory where `go test` runs.
@@ -660,34 +705,30 @@ func validateTestFilePaths(filename string, parsed *ast.File) error {
 		return nil
 	}
 
-	isBadPath := func(lit string) bool {
-		cleaned := path.Clean(strings.ReplaceAll(lit, `\`, "/"))
-		if cleaned == "workspace" || strings.HasPrefix(cleaned, "workspace/") {
-			return true
-		}
-		if cleaned == pkgDir || strings.HasPrefix(cleaned, pkgDir+"/") {
-			return true
-		}
-		return false
-	}
-
 	var firstErr error
-	checkLit := func(expr ast.Expr) {
+	visitTestFilePathLits(parsed, func(basic *ast.BasicLit) {
 		if firstErr != nil {
-			return
-		}
-		basic, ok := expr.(*ast.BasicLit)
-		if !ok || basic.Kind != token.STRING {
 			return
 		}
 		val, err := strconv.Unquote(basic.Value)
 		if err != nil {
 			return
 		}
-		if isBadPath(val) {
+		if isBadTestPath(val, pkgDir) {
 			firstErr = fmt.Errorf("test uses path %q, but go test runs inside %q; use %q instead (paths relative to the package directory)",
 				val, pkgDir, relativeTestPath(val, pkgDir))
 		}
+	})
+	return firstErr
+}
+
+func visitTestFilePathLits(parsed *ast.File, visit func(*ast.BasicLit)) {
+	checkLit := func(expr ast.Expr) {
+		basic, ok := expr.(*ast.BasicLit)
+		if !ok || basic.Kind != token.STRING {
+			return
+		}
+		visit(basic)
 	}
 
 	for _, decl := range parsed.Decls {
@@ -746,9 +787,6 @@ func validateTestFilePaths(filename string, parsed *ast.File) error {
 		}
 
 		ast.Inspect(fn.Body, func(n ast.Node) bool {
-			if firstErr != nil {
-				return false
-			}
 			call, ok := n.(*ast.CallExpr)
 			if !ok || len(call.Args) == 0 {
 				return true
@@ -774,11 +812,7 @@ func validateTestFilePaths(filename string, parsed *ast.File) error {
 			}
 			return true
 		})
-		if firstErr != nil {
-			return firstErr
-		}
 	}
-	return nil
 }
 
 var commonStdlibPackages = map[string]string{

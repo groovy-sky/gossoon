@@ -558,6 +558,11 @@ func normalizeMCPToolParams(
 					args["content"] = content
 					changed = true
 				}
+				if normalizedPaths, ok := contracts.NormalizeGoTestPaths(clean, content); ok {
+					content = normalizedPaths
+					args["content"] = content
+					changed = true
+				}
 				if err := contracts.ValidateGoTest(clean, content); err != nil {
 					return raw, loggedPath, formatGoTestRejection(target, err)
 				}
