@@ -10,6 +10,7 @@ import (
 	"go/token"
 	"go/types"
 	"path"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -639,8 +640,8 @@ func (c *unusedVarChecker) walkExpr(expr ast.Expr) {
 	}
 }
 
-// relativeTestPath maps a repository-rooted path literal to the equivalent path
-// relative to the package directory, for use in rejection feedback.
+// relativeTestPath maps a repository- or workspace-rooted path literal to the
+// exact relative path from pkgDir (where `go test` runs).
 func relativeTestPath(lit, pkgDir string) string {
 	cleaned := path.Clean(strings.ReplaceAll(lit, `\`, "/"))
 	cleaned = strings.TrimPrefix(cleaned, "/workspace/")
@@ -648,7 +649,11 @@ func relativeTestPath(lit, pkgDir string) string {
 	if cleaned == "/workspace" || cleaned == "workspace" || cleaned == pkgDir {
 		return "."
 	}
-	return strings.TrimPrefix(cleaned, pkgDir+"/")
+	rel, err := filepath.Rel(filepath.FromSlash(pkgDir), filepath.FromSlash(cleaned))
+	if err != nil {
+		return strings.TrimPrefix(cleaned, pkgDir+"/")
+	}
+	return filepath.ToSlash(rel)
 }
 
 func isBadTestPath(lit, pkgDir string) bool {
@@ -660,6 +665,10 @@ func isBadTestPath(lit, pkgDir string) bool {
 		return true
 	}
 	if cleaned == pkgDir || strings.HasPrefix(cleaned, pkgDir+"/") {
+		return true
+	}
+	topDir, _, hasSlash := strings.Cut(pkgDir, "/")
+	if hasSlash && topDir != "" && (cleaned == topDir || strings.HasPrefix(cleaned, topDir+"/")) {
 		return true
 	}
 	return false
@@ -746,6 +755,18 @@ func visitTestFilePathLits(parsed *ast.File, visit func(*ast.BasicLit)) {
 
 		ast.Inspect(fn.Body, func(n ast.Node) bool {
 			switch node := n.(type) {
+			case *ast.ValueSpec:
+				for i := 0; i < len(node.Names) && i < len(node.Values); i++ {
+					name := node.Names[i].Name
+					switch rhs := node.Values[i].(type) {
+					case *ast.BasicLit:
+						if rhs.Kind == token.STRING {
+							stringVars[name] = append(stringVars[name], rhs)
+						}
+					case *ast.CompositeLit:
+						sliceVars[name] = append(sliceVars[name], rhs.Elts...)
+					}
+				}
 			case *ast.AssignStmt:
 				for i := 0; i < len(node.Lhs) && i < len(node.Rhs); i++ {
 					ident, ok := node.Lhs[i].(*ast.Ident)

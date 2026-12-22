@@ -193,7 +193,7 @@ func PersistInitial(ctx context.Context, client gh.Client, options PersistInitia
 			return "", err
 		}
 		checkpoint.NextAction = fmt.Sprintf("implement step 1 of %d", checkpoint.TotalSteps)
-		initialLabel = "gossoon:in-progress"
+		initialLabel = "gossoon:step-1"
 	}
 	if err := checkpoint.Validate(); err != nil {
 		return "", err
@@ -476,15 +476,22 @@ func PersistWork(ctx context.Context, client gh.Client, options PersistWorkOptio
 	if err != nil {
 		return "", err
 	}
-	if isFinalStep && checkpoint.IssueNumber > 0 {
-		_, err := client.CreatePullRequest(ctx, checkpoint.CandidateBranch,
-			"Gossoon: complete "+checkpoint.TaskID,
-			fmt.Sprintf("Closes #%d\n\nAutomated implementation for `%s`.", checkpoint.IssueNumber, checkpoint.TaskID))
-		if err != nil {
-			return "", fmt.Errorf("create completion pull request: %w", err)
-		}
-		if err := signalIssue(ctx, client, checkpoint, stateSHA, options.RunURL, "gossoon:done", &contract); err != nil {
-			return "", err
+	if checkpoint.IssueNumber > 0 {
+		if isFinalStep {
+			_, err := client.CreatePullRequest(ctx, checkpoint.CandidateBranch,
+				"Gossoon: complete "+checkpoint.TaskID,
+				fmt.Sprintf("Closes #%d\n\nAutomated implementation for `%s`.", checkpoint.IssueNumber, checkpoint.TaskID))
+			if err != nil {
+				return "", fmt.Errorf("create completion pull request: %w", err)
+			}
+			if err := signalIssue(ctx, client, checkpoint, stateSHA, options.RunURL, "gossoon:done", &contract); err != nil {
+				return "", err
+			}
+		} else {
+			nextLabel := fmt.Sprintf("gossoon:step-%d", options.Step+1)
+			if err := signalIssue(ctx, client, checkpoint, stateSHA, options.RunURL, nextLabel, &contract); err != nil {
+				return "", err
+			}
 		}
 	}
 	return stateSHA, nil

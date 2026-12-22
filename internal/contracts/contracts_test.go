@@ -538,4 +538,34 @@ func TestLayout(t *testing.T) {
 	if err := ValidateGoTest("workspace/tetris/step_01_test.go", normalized); err != nil {
 		t.Fatalf("normalized test should pass ValidateGoTest, got err=%v\n%s", err, normalized)
 	}
+
+	nestedSrc := `package game
+
+import (
+	"os"
+	"testing"
+)
+
+func TestSiblingAndParent(t *testing.T) {
+	const readme = "/workspace/tetris/README.md"
+	if _, err := os.Stat(readme); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat("tetris/cmd/tetris"); err != nil {
+		t.Fatal(err)
+	}
+}
+`
+	nestedNorm, ok := NormalizeGoTestPaths("workspace/tetris/game/step_02_test.go", nestedSrc)
+	if !ok {
+		t.Fatal("expected nested package sibling/parent paths to be normalized")
+	}
+	for _, want := range []string{`"../README.md"`, `"../cmd/tetris"`} {
+		if !strings.Contains(nestedNorm, want) {
+			t.Fatalf("nested normalized test missing %q:\n%s", want, nestedNorm)
+		}
+	}
+	if err := ValidateGoTest("workspace/tetris/game/step_02_test.go", nestedNorm); err != nil {
+		t.Fatalf("nested normalized test should pass ValidateGoTest, got err=%v\n%s", err, nestedNorm)
+	}
 }

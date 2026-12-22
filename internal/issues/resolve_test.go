@@ -160,6 +160,27 @@ func TestResolveStatePushTriggersNextStepAndIgnoresOtherPhases(t *testing.T) {
 			t.Fatalf("phase %s should not trigger work: %+v", phase, res)
 		}
 	}
+
+	// gossoon:step-2 label from GitHub App bot triggers step 2; wrong step number is a no-op.
+	currentPhase = state.Implementing
+	botEvent := plannerEvent("gossoon:step-2")
+	botEvent.Sender = User{Login: "gossoon-controller[bot]"}
+	res, err = Resolve(context.Background(), client, botEvent, "agent", []string{"maintain", "admin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Proceed || res.Action != "work" || res.Step != 2 {
+		t.Fatalf("unexpected gossoon:step-2 resolution: %+v", res)
+	}
+	wrongStep := plannerEvent("gossoon:step-3")
+	wrongStep.Sender = User{Login: "gossoon-controller[bot]"}
+	res, err = Resolve(context.Background(), client, wrongStep, "agent", []string{"maintain", "admin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Proceed {
+		t.Fatalf("out-of-order gossoon:step-3 should not proceed: %+v", res)
+	}
 }
 
 func TestResolveUnrelatedLabelIsNoOp(t *testing.T) {

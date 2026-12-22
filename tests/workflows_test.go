@@ -484,7 +484,7 @@ func TestAgentWorkflowsPreservePrivilegeBoundaries(t *testing.T) {
 	data := read(t, filepath.Join(root, ".github", "workflows", "agent.yml"))
 	for _, required := range []string{
 		"issues:\n    types: [labeled]",
-		"gossoon/state/**",
+		"gossoon:step-",
 		"resolve:",
 		"resolve-issue",
 		"--workflow agent",

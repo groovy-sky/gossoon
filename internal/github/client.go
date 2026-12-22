@@ -66,10 +66,33 @@ const statusMarker = "<!-- gossoon-status -->"
 
 var PhaseLabels = []string{
 	"gossoon:plan",
+	"gossoon:auto",
 	"gossoon:awaiting-approval",
 	"gossoon:approved",
 	"gossoon:done",
 	"gossoon:blocked",
+}
+
+func IsPhaseLabel(label string) bool {
+	for _, candidate := range PhaseLabels {
+		if label == candidate {
+			return true
+		}
+	}
+	return isStepLabel(label)
+}
+
+func isStepLabel(label string) bool {
+	rest, ok := strings.CutPrefix(label, "gossoon:step-")
+	if !ok || rest == "" {
+		return false
+	}
+	for _, r := range rest {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return rest[0] != '0'
 }
 
 func (c Client) FileAtRef(ctx context.Context, ref, path string) ([]byte, error) {
@@ -284,25 +307,17 @@ func (c Client) UpsertStatusComment(ctx context.Context, issueNumber int, body s
 }
 
 func (c Client) SwapPhaseLabel(ctx context.Context, issueNumber int, target string) error {
-	allowed := map[string]bool{}
-	for _, label := range PhaseLabels {
-		allowed[label] = true
-	}
-	if !allowed[target] {
+	if !IsPhaseLabel(target) {
 		return fmt.Errorf("invalid phase label %q", target)
 	}
 	issue, err := c.GetIssue(ctx, issueNumber)
 	if err != nil {
 		return err
 	}
-	current := make(map[string]bool, len(issue.Labels))
 	for _, label := range issue.Labels {
-		current[label.Name] = true
-	}
-	for _, label := range PhaseLabels {
-		if current[label] {
+		if IsPhaseLabel(label.Name) {
 			if err := c.doJSON(ctx, http.MethodDelete,
-				fmt.Sprintf("/issues/%d/labels/%s", issueNumber, url.PathEscape(label)), nil, nil); err != nil {
+				fmt.Sprintf("/issues/%d/labels/%s", issueNumber, url.PathEscape(label.Name)), nil, nil); err != nil {
 				return err
 			}
 		}

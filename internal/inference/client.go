@@ -705,6 +705,13 @@ func (c Client) RunToolLoop(ctx context.Context, profile config.Profile, initial
 			continue
 		}
 		if choice.FinishReason == "length" && len(choice.Message.ToolCalls) == 0 {
+			if round+1 < maxRounds {
+				messages = append(messages, Message{
+					Role:    "user",
+					Content: "Your previous tool call was truncated at max_tokens. Make a smaller, focused edit or split into smaller functions.",
+				})
+				continue
+			}
 			return messages, totalCalls, fmt.Errorf("%w (%d); produce a shorter, more concise response", ErrToolCallTruncated, turnMaxTokens)
 		}
 		if strings.TrimSpace(choice.Message.Content) != "" {

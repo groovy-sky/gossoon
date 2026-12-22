@@ -3,6 +3,7 @@ package issues
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/groovy-sky/gossoon/internal/config"
@@ -27,18 +28,31 @@ func Resolve(ctx context.Context, client gh.Client, event Event, workflow string
 	}
 	result := Resolution{IssueNumber: event.Issue.Number}
 	expectedPhase := state.Phase("")
+	requestedStep := 0
 	requiresApprovalRole := false
-	switch workflow + ":" + event.Label.Name {
-	case "agent:gossoon:plan":
+	allowBotSender := false
+	switch {
+	case workflow == "agent" && event.Label.Name == "gossoon:plan":
 		result.Action = "start"
 		requiresApprovalRole = true
-	case "agent:gossoon:auto":
+	case workflow == "agent" && event.Label.Name == "gossoon:auto":
 		result.Action = "auto"
 		requiresApprovalRole = true
-	case "agent:gossoon:approved":
+	case workflow == "agent" && event.Label.Name == "gossoon:approved":
 		result.Action = "work"
 		expectedPhase = state.AwaitingApproval
 		requiresApprovalRole = true
+	case workflow == "agent" && strings.HasPrefix(event.Label.Name, "gossoon:step-"):
+		n, parseErr := strconv.Atoi(strings.TrimPrefix(event.Label.Name, "gossoon:step-"))
+		if parseErr != nil || n < 1 {
+			result.Reason = "invalid step label"
+			return result, nil
+		}
+		result.Action = "work"
+		expectedPhase = state.Implementing
+		requestedStep = n
+		requiresApprovalRole = true
+		allowBotSender = true
 	default:
 		result.Reason = "label is not handled by this workflow"
 		return result, nil
@@ -55,7 +69,7 @@ func Resolve(ctx context.Context, client gh.Client, event Event, workflow string
 		result.Reason = "issue is closed"
 		return result, nil
 	}
-	if requiresApprovalRole {
+	if requiresApprovalRole && !(allowBotSender && strings.HasSuffix(event.Sender.Login, "[bot]")) {
 		permission, err := client.CollaboratorPermission(ctx, event.Sender.Login)
 		if err != nil {
 			return result, err
@@ -120,7 +134,15 @@ func Resolve(ctx context.Context, client gh.Client, event Event, workflow string
 		result.Reason = fmt.Sprintf("label expects %s, state is %s", expectedPhase, checkpoint.Phase)
 		return result, nil
 	}
-	result.Step = checkpoint.Step + 1
+	nextStep := checkpoint.Step + 1
+	if requestedStep > 0 {
+		if checkpoint.TotalSteps <= 0 || requestedStep > checkpoint.TotalSteps || requestedStep != nextStep {
+			result.Reason = fmt.Sprintf("label requests step %d, state expects step %d of %d",
+				requestedStep, nextStep, checkpoint.TotalSteps)
+			return result, nil
+		}
+	}
+	result.Step = nextStep
 	result.Proceed = true
 	return result, nil
 }

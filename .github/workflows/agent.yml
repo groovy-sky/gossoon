@@ -1,24 +1,21 @@
 name: Gossoon agent
-run-name: "${{ github.event_name == 'push' && format('Agent step ({0})', github.ref_name) || format('Agent #{0} ({1})', github.event.issue.number, github.event.label.name) }}"
+run-name: "Agent #${{ github.event.issue.number }} (${{ github.event.label.name }})"
 
 on:
   issues:
     types: [labeled]
-  push:
-    branches:
-      - 'gossoon/state/**'
 
 permissions:
   contents: read
   issues: read
 
 concurrency:
-  group: ${{ github.event_name == 'push' && format('gossoon-state-{0}', github.ref_name) || ((github.event.label.name == 'gossoon:plan' || github.event.label.name == 'gossoon:auto' || github.event.label.name == 'gossoon:approved') && format('gossoon-issue-{0}', github.event.issue.number) || format('gossoon-event-{0}', github.run_id)) }}
+  group: ${{ (github.event.label.name == 'gossoon:plan' || github.event.label.name == 'gossoon:auto' || github.event.label.name == 'gossoon:approved' || startsWith(github.event.label.name, 'gossoon:step-')) && format('gossoon-issue-{0}', github.event.issue.number) || format('gossoon-event-{0}', github.run_id) }}
   cancel-in-progress: false
 
 jobs:
   resolve:
-    if: github.event_name == 'push' || (github.event.issue.state == 'open' && (github.event.label.name == 'gossoon:plan' || github.event.label.name == 'gossoon:auto' || github.event.label.name == 'gossoon:approved'))
+    if: github.event.issue.state == 'open' && (github.event.label.name == 'gossoon:plan' || github.event.label.name == 'gossoon:auto' || github.event.label.name == 'gossoon:approved' || startsWith(github.event.label.name, 'gossoon:step-'))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
