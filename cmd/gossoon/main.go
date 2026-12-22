@@ -307,6 +307,13 @@ func defaultRoleMCPTools(role string) []string {
 	}
 }
 
+type cachedTestRun struct {
+	mutationSeq int
+	passed      bool
+	output      string
+	truncated   bool
+}
+
 type localMCPExecutor struct {
 	server              *mcpserver.Server
 	workspaceDir        string
@@ -318,6 +325,8 @@ type localMCPExecutor struct {
 	suggestedFile       string
 	requireGoTest       bool
 	autoOverwrite       bool
+	mutationSeq         int
+	lastTestRuns        map[string]cachedTestRun
 	lastRejectErr       error
 	lastRejectedPath    string
 	lastRejectedContent string
@@ -419,9 +428,37 @@ func (e *localMCPExecutor) ExecuteTool(ctx context.Context, name, rawArgs string
 	if res.IsError {
 		fmt.Fprintf(os.Stderr, "gossoon: tool %s path=%q error=%s\n", toolName, loggedPath, strings.TrimSpace(res.Text()))
 	} else {
+		switch toolName {
+		case "write_file", "edit_file", "mv", "cp", "rm", "touch", "mkdir", "go_cleanup":
+			e.mutationSeq++
+		}
+		if toolName == "edit_file" && !e.requireGoTest && strings.HasSuffix(loggedPath, ".go") && e.workspaceDir != "" {
+			e.autoCleanGoFile(loggedPath)
+		}
 		fmt.Fprintf(os.Stderr, "gossoon: tool %s path=%q ok\n", toolName, loggedPath)
 	}
 	return res.Text(), nil
+}
+
+func (e *localMCPExecutor) autoCleanGoFile(relPath string) {
+	clean := filepath.ToSlash(filepath.Clean(relPath))
+	if strings.HasPrefix(clean, "/") || clean == ".." || strings.HasPrefix(clean, "../") || e.frozenPaths[clean] {
+		return
+	}
+	absPath := filepath.Join(e.workspaceDir, filepath.FromSlash(clean))
+	info, err := os.Lstat(absPath)
+	if err != nil || !info.Mode().IsRegular() {
+		return
+	}
+	data, err := os.ReadFile(absPath)
+	if err != nil {
+		return
+	}
+	cleaned, err := goquality.CleanupSource(clean, string(data))
+	if err != nil || !cleaned.Changed {
+		return
+	}
+	_ = os.WriteFile(absPath, []byte(cleaned.Content), info.Mode().Perm())
 }
 
 func normalizeMCPToolParams(
@@ -530,7 +567,10 @@ func normalizeMCPToolParams(
 				if _, parseErr := parser.ParseFile(fset, clean, content, parser.ParseComments); parseErr != nil {
 					return raw, loggedPath, fmt.Errorf("invalid Go source in %q: %w", target, parseErr)
 				}
-				if formatted, fmtErr := format.Source([]byte(content)); fmtErr == nil && string(formatted) != content {
+				if cleaned, cleanErr := goquality.CleanupSource(clean, content); cleanErr == nil && cleaned.Changed {
+					args["content"] = cleaned.Content
+					changed = true
+				} else if formatted, fmtErr := format.Source([]byte(content)); fmtErr == nil && string(formatted) != content {
 					args["content"] = string(formatted)
 					changed = true
 				}
@@ -669,6 +709,24 @@ func (e *localMCPExecutor) executeGoTestFunc(ctx context.Context, raw json.RawMe
 	if err != nil {
 		return "", err
 	}
+	cacheKey := filepath.ToSlash(filepath.Clean(stripWorkspacePrefix(strings.TrimSpace(args.Package)))) + "::" + args.TestName
+	if prev, ok := e.lastTestRuns[cacheKey]; ok && prev.mutationSeq == e.mutationSeq {
+		note := "same failure (no workspace files changed since last run); edit the implementation before re-running"
+		if prev.passed {
+			note = "already passed with no workspace changes; stop calling tools and return work-result JSON if this step is complete"
+		}
+		fmt.Fprintf(os.Stderr, "gossoon: tool go_test_func pkg=%q test=%q passed=%t (cached)\n", args.Package, args.TestName, prev.passed)
+		resp, _ := json.Marshal(map[string]any{
+			"success":   prev.passed,
+			"cached":    true,
+			"note":      note,
+			"package":   args.Package,
+			"test_name": args.TestName,
+			"truncated": prev.truncated,
+			"output":    prev.output,
+		})
+		return string(resp), nil
+	}
 	timeout := e.checkTimeout
 	if timeout <= 0 || timeout > 60*time.Second {
 		timeout = 60 * time.Second
@@ -684,6 +742,15 @@ func (e *localMCPExecutor) executeGoTestFunc(ctx context.Context, raw json.RawMe
 		truncated = true
 	}
 	passed := runErr == nil
+	if e.lastTestRuns == nil {
+		e.lastTestRuns = make(map[string]cachedTestRun)
+	}
+	e.lastTestRuns[cacheKey] = cachedTestRun{
+		mutationSeq: e.mutationSeq,
+		passed:      passed,
+		output:      outStr,
+		truncated:   truncated,
+	}
 	fmt.Fprintf(os.Stderr, "gossoon: tool go_test_func pkg=%q test=%q passed=%t\n", args.Package, args.TestName, passed)
 	resp, _ := json.Marshal(map[string]any{
 		"success":   passed,

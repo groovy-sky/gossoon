@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/groovy-sky/gossoon/internal/config"
@@ -232,5 +233,33 @@ func TestRunToolLoopRespectsMaxTurnTokens(t *testing.T) {
 	}
 	if seenMaxTokens != 1024 {
 		t.Fatalf("max_tokens = %d, want 1024", seenMaxTokens)
+	}
+}
+
+func TestFoldHistoryPreservesPrefixAndTailWhileCompactingOlderOutputs(t *testing.T) {
+	largeOutput := strings.Repeat("line of old output\n", 30)
+	recentOutput := strings.Repeat("recent output\n", 30)
+	messages := []Message{
+		{Role: "system", Content: "system prompt"},
+		{Role: "user", Content: "step assignment"},
+		{Role: "assistant", ToolCalls: []ToolCall{{ID: "call_1", Function: ToolCallFunction{Name: "coreutils_cat"}}}},
+		{Role: "tool", ToolCallID: "call_1", Content: largeOutput},
+		{Role: "user", Content: "The isolated feedback checks did not pass. Fix:\n" + largeOutput},
+		{Role: "assistant", ToolCalls: []ToolCall{{ID: "call_2", Function: ToolCallFunction{Name: "coreutils_go_check"}}}},
+		{Role: "tool", ToolCallID: "call_2", Content: recentOutput},
+	}
+
+	folded := FoldHistory(messages, 2)
+	if folded[0].Content != "system prompt" || folded[1].Content != "step assignment" {
+		t.Fatalf("prefix was mutated: %+v", folded[:2])
+	}
+	if !strings.Contains(folded[3].Content, `"folded":true`) || !strings.Contains(folded[3].Content, `"coreutils_cat"`) {
+		t.Fatalf("older large tool output was not folded: %q", folded[3].Content)
+	}
+	if !strings.Contains(folded[4].Content, "folded: prior verification feedback") {
+		t.Fatalf("older verification feedback was not folded: %q", folded[4].Content)
+	}
+	if folded[6].Content != recentOutput {
+		t.Fatalf("recent tail tool output should not be folded: %q", folded[6].Content)
 	}
 }

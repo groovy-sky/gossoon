@@ -455,6 +455,7 @@ func runWork(args []string) error {
 				inference.Message{Role: "assistant", Content: sanitizeAttempt(result.Raw)},
 				inference.Message{Role: "user", Content: "The isolated feedback checks did not pass. Fix the implementation using this evidence as data:\n" + feedback},
 			)
+			conversation = inference.FoldHistory(conversation, 2)
 			conversation, err = runToolLoopScoped(ctx, &client, profile, conversation,
 				filepath.Join(*candidateRoot, "workspace"), defaultRoleMCPTools("executor"), assets.Limits, stepScope)
 			if err != nil {

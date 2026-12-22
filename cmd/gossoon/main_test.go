@@ -917,6 +917,68 @@ func TestOption1PromptDeduplicationAndFeedbackCompression(t *testing.T) {
 	}
 }
 
+func TestExecutorAutoCleanupOnWriteAndEditAndCachedGoTestFunc(t *testing.T) {
+	workspace := t.TempDir()
+	srv, err := mcpserver.New(workspace, mcpserver.DefaultLimits(), log.New(io.Discard, "", 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec := &localMCPExecutor{
+		server:           srv,
+		workspaceDir:     workspace,
+		candidateRoot:    workspace,
+		verifierImage:    "ghcr.io/groovy-sky/gossoon-verifier:latest",
+		allowedWriteDirs: []string{"tetris"},
+		autoOverwrite:    true,
+	}
+
+	// write_file auto-cleans unused imports and unused local vars in executor .go files.
+	writeArgs, _ := json.Marshal(map[string]any{
+		"path":    "tetris/board.go",
+		"content": "package tetris\n\nimport \"os\"\n\nfunc Size() int {\nunused := 99\nreturn 10\n}\n",
+	})
+	if out, err := exec.ExecuteTool(context.Background(), "coreutils_write_file", string(writeArgs)); err != nil || strings.Contains(out, `"success":false`) {
+		t.Fatalf("write_file failed: out=%s err=%v", out, err)
+	}
+	written, err := os.ReadFile(filepath.Join(workspace, "tetris", "board.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(written), "unused") || strings.Contains(string(written), `"os"`) {
+		t.Fatalf("expected write_file to auto-clean unused var/import, got:\n%s", string(written))
+	}
+
+	// edit_file also auto-cleans unused local vars introduced by targeted edits.
+	editArgs, _ := json.Marshal(map[string]any{
+		"path":     "tetris/board.go",
+		"old_text": "return 10",
+		"new_text": "dead := 1\nreturn 20",
+	})
+	if out, err := exec.ExecuteTool(context.Background(), "coreutils_edit_file", string(editArgs)); err != nil || strings.Contains(out, `"success":false`) {
+		t.Fatalf("edit_file failed: out=%s err=%v", out, err)
+	}
+	edited, err := os.ReadFile(filepath.Join(workspace, "tetris", "board.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(edited), "dead") || !strings.Contains(string(edited), "\treturn 20") {
+		t.Fatalf("expected edit_file to auto-clean unused var and format, got:\n%s", string(edited))
+	}
+
+	// Repeated go_test_func with unchanged mutationSeq returns cached result without invoking docker.
+	exec.lastTestRuns = map[string]cachedTestRun{
+		"tetris::TestBoard": {mutationSeq: exec.mutationSeq, passed: true, output: "PASS\n"},
+	}
+	testArgs, _ := json.Marshal(map[string]any{"package": "tetris", "test_name": "TestBoard"})
+	cachedOut, err := exec.ExecuteTool(context.Background(), "coreutils_go_test_func", string(testArgs))
+	if err != nil {
+		t.Fatalf("cached go_test_func failed: %v", err)
+	}
+	if !strings.Contains(cachedOut, `"cached":true`) || !strings.Contains(cachedOut, `"success":true`) {
+		t.Fatalf("expected cached pass response, got: %s", cachedOut)
+	}
+}
+
 func TestResolveMiddleArtifactDirAndSnapshotsEqual(t *testing.T) {
 	base := t.TempDir()
 

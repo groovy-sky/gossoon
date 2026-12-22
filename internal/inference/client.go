@@ -583,6 +583,9 @@ func (c Client) RunToolLoop(ctx context.Context, profile config.Profile, initial
 	estimatedTokens := promptTokens
 
 	for round := 0; round < maxRounds && totalCalls < maxToolCalls; round++ {
+		if round > 0 {
+			messages = FoldHistory(messages, 4)
+		}
 		if estimatedTokens+profile.MaxOutputTokens > profile.ContextTokens-c.SafetyTokens {
 			break
 		}
@@ -707,6 +710,51 @@ func (c Client) RunToolLoop(ctx context.Context, profile config.Profile, initial
 		break
 	}
 	return messages, totalCalls, nil
+}
+
+const foldToolMinBytes = 240
+
+// FoldHistory compacts superseded tool outputs and older verification feedback
+// in conversation history while keeping the system/assignment prefix (first 2
+// messages) and the most recent keepTail messages untouched for KV-cache reuse
+// and immediate context.
+func FoldHistory(messages []Message, keepTail int) []Message {
+	if keepTail < 0 {
+		keepTail = 0
+	}
+	cutoff := len(messages) - keepTail
+	if cutoff <= 2 {
+		return messages
+	}
+	toolNameByID := make(map[string]string)
+	for _, msg := range messages {
+		if msg.Role == "assistant" {
+			for _, tc := range msg.ToolCalls {
+				if tc.ID != "" && tc.Function.Name != "" {
+					toolNameByID[tc.ID] = tc.Function.Name
+				}
+			}
+		}
+	}
+	out := make([]Message, len(messages))
+	copy(out, messages)
+	for i := 2; i < cutoff; i++ {
+		switch out[i].Role {
+		case "tool":
+			if len(out[i].Content) > foldToolMinBytes && !strings.HasPrefix(out[i].Content, `{"folded":true`) {
+				toolName := toolNameByID[out[i].ToolCallID]
+				if toolName == "" {
+					toolName = "tool"
+				}
+				out[i].Content = fmt.Sprintf(`{"folded":true,"tool":%q,"original_bytes":%d}`, toolName, len(out[i].Content))
+			}
+		case "user":
+			if strings.HasPrefix(out[i].Content, "The isolated feedback checks did not pass.") {
+				out[i].Content = "[folded: prior verification feedback superseded by newer attempt]"
+			}
+		}
+	}
+	return out
 }
 
 func joinEndpoint(base, suffix string) (string, error) {
