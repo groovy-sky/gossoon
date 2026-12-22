@@ -1000,6 +1000,18 @@ func TestTryRecoverFencedGoTestCleansNormalizesAndValidates(t *testing.T) {
 	if !strings.Contains(got, `_, err := os.Stat("game")`) {
 		t.Fatalf("expected recovered test to blank unused var and normalize /workspace/tetris/game -> game, got:\n%s", got)
 	}
+
+	// Large rejected test whose syntax error is past the 4 KiB cutoff must include the failing line window.
+	var big strings.Builder
+	big.WriteString("package gamecore\n\nimport \"testing\"\n\nfunc TestBig(t *testing.T) {\n")
+	for i := 0; i < 160; i++ {
+		big.WriteString("\t// padding line to push the syntax error past the 4 KiB feedback budget\n")
+	}
+	big.WriteString("\tfunc collision() {}\n}\n")
+	snippet := formatRejectedGoTestForRetry(big.String(), "tetris/gamecore/step_02_test.go:166:6: expected '(', found collision")
+	if !strings.Contains(snippet, "166: \tfunc collision() {}") || !strings.Contains(snippet, "1: package gamecore") {
+		t.Fatalf("expected retry snippet to include header and failing line 166, got:\n%s", snippet)
+	}
 }
 
 func TestResolveMiddleArtifactDirAndSnapshotsEqual(t *testing.T) {

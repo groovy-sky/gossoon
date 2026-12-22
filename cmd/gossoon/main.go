@@ -644,6 +644,8 @@ func goTestRejectionHint(err error) string {
 		return "remove any // +build ignore or //go:build ignore directive"
 	case strings.Contains(msg, "declared and not used"):
 		return "remove unused local variables, replace them with \"_\" (for example `_, err := os.Stat(...)`), or assert on them"
+	case strings.Contains(msg, "expected '(', found"):
+		return "Go does not allow named nested functions inside a function body; move helper functions to package top level or use an anonymous closure (e.g. `helper := func(...) { ... }`)"
 	default:
 		return ""
 	}

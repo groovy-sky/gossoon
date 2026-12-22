@@ -1348,7 +1348,7 @@ func buildPlannerTestPrompt(assignment, targetToolPath, pkgName string, lastErr 
 	fmt.Fprintf(&b, "%s\n\n## Previous Attempt Error\n%s", assignment, sanitizeAttempt([]byte(lastErr.Error())))
 	if strings.HasSuffix(lastRejectedPath, "_test.go") && strings.TrimSpace(lastRejectedContent) != "" {
 		fmt.Fprintf(&b, "\n\n## Previous Rejected File (%s)\n%s",
-			lastRejectedPath, formatRejectedGoTestForRetry(lastRejectedContent))
+			lastRejectedPath, formatRejectedGoTestForRetry(lastRejectedContent, lastErr.Error()))
 		if strings.Contains(lastErr.Error(), "string literal not terminated") &&
 			!strings.Contains(lastErr.Error(), "raw string literal not terminated") {
 			fmt.Fprintf(&b, "\n\nNote: Go double-quoted `\"...\"` strings cannot contain raw newlines. Replace any multi-line `\"...\"` string with a backtick raw string literal (`` `...` ``) or `strings.Join([]string{...}, \"\\n\")` (remember that `\\n` inside JSON tool arguments becomes a real newline, so use `\\\\n` in JSON for an escaped newline inside `\"...\"`).")
@@ -1372,11 +1372,14 @@ func buildPlannerTestPrompt(assignment, targetToolPath, pkgName string, lastErr 
 	return b.String()
 }
 
-func formatRejectedGoTestForRetry(content string) string {
+var goErrorLineRe = regexp.MustCompile(`(?:\.go:|line )(\d+)`)
+
+func formatRejectedGoTestForRetry(content, errText string) string {
 	normalized := strings.ReplaceAll(content, "\r\n", "\n")
 	lines := strings.Split(normalized, "\n")
 	var b strings.Builder
 	truncated := false
+	shownLines := 0
 	for i, line := range lines {
 		entry := fmt.Sprintf("%d: %s\n", i+1, line)
 		if b.Len()+len(entry) > maxRejectedTestFeedbackBytes {
@@ -1384,9 +1387,37 @@ func formatRejectedGoTestForRetry(content string) string {
 			break
 		}
 		b.WriteString(entry)
+		shownLines = i + 1
 	}
 	if truncated {
-		b.WriteString("... earlier or remaining rejected test lines omitted ...")
+		errLine := 0
+		if match := goErrorLineRe.FindStringSubmatch(errText); len(match) == 2 {
+			fmt.Sscan(match[1], &errLine)
+		}
+		if errLine > shownLines && errLine <= len(lines) {
+			b.Reset()
+			headEnd := min(15, len(lines))
+			for i := 0; i < headEnd; i++ {
+				fmt.Fprintf(&b, "%d: %s\n", i+1, lines[i])
+			}
+			winStart := max(headEnd, errLine-21)
+			winEnd := min(len(lines), errLine+15)
+			if winStart > headEnd {
+				b.WriteString("... earlier or remaining rejected test lines omitted ...\n")
+			}
+			for i := winStart; i < winEnd; i++ {
+				entry := fmt.Sprintf("%d: %s\n", i+1, lines[i])
+				if b.Len()+len(entry) > maxRejectedTestFeedbackBytes {
+					break
+				}
+				b.WriteString(entry)
+			}
+			if winEnd < len(lines) {
+				b.WriteString("... earlier or remaining rejected test lines omitted ...")
+			}
+		} else {
+			b.WriteString("... earlier or remaining rejected test lines omitted ...")
+		}
 	}
 	return inference.SanitizePromptInput("", []byte(strings.TrimRight(b.String(), "\n")), nil)
 }
