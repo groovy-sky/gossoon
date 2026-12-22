@@ -380,6 +380,15 @@ func TestLatestModelResolverPublishesResolvedBuildInputs(t *testing.T) {
 	bin := t.TempDir()
 	writeExecutable(t, filepath.Join(bin, "curl"), `#!/usr/bin/env bash
 case "$*" in
+  *"Qwen3-0.6B-GGUF/revision/main"*)
+    printf '%s\n' '{"sha":"fedcba0987654321fedcba0987654321fedcba09"}'
+    ;;
+  *"Qwen3-0.6B-GGUF/tree/"*)
+    printf '%s\n' '[{"path":"Qwen3-0.6B-Q8_0.gguf","lfs":{"oid":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","size":654321}}]'
+    ;;
+  *"--head"*"Qwen3-0.6B-Q8_0.gguf"*)
+    printf 'HTTP/2 200\r\nContent-Length: 654321\r\n'
+    ;;
   *"/revision/main"*)
     printf '%s\n' '{"sha":"1234567890abcdef1234567890abcdef12345678","gguf":{"chat_template":"test template"}}'
     ;;
@@ -416,6 +425,11 @@ esac
 		"filename=Qwen3-14B-Q4_K_M.gguf",
 		"model_sha256=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 		"model_size=123456",
+		"draft_repository=Qwen/Qwen3-0.6B-GGUF",
+		"draft_revision=fedcba0987654321fedcba0987654321fedcba09",
+		"draft_filename=Qwen3-0.6B-Q8_0.gguf",
+		"draft_sha256=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		"draft_size=654321",
 	} {
 		if !strings.Contains(got, want+"\n") {
 			t.Errorf("resolver output missing %q:\n%s", want, got)
@@ -595,6 +609,8 @@ func TestModelImagesUsePinnedSources(t *testing.T) {
 		`"--batch-size"`, `"1024"`,
 		`"--ubatch-size"`, `"512"`,
 		`"--cache-reuse"`, `"256"`,
+		`"--model-draft"`, `"/models/draft.gguf"`,
+		`"--draft-max"`, `"8"`,
 		`/usr/local/bin/coreutils-mcp`,
 		`"--mcp-servers-config"`, `"/etc/gossoon/mcp-servers.json"`,
 		`"--allow-unauthenticated-tools"`,

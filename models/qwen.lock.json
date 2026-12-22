@@ -4,6 +4,8 @@
   "gguf_repository": "Qwen/Qwen3-14B-GGUF",
   "gguf_revision": "latest",
   "filename": "Qwen3-14B-Q4_K_M.gguf",
+  "draft_gguf_repository": "Qwen/Qwen3-0.6B-GGUF",
+  "draft_filename": "Qwen3-0.6B-Q8_0.gguf",
   "quantization": "Q4_K_M",
   "runtime_source_revision": "caea914e9d05153aa32b96a846dca543e7cb16be",
   "runtime_digest": "deployment-generated",

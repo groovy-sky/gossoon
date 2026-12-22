@@ -76,6 +76,42 @@ jobs:
             END { print size }
           ')
           test "$actual_size" = "$model_size"
+          draft_repository=$(jq -r '.draft_gguf_repository // ""' "$LOCK")
+          draft_filename=$(jq -r '.draft_filename // ""' "$LOCK")
+          draft_revision=""
+          draft_sha256=""
+          draft_size=""
+          if [ -n "$draft_repository" ] || [ -n "$draft_filename" ]; then
+            test -n "$draft_repository"
+            test -n "$draft_filename"
+            draft_metadata=$(curl --fail --silent --show-error --location \
+              "https://huggingface.co/api/models/$draft_repository/revision/main")
+            draft_revision=$(jq -er '.sha | select(test("^[0-9a-f]{40}$"))' <<<"$draft_metadata")
+            draft_tree=$(curl --fail --silent --show-error --location \
+              "https://huggingface.co/api/models/$draft_repository/tree/$draft_revision?recursive=false&expand=false")
+            draft_sha256=$(jq -er --arg filename "$draft_filename" '
+              .[] | select(.path == $filename) | .lfs.oid |
+              select(test("^[0-9a-f]{64}$"))
+            ' <<<"$draft_tree")
+            draft_size=$(jq -er --arg filename "$draft_filename" '
+              .[] | select(.path == $filename) | .lfs.size |
+              select(type == "number" and . > 0)
+            ' <<<"$draft_tree")
+            draft_url="https://huggingface.co/$draft_repository/resolve/$draft_revision/$draft_filename?download=true"
+            draft_headers=$(curl --fail --silent --show-error --location --head "$draft_url")
+            draft_actual_size=$(printf '%s\n' "$draft_headers" | awk '
+              tolower($1) == "content-length:" {
+                gsub("\r", "", $2)
+                size = $2
+              }
+              tolower($1) == "x-linked-size:" {
+                gsub("\r", "", $2)
+                size = $2
+              }
+              END { print size }
+            ')
+            test "$draft_actual_size" = "$draft_size"
+          fi
           {
             echo "repository=$repository"
             echo "revision=$revision"
@@ -84,6 +120,11 @@ jobs:
             echo "model_sha256=$model_sha256"
             echo "model_size=$model_size"
             echo "chat_template_sha256=$chat_template_sha256"
+            echo "draft_repository=$draft_repository"
+            echo "draft_revision=$draft_revision"
+            echo "draft_filename=$draft_filename"
+            echo "draft_sha256=$draft_sha256"
+            echo "draft_size=$draft_size"
           } >> "$GITHUB_OUTPUT"
       - name: Disk hygiene
         run: |
@@ -125,6 +166,11 @@ jobs:
             MODEL_FILENAME=${{ steps.source.outputs.filename }}
             MODEL_SHA256=${{ steps.source.outputs.model_sha256 }}
             MODEL_SIZE=${{ steps.source.outputs.model_size }}
+            DRAFT_MODEL_REPOSITORY=${{ steps.source.outputs.draft_repository }}
+            DRAFT_MODEL_REVISION=${{ steps.source.outputs.draft_revision }}
+            DRAFT_MODEL_FILENAME=${{ steps.source.outputs.draft_filename }}
+            DRAFT_MODEL_SHA256=${{ steps.source.outputs.draft_sha256 }}
+            DRAFT_MODEL_SIZE=${{ steps.source.outputs.draft_size }}
             CHAT_TEMPLATE_SHA256=${{ steps.source.outputs.chat_template_sha256 }}
             MODEL_NAME=${{ inputs.model }}
             MODEL_LOCK=${{ inputs.lock }}

@@ -7,6 +7,11 @@ ARG MODEL_REVISION
 ARG MODEL_FILENAME
 ARG MODEL_SHA256
 ARG MODEL_SIZE
+ARG DRAFT_MODEL_REPOSITORY=""
+ARG DRAFT_MODEL_REVISION=""
+ARG DRAFT_MODEL_FILENAME=""
+ARG DRAFT_MODEL_SHA256=""
+ARG DRAFT_MODEL_SIZE=""
 ARG CHAT_TEMPLATE_SHA256
 ARG MODEL_NAME
 ARG MODEL_LOCK
@@ -27,6 +32,18 @@ RUN test -n "${RUNTIME_IMAGE}" \
        --output /models/model.gguf \
     && test "$(stat -c %s /models/model.gguf)" = "${MODEL_SIZE}" \
     && echo "${MODEL_SHA256}  /models/model.gguf" | sha256sum --check - \
+    && if [ -n "${DRAFT_MODEL_REPOSITORY}" ]; then \
+         test -n "${DRAFT_MODEL_REVISION}" \
+         && test -n "${DRAFT_MODEL_FILENAME}" \
+         && test -n "${DRAFT_MODEL_SHA256}" \
+         && test -n "${DRAFT_MODEL_SIZE}" \
+         && curl --fail --location --retry 3 \
+            "https://huggingface.co/${DRAFT_MODEL_REPOSITORY}/resolve/${DRAFT_MODEL_REVISION}/${DRAFT_MODEL_FILENAME}?download=true" \
+            --output /models/draft.gguf \
+         && test "$(stat -c %s /models/draft.gguf)" = "${DRAFT_MODEL_SIZE}" \
+         && echo "${DRAFT_MODEL_SHA256}  /models/draft.gguf" | sha256sum --check - \
+         && chmod 0444 /models/draft.gguf; \
+       fi \
     && curl --fail --location --retry 3 \
        "https://huggingface.co/${MODEL_REPOSITORY}/resolve/${MODEL_REVISION}/README.md?download=true" \
        --output /models/MODEL_CARD.md \
@@ -36,11 +53,47 @@ RUN test -n "${RUNTIME_IMAGE}" \
     && test -r /etc/gossoon/mcp-servers.json
 
 COPY ${MODEL_LOCK} /models/model.lock.json
+RUN cat <<'EOF' > /usr/local/bin/start-model.sh
+#!/usr/bin/env bash
+set -euo pipefail
+args=(
+  "--model" "/models/model.gguf"
+  "--host" "0.0.0.0"
+  "--port" "8080"
+  "--ctx-size" "16384"
+  "--jinja"
+  "--threads" "4"
+  "--parallel" "1"
+  "--flash-attn" "on"
+  "--cache-type-k" "q8_0"
+  "--cache-type-v" "q8_0"
+  "--batch-size" "1024"
+  "--ubatch-size" "512"
+  "--cache-reuse" "256"
+  "--mcp-servers-config" "/etc/gossoon/mcp-servers.json"
+  "--allow-unauthenticated-tools"
+)
+if [ -r /models/draft.gguf ]; then
+  args+=(
+    "--model-draft" "/models/draft.gguf"
+    "--draft-max" "8"
+    "--draft-min" "1"
+    "--draft-p-min" "0.75"
+    "--threads-draft" "4"
+    "--cache-type-k-draft" "q8_0"
+    "--cache-type-v-draft" "q8_0"
+  )
+fi
+exec /usr/local/bin/llama-server "${args[@]}" "$@"
+EOF
+RUN chmod 0755 /usr/local/bin/start-model.sh
 ENV MODEL_PATH=/models/model.gguf
 VOLUME ["/workspace"]
 LABEL org.opencontainers.image.source="https://github.com/groovy-sky/gossoon"
 LABEL org.opencontainers.image.description="Checksum-pinned ${MODEL_NAME} GGUF model"
 LABEL io.gossoon.model.revision="${MODEL_REVISION}"
 LABEL io.gossoon.model.sha256="${MODEL_SHA256}"
+LABEL io.gossoon.draft.revision="${DRAFT_MODEL_REVISION}"
+LABEL io.gossoon.draft.sha256="${DRAFT_MODEL_SHA256}"
 LABEL io.gossoon.chat-template.sha256="${CHAT_TEMPLATE_SHA256}"
-ENTRYPOINT ["/usr/local/bin/llama-server", "--model", "/models/model.gguf", "--host", "0.0.0.0", "--port", "8080", "--ctx-size", "16384", "--jinja", "--threads", "4", "--parallel", "1", "--flash-attn", "on", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0", "--batch-size", "1024", "--ubatch-size", "512", "--cache-reuse", "256", "--mcp-servers-config", "/etc/gossoon/mcp-servers.json", "--allow-unauthenticated-tools"]
+ENTRYPOINT ["/usr/local/bin/start-model.sh"]

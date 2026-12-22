@@ -15,6 +15,8 @@ type ModelLock struct {
 	GGUFRepository                string `json:"gguf_repository"`
 	GGUFRevision                  string `json:"gguf_revision"`
 	Filename                      string `json:"filename"`
+	DraftGGUFRepository           string `json:"draft_gguf_repository,omitempty"`
+	DraftFilename                 string `json:"draft_filename,omitempty"`
 	SHA256                        string `json:"sha256,omitempty"`
 	SizeBytes                     int64  `json:"size_bytes"`
 	Quantization                  string `json:"quantization"`
