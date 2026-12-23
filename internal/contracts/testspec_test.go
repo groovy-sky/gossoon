@@ -195,4 +195,23 @@ func TestRenderStepTestUnitRejectsShadowingTestParamAndPreservesRenderedOnValida
 	if !strings.Contains(rendered, "unused := 1") {
 		t.Fatalf("expected RenderStepTest to return rendered Go source on validation error, got %q", rendered)
 	}
+
+	illegalRuneSpec := StepTestSpec{
+		SchemaVersion: 1,
+		Summary:       "Illegal multi-char rune literal",
+		Tests: []TestCaseSpec{
+			{
+				Name: "TestControlHandling",
+				Kind: "unit",
+				Body: "g := NewGame()\ng.HandleInput('\\x1b[C')\nif g == nil {\n\tt.Fatal(\"nil\")\n}",
+			},
+		},
+	}
+	wrappedSrc, err := RenderStepTest(illegalRuneSpec, "workspace/tetris/cmd/tetris/step_06_test.go", "main")
+	if err == nil || !strings.Contains(err.Error(), "illegal rune literal") || !strings.Contains(err.Error(), `use double quotes "..."`) {
+		t.Fatalf("expected illegal rune literal error with double-quote hint, got err=%v", err)
+	}
+	if !strings.Contains(wrappedSrc, `g.HandleInput('\x1b[C')`) {
+		t.Fatalf("expected RenderStepTest to return wrapped Go source on syntax error, got %q", wrappedSrc)
+	}
 }

@@ -113,7 +113,7 @@ func RenderStepTest(spec StepTestSpec, targetRepoPath, pkgName string) (string, 
 		case "unit":
 			fnCode, err := renderUnitTest(tc)
 			if err != nil {
-				return "", err
+				return fnCode, err
 			}
 			funcs = append(funcs, fnCode)
 
@@ -276,7 +276,11 @@ func renderUnitTest(tc TestCaseSpec) (string, error) {
 	fset := token.NewFileSet()
 	parsed, err := parser.ParseFile(fset, tc.Name+".go", wrapped, parser.ParseComments)
 	if err != nil {
-		return "", fmt.Errorf("unit test %q body has invalid Go syntax: %w", tc.Name, err)
+		hint := ""
+		if strings.Contains(err.Error(), "illegal rune literal") {
+			hint = ` (in Go, single quotes '...' hold only a single character/rune; use double quotes "..." for multi-character strings such as "\x1b[C")`
+		}
+		return wrapped, fmt.Errorf("unit test %q body has invalid Go syntax: %w%s", tc.Name, err, hint)
 	}
 	fn, ok := parsed.Decls[0].(*ast.FuncDecl)
 	if !ok || fn.Body == nil || len(fn.Body.List) == 0 {

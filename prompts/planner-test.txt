@@ -26,6 +26,8 @@ Choose the simplest test `kind` for each test in `tests` (1 to 4 focused tests):
      values), never assign with `=` to an undeclared variable, and NEVER
      declare or assign a local variable named `t` (it is reserved for
      `t *testing.T`; use a descriptive name such as `piece`, `item`, or `got`).
+   - In Go, single quotes (`'a'`) are only for single-character runes; always
+     use double quotes (`"..."`) for multi-character strings (such as `"\x1b[C"`).
    - Reuse the exact type/function names from any prior step tests in the same
      package shown in the prompt.
 
