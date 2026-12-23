@@ -150,7 +150,7 @@ func RenderStepTest(spec StepTestSpec, targetRepoPath, pkgName string) (string, 
 	}
 	finalSource := string(formatted)
 	if err := ValidateGoTest(cleanTarget, finalSource); err != nil {
-		return "", fmt.Errorf("rendered Go test failed validation: %w", err)
+		return finalSource, fmt.Errorf("rendered Go test failed validation: %w", err)
 	}
 	return finalSource, nil
 }
@@ -282,10 +282,49 @@ func renderUnitTest(tc TestCaseSpec) (string, error) {
 	if isPlaceholderBody(fn.Body.List) {
 		return "", fmt.Errorf("unit test %q is a placeholder (if false); write real assertions against the package behavior", tc.Name)
 	}
+	if shadowsTestParam(fn.Body) {
+		return "", fmt.Errorf("unit test %q declares or assigns local variable \"t\", which conflicts with the \"t *testing.T\" parameter; rename that variable (e.g. \"item\", \"got\", or \"v\")", tc.Name)
+	}
 	if !hasTestAssertionOrSubtest(fn.Body) {
 		return "", fmt.Errorf("unit test %q has no assertions; call t.Errorf, t.Fatalf, or t.Run", tc.Name)
 	}
 	return fmt.Sprintf("func %s(t *testing.T) {\n%s\n}", tc.Name, body), nil
+}
+
+func shadowsTestParam(body *ast.BlockStmt) bool {
+	shadowed := false
+	ast.Inspect(body, func(n ast.Node) bool {
+		if shadowed {
+			return false
+		}
+		switch node := n.(type) {
+		case *ast.AssignStmt:
+			for _, lhs := range node.Lhs {
+				if ident, ok := lhs.(*ast.Ident); ok && ident.Name == "t" {
+					shadowed = true
+					return false
+				}
+			}
+		case *ast.ValueSpec:
+			for _, name := range node.Names {
+				if name != nil && name.Name == "t" {
+					shadowed = true
+					return false
+				}
+			}
+		case *ast.RangeStmt:
+			if ident, ok := node.Key.(*ast.Ident); ok && ident.Name == "t" {
+				shadowed = true
+				return false
+			}
+			if ident, ok := node.Value.(*ast.Ident); ok && ident.Name == "t" {
+				shadowed = true
+				return false
+			}
+		}
+		return true
+	})
+	return shadowed
 }
 
 func isPlaceholderBody(stmts []ast.Stmt) bool {

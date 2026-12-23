@@ -125,3 +125,69 @@ if b.Width() != 10 || b.Height() != 20 {
 		t.Fatalf("expected test without assertions to be rejected, got err=%v", err)
 	}
 }
+
+func TestRenderStepTestUnitRejectsShadowingTestParamAndPreservesRenderedOnValidationErr(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{
+			name: "short_decl",
+			body: "b := NewBoard()\nt := new(Tetromino)\nspawnTetromino(b, t)\nif t.x != 3 {\n\tt.Errorf(\"got %d\", t.x)\n}",
+		},
+		{
+			name: "var_decl",
+			body: "var t Tetromino\nif t.X != 0 {\n\tt.Errorf(\"got %d\", t.X)\n}",
+		},
+		{
+			name: "range_var",
+			body: "for _, t := range pieces() {\n\tif t == nil {\n\t\tt.Fatal(\"nil\")\n\t}\n}",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := StepTestSpec{
+				SchemaVersion: 1,
+				Summary:       "Shadow t",
+				Tests:         []TestCaseSpec{{Name: "TestShadow", Kind: "unit", Body: tc.body}},
+			}
+			_, err := RenderStepTest(spec, "workspace/tetris/game/step_03_test.go", "game")
+			if err == nil || !strings.Contains(err.Error(), `conflicts with the "t *testing.T" parameter`) {
+				t.Fatalf("expected test-param shadowing error, got err=%v", err)
+			}
+		})
+	}
+
+	subtestSpec := StepTestSpec{
+		SchemaVersion: 1,
+		Summary:       "Subtest using t *testing.T",
+		Tests: []TestCaseSpec{
+			{
+				Name: "TestSubtest",
+				Kind: "unit",
+				Body: "t.Run(\"spawn\", func(t *testing.T) {\n\tp := NewTetromino()\n\tif p == nil {\n\t\tt.Fatal(\"nil piece\")\n\t}\n})",
+			},
+		},
+	}
+	if _, err := RenderStepTest(subtestSpec, "workspace/tetris/game/step_03_test.go", "game"); err != nil {
+		t.Fatalf("expected t.Run subtest with func(t *testing.T) to pass, got err=%v", err)
+	}
+
+	unusedVarSpec := StepTestSpec{
+		SchemaVersion: 1,
+		Summary:       "Unused local var",
+		Tests: []TestCaseSpec{
+			{
+				Name: "TestUnused",
+				Kind: "unit",
+				Body: "unused := 1\nb := NewBoard()\nif b == nil {\n\tt.Fatal(\"nil\")\n}",
+			},
+		},
+	}
+	rendered, err := RenderStepTest(unusedVarSpec, "workspace/tetris/game/step_03_test.go", "game")
+	if err == nil || !strings.Contains(err.Error(), "declared and not used") {
+		t.Fatalf("expected unused local var validation error, got err=%v", err)
+	}
+	if !strings.Contains(rendered, "unused := 1") {
+		t.Fatalf("expected RenderStepTest to return rendered Go source on validation error, got %q", rendered)
+	}
+}

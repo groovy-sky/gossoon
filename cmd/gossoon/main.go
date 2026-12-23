@@ -818,11 +818,26 @@ func stripWorkspacePrefix(p string) string {
 
 func synthesizeWorkspaceEdits(baseDir, workDir, baseRevision string, frozenTestContents map[string]string) ([]contracts.Edit, error) {
 	var relPaths []string
+	var emptyDirs []string
 	err := filepath.WalkDir(workDir, func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
 		if d.IsDir() {
+			if p == workDir {
+				return nil
+			}
+			entries, readErr := os.ReadDir(p)
+			if readErr != nil {
+				return readErr
+			}
+			if len(entries) == 0 {
+				rel, err := filepath.Rel(workDir, p)
+				if err != nil {
+					return err
+				}
+				emptyDirs = append(emptyDirs, filepath.ToSlash(rel))
+			}
 			return nil
 		}
 		if !d.Type().IsRegular() {
@@ -839,6 +854,7 @@ func synthesizeWorkspaceEdits(baseDir, workDir, baseRevision string, frozenTestC
 		return nil, fmt.Errorf("walk workspace %s: %w", workDir, err)
 	}
 	sort.Strings(relPaths)
+	sort.Strings(emptyDirs)
 
 	var edits []contracts.Edit
 	for _, rel := range relPaths {
@@ -868,6 +884,21 @@ func synthesizeWorkspaceEdits(baseDir, workDir, baseRevision string, frozenTestC
 			})
 		}
 	}
+	// Preserve newly created empty leaf directories via .gitkeep because proposal
+	// edits and Git trees only represent files.
+	for _, relDir := range emptyDirs {
+		if _, err := os.Stat(filepath.Join(baseDir, filepath.FromSlash(relDir))); err == nil {
+			continue
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("stat base workspace dir %s: %w", relDir, err)
+		}
+		edits = append(edits, contracts.Edit{
+			FilePath:     "workspace/" + relDir + "/.gitkeep",
+			BaseRevision: baseRevision,
+			Replacements: []contracts.Replacement{{Old: "", New: ""}},
+		})
+	}
+	sort.Slice(edits, func(i, j int) bool { return edits[i].FilePath < edits[j].FilePath })
 	return edits, nil
 }
 

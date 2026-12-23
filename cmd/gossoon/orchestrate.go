@@ -155,9 +155,10 @@ func runPlan(args []string) error {
 		}
 		var lastErr error
 		var lastRawSpec []byte
+		var lastRendered string
 		var prevFailure string
 		for attempt := 1; attempt <= assets.Limits.MaxAttemptsPerStep; attempt++ {
-			userPrompt := buildPlannerTestSpecPrompt(assignment, lastRawSpec, lastErr)
+			userPrompt := buildPlannerTestSpecPrompt(assignment, lastRawSpec, lastRendered, lastErr)
 			conversation := []inference.Message{
 				{Role: "system", Content: string(testPrompt)},
 				{Role: "user", Content: userPrompt},
@@ -219,6 +220,7 @@ func runPlan(args []string) error {
 				stepNumber, len(draft.Steps), attempt, assets.Limits.MaxAttemptsPerStep, completeErr)
 			lastErr = completeErr
 			lastRawSpec = specResult.Raw
+			lastRendered = rendered
 		}
 	}
 	contract, err := contracts.BuildContract(task, draft, results, *workspaceDir, verification.IDs())
@@ -1321,12 +1323,15 @@ func buildDraftRepairPrompt(taskText string, task contracts.Task, previousRaw []
 	return b.String()
 }
 
-func buildPlannerTestSpecPrompt(assignment string, lastRaw []byte, lastErr error) string {
+func buildPlannerTestSpecPrompt(assignment string, lastRaw []byte, lastRendered string, lastErr error) string {
 	if lastErr == nil {
 		return assignment + "\n\nReturn ONLY the schema-valid JSON step test specification."
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s\n\n## Previous Attempt Error\n%s", assignment, sanitizeAttempt([]byte(lastErr.Error())))
+	if strings.TrimSpace(lastRendered) != "" {
+		fmt.Fprintf(&b, "\n\n## Previous Rendered Go Test\n%s", formatRejectedGoTestForRetry(lastRendered, lastErr.Error()))
+	}
 	if len(lastRaw) > 0 {
 		fmt.Fprintf(&b, "\n\n## Previous Rejected JSON\n%s", sanitizeAttempt(lastRaw))
 	}

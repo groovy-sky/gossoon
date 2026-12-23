@@ -692,3 +692,31 @@ func TestCLI(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateGoTestRejectsRedeclaredLocalVars(t *testing.T) {
+	noNewVars := `package game
+
+import "testing"
+
+func TestSpawn(t *testing.T) {
+	t := new(Tetromino)
+	_ = t
+}
+`
+	if err := ValidateGoTest("workspace/tetris/game/step_03_test.go", noNewVars); err == nil || !strings.Contains(err.Error(), "no new variables on left side of :=") {
+		t.Fatalf("expected no-new-variables error, got err=%v", err)
+	}
+
+	redeclared := `package game
+
+import "testing"
+
+func TestSpawn(t *testing.T) {
+	var t int
+	_ = t
+}
+`
+	if err := ValidateGoTest("workspace/tetris/game/step_03_test.go", redeclared); err == nil || !strings.Contains(err.Error(), "redeclared in this block") {
+		t.Fatalf("expected redeclared-in-block error, got err=%v", err)
+	}
+}

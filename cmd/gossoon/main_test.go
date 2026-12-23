@@ -349,6 +349,44 @@ func TestFileBackedWorkIsSynthesizedIntoProposal(t *testing.T) {
 	}
 }
 
+func TestSynthesizeWorkspaceEditsPreservesNewEmptyDirectories(t *testing.T) {
+	dir := t.TempDir()
+	baseWorkspace := filepath.Join(dir, "base", "workspace")
+	workWorkspace := filepath.Join(dir, "work", "workspace")
+	for _, d := range []string{
+		filepath.Join(baseWorkspace, "tetris", "existing-empty"),
+		filepath.Join(workWorkspace, "tetris", "existing-empty"),
+		filepath.Join(workWorkspace, "tetris", "board"),
+		filepath.Join(workWorkspace, "tetris", "scoring"),
+		filepath.Join(workWorkspace, "tetris", "cmd", "tetris"),
+	} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(workWorkspace, "tetris", "board", "board.go"),
+		[]byte("package board\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	edits, err := synthesizeWorkspaceEdits(baseWorkspace, workWorkspace, "abc123", nil)
+	if err != nil {
+		t.Fatalf("synthesizeWorkspaceEdits failed: %v", err)
+	}
+	got := make([]string, 0, len(edits))
+	for _, edit := range edits {
+		got = append(got, edit.FilePath)
+	}
+	want := []string{
+		"workspace/tetris/board/board.go",
+		"workspace/tetris/cmd/tetris/.gitkeep",
+		"workspace/tetris/scoring/.gitkeep",
+	}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("got edits %v, want %v", got, want)
+	}
+}
+
 func TestValidateStepTestResultRejectsOutsidePath(t *testing.T) {
 	root := t.TempDir()
 	inside := filepath.Join(root, "greeter")
@@ -1001,6 +1039,16 @@ func TestTryRecoverFencedGoTestCleansNormalizesAndValidates(t *testing.T) {
 	snippet := formatRejectedGoTestForRetry(big.String(), "tetris/gamecore/step_02_test.go:166:6: expected '(', found collision")
 	if !strings.Contains(snippet, "166: \tfunc collision() {}") || !strings.Contains(snippet, "1: package gamecore") {
 		t.Fatalf("expected retry snippet to include header and failing line 166, got:\n%s", snippet)
+	}
+
+	specPrompt := buildPlannerTestSpecPrompt(
+		"## Assigned Step\nnumber: 3",
+		[]byte(`{"schema_version":1}`),
+		"package game\n\nimport \"testing\"\n\nfunc TestX(t *testing.T) {\n\tt.Fatalf(\"boom\")\n}\n",
+		errors.New("rendered Go test failed validation: line 6: bad call"),
+	)
+	if !strings.Contains(specPrompt, "## Previous Rendered Go Test") || !strings.Contains(specPrompt, "6: \tt.Fatalf(\"boom\")") {
+		t.Fatalf("expected buildPlannerTestSpecPrompt to include numbered rendered Go test, got:\n%s", specPrompt)
 	}
 }
 

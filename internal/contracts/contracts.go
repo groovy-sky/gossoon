@@ -372,6 +372,8 @@ func isDefiniteCompileError(msg string) bool {
 		"multiple-value ",
 		"invalid operation:",
 		"cannot convert ",
+		"no new variables on left side of :=",
+		"redeclared in this block",
 	} {
 		if strings.Contains(msg, needle) {
 			return true

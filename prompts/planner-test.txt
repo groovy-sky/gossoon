@@ -21,7 +21,9 @@ Choose the simplest test `kind` for each test in `tests` (1 to 4 focused tests):
    - Use ONLY the Go standard library (the controller adds needed stdlib imports
      automatically).
    - Never leave declared-and-not-used local variables (use `_` for ignored
-     values) and never assign with `=` to an undeclared variable.
+     values), never assign with `=` to an undeclared variable, and NEVER
+     declare or assign a local variable named `t` (it is reserved for
+     `t *testing.T`; use a descriptive name such as `piece`, `item`, or `got`).
    - Reuse the exact type/function names from any prior step tests in the same
      package shown in the prompt.
 
