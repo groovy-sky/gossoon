@@ -220,6 +220,9 @@ func ValidateGoTest(filename, content string) error {
 		if !hasRunnableGoTest(parsed) {
 			return fmt.Errorf("contains no runnable Go test")
 		}
+		if err := validateTestPackageName(filename, parsed); err != nil {
+			return err
+		}
 		if err := validateTestFilePaths(filename, parsed); err != nil {
 			return err
 		}
@@ -228,6 +231,18 @@ func ValidateGoTest(filename, content string) error {
 		}
 		if err := validateStdlibCalls(fset, parsed); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+func validateTestPackageName(filename string, parsed *ast.File) error {
+	cleanName := path.Clean(strings.ReplaceAll(filename, `\`, "/"))
+	pkgDir := path.Dir(cleanName)
+	if path.Base(path.Dir(pkgDir)) == "cmd" {
+		if parsed.Name.Name != "main" && parsed.Name.Name != "main_test" {
+			return fmt.Errorf("test in command directory %q declares package %q; use \"package main\" or \"package main_test\"",
+				pkgDir, parsed.Name.Name)
 		}
 	}
 	return nil
@@ -308,9 +323,12 @@ func validateStdlibCalls(fset *token.FileSet, parsed *ast.File) error {
 
 	// Best-effort go/types check against stdlib packages. Undefined symbols from
 	// not-yet-implemented package code and missing GOROOT imports are ignored.
+	defaultImporter := importer.Default()
+	_, stdlibErr := defaultImporter.Import("testing")
+	stdlibAvailable := stdlibErr == nil
 	var firstTypeErr string
 	conf := types.Config{
-		Importer: importer.Default(),
+		Importer: defaultImporter,
 		Error: func(err error) {
 			if firstTypeErr != "" {
 				return
@@ -320,8 +338,14 @@ func validateStdlibCalls(fset *token.FileSet, parsed *ast.File) error {
 				return
 			}
 			msg := te.Msg
-			if strings.Contains(msg, "could not import") ||
-				strings.Contains(msg, "undefined:") ||
+			if strings.HasPrefix(msg, "could not import ") {
+				if stdlibAvailable && !strings.Contains(msg, repoModulePath) {
+					line := fset.Position(te.Pos).Line
+					firstTypeErr = fmt.Sprintf("line %d: %s", line, msg)
+				}
+				return
+			}
+			if strings.Contains(msg, "undefined:") ||
 				strings.Contains(msg, "undeclared name:") {
 				return
 			}
@@ -367,22 +391,41 @@ type varScope struct {
 }
 
 type unusedVarChecker struct {
-	fset     *token.FileSet
-	scopes   []*varScope
-	firstErr *localVar
+	fset       *token.FileSet
+	scopes     []*varScope
+	firstErr   *localVar
+	firstUndef *ast.Ident
 }
 
 // validateUnusedLocalVars rejects Go test files with local variables that are
-// declared and never read, which would otherwise cause compile/vet failures
-// after the acceptance test is frozen.
+// declared and never read, or undeclared local variables assigned with "=",
+// which would otherwise cause compile/vet failures after the acceptance test
+// is frozen.
 func validateUnusedLocalVars(fset *token.FileSet, parsed *ast.File) error {
 	checker := &unusedVarChecker{fset: fset}
+	checker.push()
+	for _, decl := range parsed.Decls {
+		gen, ok := decl.(*ast.GenDecl)
+		if !ok || gen.Tok != token.VAR {
+			continue
+		}
+		for _, spec := range gen.Specs {
+			vs, ok := spec.(*ast.ValueSpec)
+			if !ok {
+				continue
+			}
+			for _, name := range vs.Names {
+				checker.declare(name, true)
+			}
+		}
+	}
 	for _, decl := range parsed.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
 		if !ok || fn.Body == nil {
 			continue
 		}
 		checker.push()
+		checker.declareFieldList(fn.Recv)
 		if fn.Type != nil {
 			checker.declareFieldList(fn.Type.Params)
 			checker.declareFieldList(fn.Type.Results)
@@ -390,12 +433,36 @@ func validateUnusedLocalVars(fset *token.FileSet, parsed *ast.File) error {
 		checker.walkStmtList(fn.Body.List)
 		checker.pop()
 	}
+	checker.pop()
+	if checker.firstUndef != nil {
+		line := fset.Position(checker.firstUndef.Pos()).Line
+		return fmt.Errorf("line %d: undefined local variable %q on left-hand side of \"=\"; declare with \":=\" or use \"_\"",
+			line, checker.firstUndef.Name)
+	}
 	if checker.firstErr != nil {
 		line := fset.Position(checker.firstErr.pos).Line
 		return fmt.Errorf("declared and not used: %q at line %d; use \"_\" or reference %q",
 			checker.firstErr.name, line, checker.firstErr.name)
 	}
 	return nil
+}
+
+func (c *unusedVarChecker) isDeclared(name string) bool {
+	for i := len(c.scopes) - 1; i >= 0; i-- {
+		if _, ok := c.scopes[i].vars[name]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *unusedVarChecker) checkAssignedIdent(ident *ast.Ident) {
+	if ident == nil || ident.Name == "" || ident.Name == "_" || ast.IsExported(ident.Name) {
+		return
+	}
+	if !c.isDeclared(ident.Name) && (c.firstUndef == nil || ident.Pos() < c.firstUndef.Pos()) {
+		c.firstUndef = ident
+	}
 }
 
 func (c *unusedVarChecker) push() {
@@ -504,7 +571,9 @@ func (c *unusedVarChecker) walkStmt(stmt ast.Stmt) {
 			}
 		case token.ASSIGN:
 			for _, lhs := range s.Lhs {
-				if _, isPlainIdent := lhs.(*ast.Ident); !isPlainIdent {
+				if ident, isPlainIdent := lhs.(*ast.Ident); isPlainIdent {
+					c.checkAssignedIdent(ident)
+				} else {
 					c.walkExpr(lhs)
 				}
 			}
@@ -540,12 +609,16 @@ func (c *unusedVarChecker) walkStmt(stmt ast.Stmt) {
 			}
 		case token.ASSIGN:
 			if s.Key != nil {
-				if _, isPlainIdent := s.Key.(*ast.Ident); !isPlainIdent {
+				if ident, isPlainIdent := s.Key.(*ast.Ident); isPlainIdent {
+					c.checkAssignedIdent(ident)
+				} else {
 					c.walkExpr(s.Key)
 				}
 			}
 			if s.Value != nil {
-				if _, isPlainIdent := s.Value.(*ast.Ident); !isPlainIdent {
+				if ident, isPlainIdent := s.Value.(*ast.Ident); isPlainIdent {
+					c.checkAssignedIdent(ident)
+				} else {
 					c.walkExpr(s.Value)
 				}
 			}
@@ -928,7 +1001,15 @@ func analyzeImports(file *ast.File) (importAnalysis, error) {
 	}, nil
 }
 
-// NormalizeGoTestImports removes unused standard-library/module-local imports
+func canonicalStdlibImport(importPath string) (string, bool) {
+	if stdPath, ok := commonStdlibPackages[importPath]; ok && stdPath != importPath {
+		return stdPath, true
+	}
+	return "", false
+}
+
+// NormalizeGoTestImports removes unused standard-library/module-local imports,
+// rewrites bare aliases for nested stdlib packages (such as "exec" -> "os/exec"),
 // and adds missing common standard-library imports in syntactically valid Go
 // test source. Third-party imports are left intact so ValidateGoTest still
 // rejects them explicitly.
@@ -944,19 +1025,23 @@ func NormalizeGoTestImports(filename, content string) (string, bool) {
 	}
 
 	hasUnused := false
+	hasRewrite := false
 	for name, importPath := range analysis.imported {
 		if !analysis.used[name] && !isThirdPartyImport(importPath) {
 			hasUnused = true
-			break
+		}
+		if _, rewrite := canonicalStdlibImport(importPath); rewrite {
+			hasRewrite = true
 		}
 	}
-	if !hasUnused && len(analysis.missing) == 0 {
+	if !hasUnused && !hasRewrite && len(analysis.missing) == 0 {
 		return content, false
 	}
 
 	cmap := ast.NewCommentMap(fset, parsed, parsed.Comments)
 	var firstImportDecl *ast.GenDecl
 	keptDecls := make([]ast.Decl, 0, len(parsed.Decls))
+	seenPaths := make(map[string]bool, len(parsed.Imports))
 	for _, decl := range parsed.Decls {
 		gen, ok := decl.(*ast.GenDecl)
 		if !ok || gen.Tok != token.IMPORT {
@@ -978,7 +1063,15 @@ func NormalizeGoTestImports(filename, content string) (string, bool) {
 			localName := importSpecLocalName(imp, importPath)
 			if localName == "_" || localName == "." || localName == "" ||
 				isThirdPartyImport(importPath) || analysis.used[localName] {
-				keptSpecs = append(keptSpecs, spec)
+				if canonical, rewrite := canonicalStdlibImport(importPath); rewrite {
+					importPath = canonical
+					imp.Path.Value = strconv.Quote(canonical)
+				}
+				if seenPaths[importPath] {
+					continue
+				}
+				seenPaths[importPath] = true
+				keptSpecs = append(keptSpecs, imp)
 			}
 		}
 		if len(keptSpecs) == 0 {
@@ -1033,6 +1126,9 @@ func validateImports(file *ast.File) error {
 		}
 		if isThirdPartyImport(importPath) {
 			return fmt.Errorf("imports non-standard-library package %q; use only the Go standard library", importPath)
+		}
+		if canonical, wrong := canonicalStdlibImport(importPath); wrong {
+			return fmt.Errorf("invalid standard-library import %q; use %q instead", importPath, canonical)
 		}
 	}
 

@@ -101,7 +101,7 @@ func TestValidateGoTestRejectsMissingAndUnusedImports(t *testing.T) {
 }
 
 func TestNormalizeGoTestImports(t *testing.T) {
-	const unusedOS = `package tetris
+	const unusedOS = `package main
 
 import (
 	"os"
@@ -567,5 +567,128 @@ func TestSiblingAndParent(t *testing.T) {
 	}
 	if err := ValidateGoTest("workspace/tetris/game/step_02_test.go", nestedNorm); err != nil {
 		t.Fatalf("nested normalized test should pass ValidateGoTest, got err=%v\n%s", err, nestedNorm)
+	}
+}
+
+func TestValidateGoTestRejectsUndeclaredLocalAssignment(t *testing.T) {
+	undeclaredStat := `package tetris
+
+import (
+	"os"
+	"testing"
+)
+
+func TestDirectoryStructure(t *testing.T) {
+	_, err := os.Stat(".")
+	if os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	info, err = os.Stat("game")
+	if os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+}
+`
+	if err := ValidateGoTest("workspace/tetris/step_01_test.go", undeclaredStat); err == nil || !strings.Contains(err.Error(), `undefined local variable "info"`) {
+		t.Fatalf("expected undeclared LHS assignment to be rejected, got err=%v", err)
+	}
+
+	undeclaredCmd := `package main
+
+import "testing"
+
+func TestFlags(t *testing.T) {
+	cmd = "./tetris --help"
+	t.Helper()
+}
+`
+	if err := ValidateGoTest("workspace/tetris/cmd/tetris/step_07_test.go", undeclaredCmd); err == nil || !strings.Contains(err.Error(), `undefined local variable "cmd"`) {
+		t.Fatalf("expected undeclared cmd assignment to be rejected, got err=%v", err)
+	}
+
+	pkgVarAssign := `package tetris
+
+import "testing"
+
+var sharedCount int
+
+func TestPkgVarAssign(t *testing.T) {
+	sharedCount = 1
+	if sharedCount != 1 {
+		t.Fatal("bad")
+	}
+}
+`
+	if err := ValidateGoTest("workspace/tetris/step_01_test.go", pkgVarAssign); err != nil {
+		t.Fatalf("expected assignment to file-declared package var to pass, got err=%v", err)
+	}
+}
+
+func TestValidateAndNormalizeBareStdlibImports(t *testing.T) {
+	badExec := `package main
+
+import (
+	"exec"
+	"testing"
+)
+
+func TestCLI(t *testing.T) {
+	cmd := exec.Command("go", "version")
+	if cmd == nil {
+		t.Fatal("nil cmd")
+	}
+}
+`
+	if err := ValidateGoTest("workspace/tetris/cmd/tetris/step_06_test.go", badExec); err == nil || !strings.Contains(err.Error(), `use "os/exec" instead`) {
+		t.Fatalf("expected bare \"exec\" import to be rejected, got err=%v", err)
+	}
+
+	normalized, ok := NormalizeGoTestImports("workspace/tetris/cmd/tetris/step_06_test.go", badExec)
+	if !ok {
+		t.Fatal("expected NormalizeGoTestImports to rewrite bare \"exec\" import")
+	}
+	if !strings.Contains(normalized, `"os/exec"`) {
+		t.Fatalf("expected \"os/exec\" in normalized source:\n%s", normalized)
+	}
+	if err := ValidateGoTest("workspace/tetris/cmd/tetris/step_06_test.go", normalized); err != nil {
+		t.Fatalf("expected normalized source to pass ValidateGoTest, got err=%v\n%s", err, normalized)
+	}
+
+	nonexistentStdlib := `package tetris
+
+import (
+	"nonexistentpkg"
+	"testing"
+)
+
+func TestBadImport(t *testing.T) {
+	if nonexistentpkg.Foo() != 0 {
+		t.Fatal("bad")
+	}
+}
+`
+	if err := ValidateGoTest("workspace/tetris/step_01_test.go", nonexistentStdlib); err == nil || !strings.Contains(err.Error(), "could not import") {
+		t.Fatalf("expected nonexistent stdlib import to be rejected, got err=%v", err)
+	}
+}
+
+func TestValidateGoTestEnforcesMainPackageUnderCmd(t *testing.T) {
+	wrongPkg := `package tetris
+
+import "testing"
+
+func TestCLI(t *testing.T) {
+	t.Helper()
+}
+`
+	if err := ValidateGoTest("workspace/tetris/cmd/tetris/step_06_test.go", wrongPkg); err == nil || !strings.Contains(err.Error(), `use "package main" or "package main_test"`) {
+		t.Fatalf("expected non-main package under cmd/ to be rejected, got err=%v", err)
+	}
+
+	for _, pkg := range []string{"main", "main_test"} {
+		okSrc := "package " + pkg + "\n\nimport \"testing\"\n\nfunc TestCLI(t *testing.T) {\n\tt.Helper()\n}\n"
+		if err := ValidateGoTest("workspace/tetris/cmd/tetris/step_06_test.go", okSrc); err != nil {
+			t.Fatalf("expected package %s under cmd/ to pass, got err=%v", pkg, err)
+		}
 	}
 }
