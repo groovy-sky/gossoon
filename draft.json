@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "steps": [
+    {
+      "summary": "Create the tetris package directory structure.",
+      "editable_path": "workspace/tetris",
+      "requirement_ids": [
+        "R1",
+        "R2",
+        "R7"
+      ]
+    },
+    {
+      "summary": "Implement the game board with 10 columns and 20 rows.",
+      "editable_path": "workspace/tetris/game",
+      "requirement_ids": [
+        "R3"
+      ]
+    },
+    {
+      "summary": "Implement tetromino shapes and spawning logic.",
+      "editable_path": "workspace/tetris/game",
+      "requirement_ids": [
+        "R3",
+        "R4"
+      ]
+    },
+    {
+      "summary": "Add movement, rotation, and gravity mechanics for the tetrominoes.",
+      "editable_path": "workspace/tetris/game",
+      "requirement_ids": [
+        "R3"
+      ]
+    },
+    {
+      "summary": "Implement line clearing, scoring, level progression, and game-over detection.",
+      "editable_path": "workspace/tetris/game",
+      "requirement_ids": [
+        "R3"
+      ]
+    },
+    {
+      "summary": "Create the CLI interface with ANSI rendering and terminal state management.",
+      "editable_path": "workspace/tetris/cmd/tetris",
+      "requirement_ids": [
+        "R1",
+        "R5"
+      ]
+    },
+    {
+      "summary": "Implement control handling for movement, rotation, drop, pause, restart, and exit.",
+      "editable_path": "workspace/tetris/cmd/tetris",
+      "requirement_ids": [
+        "R6"
+      ]
+    },
+    {
+      "summary": "Write focused Go tests for all core game mechanics and CLI validation.",
+      "editable_path": "workspace/tetris/internal/test",
+      "requirement_ids": [
+        "R8"
+      ]
+    }
+  ]
+}
