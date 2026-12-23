@@ -70,6 +70,11 @@ func TestRenderStepTestCLIEnforcesMainPackageAndOsExec(t *testing.T) {
 			t.Fatalf("rendered CLI test missing %q:\n%s", want, got)
 		}
 	}
+
+	// Non-main packages cannot run `go run .` and must reject kind "cli".
+	if _, err := RenderStepTest(spec, "workspace/tetris/step_01_test.go", "tetris"); err == nil || !strings.Contains(err.Error(), `only valid when package_name is "main"`) {
+		t.Fatalf("expected cli test in non-main package to be rejected, got err=%v", err)
+	}
 }
 
 func TestRenderStepTestUnitAutoImportsAndRejectsPlaceholders(t *testing.T) {

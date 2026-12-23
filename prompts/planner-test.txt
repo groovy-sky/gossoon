@@ -9,8 +9,10 @@ Choose the simplest test `kind` for each test in `tests` (1 to 4 focused tests):
    steps. Provide `dirs` (package-relative directory paths) and/or `files`
    (`{ "path": "...", "contains": ["..."] }`). Never include `"workspace/"` or
    the package's own root prefix in paths.
-2. `kind: "cli"` — for CLI commands, `--help`, unknown flag validation, or exit
-   status checks under `cmd/<app>`. Provide `cli_cases` with `name`, `args`,
+2. `kind: "cli"` — ONLY when `package_name` is `main` (for example under
+   `cmd/<app>`). It runs `go run .` in the test's own directory; NEVER use
+   `kind: "cli"` when `package_name` is not `main` (use `kind: "fs"` or
+   `kind: "unit"` instead). Provide `cli_cases` with `name`, `args`,
    optional `want_nonzero_exit` (boolean), and optional `want_contains` substrings.
 3. `kind: "unit"` — for Go package behavior tests. Provide ONLY the Go statements
    inside `func Test...(t *testing.T) { ... }` in `body` (no `package`, no

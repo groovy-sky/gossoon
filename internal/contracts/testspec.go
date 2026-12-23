@@ -94,6 +94,9 @@ func RenderStepTest(spec StepTestSpec, targetRepoPath, pkgName string) (string, 
 			funcs = append(funcs, fnCode)
 
 		case "cli":
+			if pkgName != "main" {
+				return "", fmt.Errorf("cli test %q runs `go run .` in the test's own directory, so it is only valid when package_name is \"main\" (e.g. under cmd/<app>), not %q; use kind \"fs\" or \"unit\" for this step", tc.Name, pkgName)
+			}
 			if len(tc.CLICases) == 0 {
 				return "", fmt.Errorf("cli test %q must specify at least one entry in cli_cases", tc.Name)
 			}
