@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/groovy-sky/gossoon/schemas/step-test-spec.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "summary", "tests"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "summary": {"type": "string", "minLength": 1, "maxLength": 240},
+    "tests": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 6,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "kind"],
+        "properties": {
+          "name": {"type": "string", "pattern": "^Test[A-Z][A-Za-z0-9_]{1,60}$"},
+          "kind": {"type": "string", "enum": ["fs", "cli", "unit"]},
+          "dirs": {
+            "type": "array",
+            "maxItems": 10,
+            "items": {"type": "string", "minLength": 1, "maxLength": 120}
+          },
+          "files": {
+            "type": "array",
+            "maxItems": 10,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["path"],
+              "properties": {
+                "path": {"type": "string", "minLength": 1, "maxLength": 120},
+                "contains": {
+                  "type": "array",
+                  "maxItems": 10,
+                  "items": {"type": "string", "minLength": 1, "maxLength": 120}
+                }
+              }
+            }
+          },
+          "cli_cases": {
+            "type": "array",
+            "maxItems": 6,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["name", "args"],
+              "properties": {
+                "name": {"type": "string", "minLength": 1, "maxLength": 60},
+                "args": {
+                  "type": "array",
+                  "maxItems": 12,
+                  "items": {"type": "string", "maxLength": 120}
+                },
+                "want_nonzero_exit": {"type": "boolean"},
+                "want_contains": {
+                  "type": "array",
+                  "maxItems": 8,
+                  "items": {"type": "string", "minLength": 1, "maxLength": 120}
+                }
+              }
+            }
+          },
+          "body": {"type": "string", "maxLength": 2400}
+        }
+      }
+    }
+  }
+}

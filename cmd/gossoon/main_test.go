@@ -36,7 +36,7 @@ func TestRunPlanWritesTestFileAndAssemblesContract(t *testing.T) {
 	writeTestJSON(t, taskPath, task)
 
 	calls := 0
-	testSource := "package greeter\n\nimport \"testing\"\n\nfunc TestGreet(t *testing.T) { t.Helper() }\n"
+	testSpecJSON := `{"schema_version":1,"summary":"Verify Greet returns a greeting","tests":[{"name":"TestGreet","kind":"unit","body":"got := Greet()\nif got == \"\" {\n\tt.Fatal(\"expected non-empty greeting\")\n}"}]}`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/apply-template":
@@ -51,15 +51,7 @@ func TestRunPlanWritesTestFileAndAssemblesContract(t *testing.T) {
 			case 2:
 				_ = json.NewEncoder(w).Encode(modelResponse(`{"schema_version":1,"steps":[{"summary":"Implement greeting","editable_path":"workspace/greeter/","requirement_ids":["R1"]}]}`, "stop", nil))
 			case 3:
-				arguments, _ := json.Marshal(map[string]any{
-					"path": "greeter/greeter_test.go", "content": testSource,
-				})
-				_ = json.NewEncoder(w).Encode(modelResponse("", "tool_calls", []any{
-					map[string]any{
-						"id": "write_test", "type": "function",
-						"function": map[string]any{"name": "coreutils_write_file", "arguments": string(arguments)},
-					},
-				}))
+				_ = json.NewEncoder(w).Encode(modelResponse(testSpecJSON, "stop", nil))
 			default:
 				t.Errorf("unexpected completion call %d", calls)
 				http.Error(w, "unexpected completion", http.StatusInternalServerError)
@@ -91,10 +83,10 @@ func TestRunPlanWritesTestFileAndAssemblesContract(t *testing.T) {
 	if contract.Steps[0].ID != 1 || contract.AcceptanceTests[0].ID != "T1" {
 		t.Fatalf("controller IDs were not assigned: %+v", contract)
 	}
-	if contract.TestFiles[0].Content != testSource {
-		t.Fatal("controller did not assemble the on-disk test content")
+	if !strings.Contains(contract.TestFiles[0].Content, "func TestGreet(t *testing.T)") {
+		t.Fatalf("controller did not render the Go test content: %s", contract.TestFiles[0].Content)
 	}
-	if _, err := os.Stat(filepath.Join(workspace, "greeter", "greeter_test.go")); err != nil {
+	if _, err := os.Stat(filepath.Join(workspace, "greeter", "step_01_fixture_test.go")); err != nil {
 		t.Fatal(err)
 	}
 	if calls != 3 {
@@ -118,8 +110,8 @@ func TestRunPlanRetriesWithFreshPromptAfterRejectedGoTest(t *testing.T) {
 	writeTestJSON(t, taskPath, task)
 
 	calls := 0
-	badSource := "package greeter\n\nfunc Greet() string { return \"hi\" }\n"
-	goodSource := "package greeter\n\nimport \"testing\"\n\nfunc TestGreet(t *testing.T) {\n\tif false {\n\t\tt.Fatal(\"unreachable\")\n\t}\n}\n"
+	badSpec := `{"schema_version":1,"summary":"Placeholder","tests":[{"name":"TestGreet","kind":"unit","body":"if false {\n\tt.Fatal(\"unreachable\")\n}"}]}`
+	goodSpec := `{"schema_version":1,"summary":"Verify Greet","tests":[{"name":"TestGreet","kind":"unit","body":"if Greet() == \"\" {\n\tt.Fatal(\"empty greeting\")\n}"}]}`
 	var retryPrompt string
 	var retryMessageCount int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -143,29 +135,13 @@ func TestRunPlanRetriesWithFreshPromptAfterRejectedGoTest(t *testing.T) {
 			case 2:
 				_ = json.NewEncoder(w).Encode(modelResponse(`{"schema_version":1,"steps":[{"summary":"Implement greeting","editable_path":"workspace/greeter","requirement_ids":["R1"]}]}`, "stop", nil))
 			case 3:
-				arguments, _ := json.Marshal(map[string]any{
-					"path": "greeter/step_01_test.go", "content": badSource,
-				})
-				_ = json.NewEncoder(w).Encode(modelResponse("", "tool_calls", []any{
-					map[string]any{
-						"id": "write_bad", "type": "function",
-						"function": map[string]any{"name": "coreutils_write_file", "arguments": string(arguments)},
-					},
-				}))
+				_ = json.NewEncoder(w).Encode(modelResponse(badSpec, "stop", nil))
 			case 4:
 				retryMessageCount = len(req.Messages)
 				if len(req.Messages) > 1 {
 					retryPrompt = req.Messages[1].Content
 				}
-				arguments, _ := json.Marshal(map[string]any{
-					"path": "greeter/step_01_test.go", "content": goodSource,
-				})
-				_ = json.NewEncoder(w).Encode(modelResponse("", "tool_calls", []any{
-					map[string]any{
-						"id": "write_good", "type": "function",
-						"function": map[string]any{"name": "coreutils_write_file", "arguments": string(arguments)},
-					},
-				}))
+				_ = json.NewEncoder(w).Encode(modelResponse(goodSpec, "stop", nil))
 			default:
 				t.Errorf("unexpected completion call %d", calls)
 				http.Error(w, "unexpected completion", http.StatusInternalServerError)
@@ -192,20 +168,34 @@ func TestRunPlanRetriesWithFreshPromptAfterRejectedGoTest(t *testing.T) {
 	if retryMessageCount != 2 {
 		t.Fatalf("retry message count = %d, want 2 (fresh conversation)", retryMessageCount)
 	}
-	if !strings.Contains(retryPrompt, "contains no runnable Go test") {
-		t.Fatalf("retry prompt did not surface write_file rejection error: %s", retryPrompt)
+	if !strings.Contains(retryPrompt, "placeholder") {
+		t.Fatalf("retry prompt did not surface spec rejection error: %s", retryPrompt)
 	}
-	if !strings.Contains(retryPrompt, "## Previous Rejected File (greeter/step_01_test.go)") ||
-		!strings.Contains(retryPrompt, "1: package greeter") ||
-		!strings.Contains(retryPrompt, "3: func Greet()") {
-		t.Fatalf("retry prompt did not include line-numbered rejected Go test: %s", retryPrompt)
+	if !strings.Contains(retryPrompt, "## Previous Rejected JSON") ||
+		!strings.Contains(retryPrompt, "TestGreet") {
+		t.Fatalf("retry prompt did not include previous rejected JSON spec: %s", retryPrompt)
 	}
 	attempt1, err := os.ReadFile(filepath.Join(artifacts, "step-01-test-attempt-01.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(attempt1), "contains no runnable Go test") || !strings.Contains(string(attempt1), "rejected_content") {
+	if !strings.Contains(string(attempt1), "placeholder") || !strings.Contains(string(attempt1), "spec_raw") {
 		t.Fatalf("attempt 1 artifact did not capture rejection details: %s", attempt1)
+	}
+}
+
+func TestInferGoPackageNameCmdUsesMain(t *testing.T) {
+	cases := map[string]string{
+		"workspace":                  "main",
+		"workspace/tetris":           "tetris",
+		"workspace/tetris/game":      "game",
+		"workspace/tetris/cmd/tetris": "main",
+		"workspace/cmd/cli":          "main",
+	}
+	for in, want := range cases {
+		if got := inferGoPackageName(in); got != want {
+			t.Errorf("inferGoPackageName(%q) = %q, want %q", in, got, want)
+		}
 	}
 }
 

@@ -72,6 +72,10 @@ func runPlan(args []string) error {
 	if err != nil {
 		return err
 	}
+	testSpecSchema, err := os.ReadFile(filepath.Join(*root, "schemas", "step-test-spec.schema.json"))
+	if err != nil {
+		return err
+	}
 	client := newInferenceClient(assets, *endpoint)
 	var usage inference.TokenUsage
 	client.OnUsage = usage.Add
@@ -130,16 +134,12 @@ func runPlan(args []string) error {
 	draftText := inference.SanitizePromptInput("", draftData, nil)
 	results := make([]contracts.StepTestResult, len(draft.Steps))
 	usedPaths := map[string]bool{}
+	pkgTestHistory := map[string][]string{}
 	for i, step := range draft.Steps {
 		stepNumber := i + 1
 		if err := ensureWorkspaceDir(*workspaceDir, step.EditablePath); err != nil {
 			return fmt.Errorf("prepare step %d directory %q: %w", stepNumber, step.EditablePath, err)
 		}
-		workspaceBefore, err := snapshotWorkspace(*workspaceDir)
-		if err != nil {
-			return err
-		}
-		toolDir := stripWorkspacePrefix(step.EditablePath)
 		testFileName, err := stepTestFileName(stepNumber, task.TaskID, *jobGUID)
 		if err != nil {
 			return err
@@ -147,67 +147,46 @@ func runPlan(args []string) error {
 		targetRepoPath := step.EditablePath + "/" + testFileName
 		targetToolPath := stripWorkspacePrefix(targetRepoPath)
 		pkgName := inferGoPackageName(step.EditablePath)
-		assignment := fmt.Sprintf("%s\n\n## Approved Draft\n%s\n\n## Assigned Step\nnumber: %d\nsummary: %s\neditable_path: %s\ntool_directory: %s\ntarget_test_file: %s\npackage_name: %s\nrequirements: %s",
-			taskText, draftText, stepNumber, step.Summary, step.EditablePath, toolDir, targetToolPath, pkgName,
+		assignment := fmt.Sprintf("%s\n\n## Approved Draft\n%s\n\n## Assigned Step\nnumber: %d\nsummary: %s\neditable_path: %s\ntarget_test_file: %s\npackage_name: %s\nrequirements: %s",
+			taskText, draftText, stepNumber, step.Summary, step.EditablePath, targetToolPath, pkgName,
 			strings.Join(step.RequirementIDs, ", "))
+		if prior := formatPriorPackageTests(pkgTestHistory[step.EditablePath]); prior != "" {
+			assignment += "\n\n## Prior Frozen Tests in Same Package (reuse these exact type/function names)\n" + prior
+		}
 		var lastErr error
-		var lastRejectedPath string
-		var lastRejectedContent string
+		var lastRawSpec []byte
 		var prevFailure string
-		var prevSnapshot map[string]string
 		for attempt := 1; attempt <= assets.Limits.MaxAttemptsPerStep; attempt++ {
-			userPrompt := buildPlannerTestPrompt(assignment, targetToolPath, pkgName, lastErr, lastRejectedPath, lastRejectedContent)
+			userPrompt := buildPlannerTestSpecPrompt(assignment, lastRawSpec, lastErr)
 			conversation := []inference.Message{
 				{Role: "system", Content: string(testPrompt)},
 				{Role: "user", Content: userPrompt},
 			}
-			var execOutcome mcpToolOutcome
-			var loopMessages []inference.Message
-			loopMessages, execOutcome, err = runToolLoopScopedWithOutcome(ctx, &client, profile, conversation,
-				*workspaceDir, []string{"write_file"}, assets.Limits,
-				mcpToolScope{
-					allowedWriteDirs: []string{toolDir},
-					suggestedFile:    targetToolPath,
-					requireGoTest:    true,
-					autoOverwrite:    true,
-					firstRoundTool:   "coreutils_write_file",
-					maxRounds:        1,
-					maxTurnTokens:    2048,
-				})
+			var spec contracts.StepTestSpec
+			specResult, completeErr := client.CompleteStructuredMessages(
+				ctx, profile, conversation, testSpecSchema, &spec)
+			var rendered string
+			if completeErr == nil {
+				rendered, completeErr = contracts.RenderStepTest(spec, targetRepoPath, pkgName)
+			}
 			var stepResult contracts.StepTestResult
-			var completeErr error
-			if err != nil {
-				switch {
-				case ctx.Err() != nil:
-					return fmt.Errorf("test session for step %d: %w", stepNumber, err)
-				case errors.Is(err, inference.ErrToolCallTruncated):
-					completeErr = fmt.Errorf("test response was truncated at the token limit; write a much shorter Go test (25-50 lines, 1-2 focused Test* functions): %w", err)
-				case isInferenceTimeoutError(err):
-					completeErr = fmt.Errorf("test session timed out; write a shorter, concise test (30-60 lines): %w", err)
-				default:
-					return fmt.Errorf("test session for step %d: %w", stepNumber, err)
+			if completeErr == nil {
+				fullPath := filepath.Join(*workspaceDir, filepath.FromSlash(targetToolPath))
+				if err := os.MkdirAll(filepath.Dir(fullPath), 0o755); err != nil {
+					return fmt.Errorf("create step %d test dir: %w", stepNumber, err)
 				}
-			} else {
-				stepResult, completeErr = detectWrittenStepTest(*workspaceDir, step, usedPaths, workspaceBefore, targetToolPath)
-				if completeErr != nil && execOutcome.lastRejectErr == nil {
-					if recovered, recErr := tryRecoverFencedGoTest(*workspaceDir, targetToolPath, loopMessages); recovered {
-						stepResult, completeErr = detectWrittenStepTest(*workspaceDir, step, usedPaths, workspaceBefore, targetToolPath)
-					} else if recErr != nil {
-						completeErr = recErr
-					}
+				if err := os.WriteFile(fullPath, []byte(rendered), 0o600); err != nil {
+					return fmt.Errorf("write step %d test %s: %w", stepNumber, targetRepoPath, err)
 				}
-				if completeErr != nil && execOutcome.lastRejectErr != nil {
-					completeErr = execOutcome.lastRejectErr
+				stepResult = contracts.StepTestResult{
+					Status:  "ready",
+					Summary: strings.TrimSpace(spec.Summary),
+					Path:    targetRepoPath,
 				}
 			}
-			artifactPayload := map[string]any{"result": stepResult}
-			if stepResult.Path != "" {
-				rel := strings.TrimPrefix(stepResult.Path, "workspace/")
-				if content, readErr := os.ReadFile(filepath.Join(*workspaceDir, filepath.FromSlash(rel))); readErr == nil {
-					artifactPayload["file_content"] = string(content)
-				}
-			} else if execOutcome.lastRejectedContent != "" {
-				artifactPayload["rejected_content"] = execOutcome.lastRejectedContent
+			artifactPayload := map[string]any{"result": stepResult, "spec_raw": string(specResult.Raw)}
+			if rendered != "" {
+				artifactPayload["file_content"] = rendered
 			}
 			rawResult, _ := json.Marshal(artifactPayload)
 			if err := writeAttemptArtifact(middleDir, fmt.Sprintf("step-%02d-test", stepNumber), attempt, rawResult, completeErr); err != nil {
@@ -217,21 +196,21 @@ func runPlan(args []string) error {
 				results[i] = stepResult
 				fmt.Fprintf(os.Stderr, "gossoon: step %d/%d test accepted (%s)\n", stepNumber, len(draft.Steps), results[i].Path)
 				usedPaths[results[i].Path] = true
+				pkgTestHistory[step.EditablePath] = append(pkgTestHistory[step.EditablePath], rendered)
 				relative := strings.TrimPrefix(results[i].Path, "workspace/")
 				if err := os.Chmod(filepath.Join(*workspaceDir, filepath.FromSlash(relative)), 0o444); err != nil {
 					return fmt.Errorf("freeze step %d test: %w", stepNumber, err)
 				}
 				break
 			}
-			snapshotAfter, err := snapshotWorkspace(*workspaceDir)
-			if err != nil {
-				return err
+			if ctx.Err() != nil {
+				return fmt.Errorf("test session for step %d: %w", stepNumber, completeErr)
 			}
-			if attempt > 1 && completeErr.Error() == prevFailure && workspaceSnapshotsEqual(snapshotAfter, prevSnapshot) {
-				return fmt.Errorf("step %d test made no workspace changes and repeated the same rejection on attempt %d: %w",
+			if attempt > 1 && completeErr.Error() == prevFailure && string(specResult.Raw) == string(lastRawSpec) {
+				return fmt.Errorf("step %d test repeated the same invalid spec on attempt %d: %w",
 					stepNumber, attempt, completeErr)
 			}
-			prevFailure, prevSnapshot = completeErr.Error(), snapshotAfter
+			prevFailure = completeErr.Error()
 			if attempt == assets.Limits.MaxAttemptsPerStep {
 				return fmt.Errorf("step %d test failed after %d attempts: %w",
 					stepNumber, attempt, completeErr)
@@ -239,8 +218,7 @@ func runPlan(args []string) error {
 			fmt.Fprintf(os.Stderr, "gossoon: step %d/%d test attempt %d/%d failed: %v\n",
 				stepNumber, len(draft.Steps), attempt, assets.Limits.MaxAttemptsPerStep, completeErr)
 			lastErr = completeErr
-			lastRejectedPath = execOutcome.lastRejectedPath
-			lastRejectedContent = execOutcome.lastRejectedContent
+			lastRawSpec = specResult.Raw
 		}
 	}
 	contract, err := contracts.BuildContract(task, draft, results, *workspaceDir, verification.IDs())
@@ -638,6 +616,9 @@ func runToolLoopScopedWithOutcome(ctx context.Context, client *inference.Client,
 func inferGoPackageName(editablePath string) string {
 	clean := filepath.ToSlash(filepath.Clean(editablePath))
 	if clean == "" || clean == "." || clean == "workspace" {
+		return "main"
+	}
+	if filepath.Base(filepath.Dir(clean)) == "cmd" {
 		return "main"
 	}
 	base := filepath.Base(clean)
@@ -1337,6 +1318,43 @@ func buildDraftRepairPrompt(taskText string, task contracts.Task, previousRaw []
 	}
 	fmt.Fprintf(&b, "\n\nRepair the previous draft JSON above so it passes validation. Every requirement ID (%s) MUST appear in at least one step's `requirement_ids` array (for cross-cutting constraints such as stdlib-only or module preservation, add that requirement ID to step 1 or any step that enforces it). Return only the repaired schema-valid draft JSON.",
 		strings.Join(reqIDs, ", "))
+	return b.String()
+}
+
+func buildPlannerTestSpecPrompt(assignment string, lastRaw []byte, lastErr error) string {
+	if lastErr == nil {
+		return assignment + "\n\nReturn ONLY the schema-valid JSON step test specification."
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s\n\n## Previous Attempt Error\n%s", assignment, sanitizeAttempt([]byte(lastErr.Error())))
+	if len(lastRaw) > 0 {
+		fmt.Fprintf(&b, "\n\n## Previous Rejected JSON\n%s", sanitizeAttempt(lastRaw))
+	}
+	b.WriteString("\n\nFix the reported error and return ONLY the corrected schema-valid JSON step test specification.")
+	return b.String()
+}
+
+func formatPriorPackageTests(tests []string) string {
+	if len(tests) == 0 {
+		return ""
+	}
+	const maxBytes = 1500
+	var b strings.Builder
+	for _, src := range tests {
+		trimmed := strings.TrimSpace(src)
+		if trimmed == "" {
+			continue
+		}
+		if b.Len()+len(trimmed)+10 > maxBytes {
+			break
+		}
+		if b.Len() > 0 {
+			b.WriteString("\n\n")
+		}
+		b.WriteString("```go\n")
+		b.WriteString(trimmed)
+		b.WriteString("\n```")
+	}
 	return b.String()
 }
 

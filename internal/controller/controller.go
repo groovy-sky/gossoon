@@ -232,7 +232,7 @@ func RequireControllerPaths(root string) error {
 		"README.md", "PLAN.md", "go.mod", "workspace/README.md",
 		"schemas/task.schema.json", "schemas/contract.schema.json",
 		"schemas/doer-result.schema.json", "schemas/plan-draft.schema.json",
-		"schemas/step-test-result.schema.json", "schemas/work-result.schema.json",
+		"schemas/step-test-result.schema.json", "schemas/step-test-spec.schema.json", "schemas/work-result.schema.json",
 		"schemas/evidence.schema.json", "schemas/state.schema.json",
 		"prompts/planner.txt", "prompts/planner-test.txt", "prompts/doer.txt",
 		"docs/architecture.md", "docs/operations.md", "docs/security.md",
