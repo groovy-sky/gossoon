@@ -64,11 +64,19 @@ func runPlan(args []string) error {
 	if err != nil {
 		return err
 	}
+	scaffoldPrompt, err := os.ReadFile(filepath.Join(*root, "prompts", "planner-scaffold.txt"))
+	if err != nil {
+		return err
+	}
 	testPrompt, err := os.ReadFile(filepath.Join(*root, "prompts", "planner-test.txt"))
 	if err != nil {
 		return err
 	}
 	draftSchema, err := os.ReadFile(filepath.Join(*root, "schemas", "plan-draft.schema.json"))
+	if err != nil {
+		return err
+	}
+	scaffoldSchema, err := os.ReadFile(filepath.Join(*root, "schemas", "scaffold.schema.json"))
 	if err != nil {
 		return err
 	}
@@ -132,6 +140,63 @@ func runPlan(args []string) error {
 		return err
 	}
 	draftText := inference.SanitizePromptInput("", draftData, nil)
+
+	// Phase 1: Generate and compile-check a minimal Go API scaffold.
+	scaffoldBaseDir, err := os.MkdirTemp("", "gossoon-scaffold-*")
+	if err != nil {
+		return fmt.Errorf("create scaffold temp dir: %w", err)
+	}
+	defer os.RemoveAll(scaffoldBaseDir)
+
+	var activeScaffoldDir string
+	var scaffold contracts.Scaffold
+	var lastScaffoldRaw []byte
+	var lastScaffoldErr error
+	var prevScaffoldFailure string
+	for attempt := 1; attempt <= assets.Limits.MaxAttemptsPerStep; attempt++ {
+		scaffoldUserPrompt := buildScaffoldPrompt(taskText, draftText, lastScaffoldRaw, lastScaffoldErr)
+		scaffoldMessages := []inference.Message{
+			{Role: "system", Content: string(scaffoldPrompt)},
+			{Role: "user", Content: scaffoldUserPrompt},
+		}
+		attemptDir := filepath.Join(scaffoldBaseDir, fmt.Sprintf("attempt-%02d", attempt))
+		if err := os.MkdirAll(attemptDir, 0o755); err != nil {
+			return fmt.Errorf("create scaffold attempt dir: %w", err)
+		}
+		scaffold = contracts.Scaffold{}
+		scaffoldResult, completeErr := client.CompleteStructuredMessages(
+			ctx, profile, scaffoldMessages, scaffoldSchema, &scaffold)
+		if completeErr == nil {
+			completeErr = contracts.MaterializeAndValidateScaffold(ctx, scaffold, draft, attemptDir)
+		}
+		if err := writeAttemptArtifact(middleDir, "scaffold", attempt, scaffoldResult.Raw, completeErr); err != nil {
+			return err
+		}
+		if completeErr == nil {
+			activeScaffoldDir = attemptDir
+			if err := writeJSONFile(filepath.Join(*outputDir, "scaffold.json"), scaffold); err != nil {
+				return err
+			}
+			fmt.Fprintf(os.Stderr, "gossoon: phase 1 scaffold validated (%d file(s))\n", len(scaffold.Files))
+			break
+		}
+		if ctx.Err() != nil {
+			return fmt.Errorf("scaffold session: %w", completeErr)
+		}
+		if attempt > 1 && completeErr.Error() == prevScaffoldFailure && string(scaffoldResult.Raw) == string(lastScaffoldRaw) {
+			return fmt.Errorf("phase 1 scaffold repeated the same invalid output on attempt %d: %w", attempt, completeErr)
+		}
+		prevScaffoldFailure = completeErr.Error()
+		if attempt == assets.Limits.MaxAttemptsPerStep {
+			return fmt.Errorf("phase 1 scaffold failed after %d attempts: %w", attempt, completeErr)
+		}
+		fmt.Fprintf(os.Stderr, "gossoon: phase 1 scaffold attempt %d/%d failed: %v\n",
+			attempt, assets.Limits.MaxAttemptsPerStep, completeErr)
+		lastScaffoldErr = completeErr
+		lastScaffoldRaw = scaffoldResult.Raw
+	}
+
+	// Phase 2: Generate and compile-check frozen acceptance tests per step.
 	results := make([]contracts.StepTestResult, len(draft.Steps))
 	usedPaths := map[string]bool{}
 	pkgTestHistory := map[string][]string{}
@@ -146,10 +211,24 @@ func runPlan(args []string) error {
 		}
 		targetRepoPath := step.EditablePath + "/" + testFileName
 		targetToolPath := stripWorkspacePrefix(targetRepoPath)
+		pkgRelDir := stripWorkspacePrefix(step.EditablePath)
 		pkgName := inferGoPackageName(step.EditablePath)
 		assignment := fmt.Sprintf("%s\n\n## Approved Draft\n%s\n\n## Assigned Step\nnumber: %d\nsummary: %s\neditable_path: %s\ntarget_test_file: %s\npackage_name: %s\nrequirements: %s",
 			taskText, draftText, stepNumber, step.Summary, step.EditablePath, targetToolPath, pkgName,
 			strings.Join(step.RequirementIDs, ", "))
+		hasScaffoldPkg := false
+		if activeScaffoldDir != "" {
+			scaffoldPkgDir := filepath.Join(activeScaffoldDir, filepath.FromSlash(pkgRelDir))
+			if api, apiErr := contracts.ExtractPackageAPI(scaffoldPkgDir); apiErr == nil && api.PackageName != "" {
+				hasScaffoldPkg = true
+				if summary := api.FormatSummary(); summary != "" {
+					assignment += "\n\n## Compiled Package API (Phase 1 Scaffold — use these exact types and signatures)\n```go\n" + summary + "\n```"
+				}
+				if skeleton, skErr := contracts.GenerateTestSkeleton(api); skErr == nil && len(api.Funcs) > 0 {
+					assignment += "\n\n## AST-Generated Test Skeleton (reference signatures)\n```go\n" + strings.TrimSpace(skeleton) + "\n```"
+				}
+			}
+		}
 		if prior := formatPriorPackageTests(pkgTestHistory[step.EditablePath]); prior != "" {
 			assignment += "\n\n## Prior Frozen Tests in Same Package (reuse these exact type/function names)\n" + prior
 		}
@@ -179,10 +258,18 @@ func runPlan(args []string) error {
 				if err := os.WriteFile(fullPath, []byte(rendered), 0o600); err != nil {
 					return fmt.Errorf("write step %d test %s: %w", stepNumber, targetRepoPath, err)
 				}
-				stepResult = contracts.StepTestResult{
-					Status:  "ready",
-					Summary: strings.TrimSpace(spec.Summary),
-					Path:    targetRepoPath,
+				if hasScaffoldPkg {
+					if compileErr := contracts.CompileCheckWorkspace(ctx, activeScaffoldDir, *workspaceDir, pkgRelDir, true); compileErr != nil {
+						_ = os.Remove(fullPath)
+						completeErr = fmt.Errorf("rendered Go test failed go test -c against scaffold: %w", compileErr)
+					}
+				}
+				if completeErr == nil {
+					stepResult = contracts.StepTestResult{
+						Status:  "ready",
+						Summary: strings.TrimSpace(spec.Summary),
+						Path:    targetRepoPath,
+					}
 				}
 			}
 			artifactPayload := map[string]any{"result": stepResult, "spec_raw": string(specResult.Raw)}
@@ -1320,6 +1407,21 @@ func buildDraftRepairPrompt(taskText string, task contracts.Task, previousRaw []
 	}
 	fmt.Fprintf(&b, "\n\nRepair the previous draft JSON above so it passes validation. Every requirement ID (%s) MUST appear in at least one step's `requirement_ids` array (for cross-cutting constraints such as stdlib-only or module preservation, add that requirement ID to step 1 or any step that enforces it). Return only the repaired schema-valid draft JSON.",
 		strings.Join(reqIDs, ", "))
+	return b.String()
+}
+
+func buildScaffoldPrompt(taskText, draftText string, lastRaw []byte, lastErr error) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s\n\n## Approved Draft\n%s", taskText, draftText)
+	if lastErr == nil {
+		b.WriteString("\n\nReturn ONLY the schema-valid JSON Go API scaffold for Phase 1.")
+		return b.String()
+	}
+	fmt.Fprintf(&b, "\n\n## Previous Attempt Error\n%s", sanitizeAttempt([]byte(lastErr.Error())))
+	if len(lastRaw) > 0 {
+		fmt.Fprintf(&b, "\n\n## Previous Rejected Scaffold JSON\n%s", sanitizeAttempt(lastRaw))
+	}
+	b.WriteString("\n\nFix the reported compiler/validation error and return ONLY the corrected schema-valid JSON Go API scaffold.")
 	return b.String()
 }
 

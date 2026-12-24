@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -301,7 +302,7 @@ func defaultRoleMCPTools(role string) []string {
 	case "planner":
 		return []string{"ls", "find", "cat", "grep", "go_outline", "write_file"}
 	case "executor":
-		return []string{"ls", "find", "cat", "grep", "mkdir", "mv", "write_file", "go_outline", "go_check", "go_cleanup"}
+		return []string{"ls", "find", "cat", "grep", "mkdir", "mv", "rm", "write_file", "go_outline", "go_check", "go_cleanup"}
 	default:
 		return []string{"ls", "find", "cat", "grep"}
 	}
@@ -574,6 +575,14 @@ func normalizeMCPToolParams(
 					return raw, loggedPath, formatGoTestRejection(target, err)
 				}
 			} else if strings.HasSuffix(clean, ".go") {
+				if strings.HasSuffix(clean, "_test.go") {
+					parentDir := path.Base(path.Dir(clean))
+					if parentDir == "test" || parentDir == "tests" {
+						pkgParent := path.Dir(path.Dir(clean))
+						suggested := path.Join(pkgParent, path.Base(clean))
+						return raw, loggedPath, fmt.Errorf("Go test file %q must live directly in the package directory (not in a %q subdirectory); write it to %q instead", target, parentDir, suggested)
+					}
+				}
 				content, _ := args["content"].(string)
 				fset := token.NewFileSet()
 				if _, parseErr := parser.ParseFile(fset, clean, content, parser.ParseComments); parseErr != nil {

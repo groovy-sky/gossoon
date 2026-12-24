@@ -36,6 +36,7 @@ func TestRunPlanWritesTestFileAndAssemblesContract(t *testing.T) {
 	writeTestJSON(t, taskPath, task)
 
 	calls := 0
+	scaffoldJSON := `{"schema_version":1,"files":[{"path":"workspace/greeter/greeter.go","content":"package greeter\n\nfunc Greet() string { return \"\" }\n"}]}`
 	testSpecJSON := `{"schema_version":1,"summary":"Verify Greet returns a greeting","tests":[{"name":"TestGreet","kind":"unit","body":"got := Greet()\nif got == \"\" {\n\tt.Fatal(\"expected non-empty greeting\")\n}"}]}`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -51,6 +52,8 @@ func TestRunPlanWritesTestFileAndAssemblesContract(t *testing.T) {
 			case 2:
 				_ = json.NewEncoder(w).Encode(modelResponse(`{"schema_version":1,"steps":[{"summary":"Implement greeting","editable_path":"workspace/greeter/","requirement_ids":["R1"]}]}`, "stop", nil))
 			case 3:
+				_ = json.NewEncoder(w).Encode(modelResponse(scaffoldJSON, "stop", nil))
+			case 4:
 				_ = json.NewEncoder(w).Encode(modelResponse(testSpecJSON, "stop", nil))
 			default:
 				t.Errorf("unexpected completion call %d", calls)
@@ -89,8 +92,11 @@ func TestRunPlanWritesTestFileAndAssemblesContract(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(workspace, "greeter", "step_01_fixture_test.go")); err != nil {
 		t.Fatal(err)
 	}
-	if calls != 3 {
-		t.Fatalf("completion calls = %d, want 3", calls)
+	if _, err := os.Stat(filepath.Join(artifacts, "scaffold.json")); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 4 {
+		t.Fatalf("completion calls = %d, want 4", calls)
 	}
 }
 
@@ -110,6 +116,7 @@ func TestRunPlanRetriesWithFreshPromptAfterRejectedGoTest(t *testing.T) {
 	writeTestJSON(t, taskPath, task)
 
 	calls := 0
+	scaffoldJSON := `{"schema_version":1,"files":[{"path":"workspace/greeter/greeter.go","content":"package greeter\n\nfunc Greet() string { return \"\" }\n"}]}`
 	badSpec := `{"schema_version":1,"summary":"Placeholder","tests":[{"name":"TestGreet","kind":"unit","body":"if false {\n\tt.Fatal(\"unreachable\")\n}"}]}`
 	goodSpec := `{"schema_version":1,"summary":"Verify Greet","tests":[{"name":"TestGreet","kind":"unit","body":"if Greet() == \"\" {\n\tt.Fatal(\"empty greeting\")\n}"}]}`
 	var retryPrompt string
@@ -135,8 +142,10 @@ func TestRunPlanRetriesWithFreshPromptAfterRejectedGoTest(t *testing.T) {
 			case 2:
 				_ = json.NewEncoder(w).Encode(modelResponse(`{"schema_version":1,"steps":[{"summary":"Implement greeting","editable_path":"workspace/greeter","requirement_ids":["R1"]}]}`, "stop", nil))
 			case 3:
-				_ = json.NewEncoder(w).Encode(modelResponse(badSpec, "stop", nil))
+				_ = json.NewEncoder(w).Encode(modelResponse(scaffoldJSON, "stop", nil))
 			case 4:
+				_ = json.NewEncoder(w).Encode(modelResponse(badSpec, "stop", nil))
+			case 5:
 				retryMessageCount = len(req.Messages)
 				if len(req.Messages) > 1 {
 					retryPrompt = req.Messages[1].Content
@@ -162,7 +171,7 @@ func TestRunPlanRetriesWithFreshPromptAfterRejectedGoTest(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if calls != 4 {
+	if calls != 5 {
 		t.Fatalf("completion calls = %d, want 4", calls)
 	}
 	if retryMessageCount != 2 {
@@ -1160,10 +1169,17 @@ func TestStepTestFileName(t *testing.T) {
 }
 
 func TestExecutorOmitsEditFileAndWriteFileRejectsDuplicateDecls(t *testing.T) {
+	hasRM := false
 	for _, tool := range defaultRoleMCPTools("executor") {
 		if tool == "edit_file" {
 			t.Fatal("executor tool list should not expose edit_file")
 		}
+		if tool == "rm" {
+			hasRM = true
+		}
+	}
+	if !hasRM {
+		t.Fatal("executor tool list should expose rm")
 	}
 
 	ws := t.TempDir()
@@ -1189,5 +1205,21 @@ func TestExecutorOmitsEditFileAndWriteFileRejectsDuplicateDecls(t *testing.T) {
 	})
 	if _, _, err := normalizeMCPToolParams("write_file", dupSiblingArgs, ws, []string{"tetris/game"}, nil, "", false, true); err == nil || !strings.Contains(err.Error(), "already defined in board.go") {
 		t.Fatalf("expected sibling duplicate declaration to be rejected, got err=%v", err)
+	}
+
+	dupInTestArgs, _ := json.Marshal(map[string]any{
+		"path":    "tetris/game/board_test.go",
+		"content": "package game\n\ntype Board struct{}\n",
+	})
+	if _, _, err := normalizeMCPToolParams("write_file", dupInTestArgs, ws, []string{"tetris/game"}, nil, "", false, true); err == nil || !strings.Contains(err.Error(), "do NOT redeclare package types/functions inside a *_test.go file") {
+		t.Fatalf("expected tailored *_test.go duplicate error, got err=%v", err)
+	}
+
+	nestedTestDirArgs, _ := json.Marshal(map[string]any{
+		"path":    "tetris/game/test/board_test.go",
+		"content": "package game\n\nimport \"testing\"\n\nfunc TestBoard(t *testing.T) { t.Helper() }\n",
+	})
+	if _, _, err := normalizeMCPToolParams("write_file", nestedTestDirArgs, ws, []string{"tetris/game"}, nil, "", false, true); err == nil || !strings.Contains(err.Error(), `write it to "tetris/game/board_test.go" instead`) {
+		t.Fatalf("expected nested test/ directory *_test.go to be rejected, got err=%v", err)
 	}
 }

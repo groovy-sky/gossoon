@@ -208,6 +208,10 @@ func CheckPackageDuplicateDecls(targetPath, content, dir string) error {
 		}
 		for _, sib := range extractTopLevelDecls(sibFset, sibParsed) {
 			if line, conflict := targetSet[sib.name]; conflict {
+				if strings.HasSuffix(targetBase, "_test.go") && !strings.HasSuffix(name, "_test.go") {
+					return fmt.Errorf("line %d: %s is already defined in %s:%d; do NOT redeclare package types/functions inside a *_test.go file (they are already in scope in the same package) — write only Test* functions in %s",
+						line, sib.name, name, sib.line, targetBase)
+				}
 				return fmt.Errorf("line %d: %s redeclares symbol already defined in %s:%d; either put new code in a separate declaration or update %s with coreutils_write_file",
 					line, sib.name, name, sib.line, name)
 			}
