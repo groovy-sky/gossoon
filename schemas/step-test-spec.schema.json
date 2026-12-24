@@ -17,7 +17,7 @@
         "required": ["name", "kind"],
         "properties": {
           "name": {"type": "string", "pattern": "^Test[A-Z][A-Za-z0-9_]{1,60}$"},
-          "kind": {"type": "string", "enum": ["fs", "cli", "unit"]},
+          "kind": {"type": "string", "enum": ["fs", "cli", "pkg", "unit"]},
           "dirs": {
             "type": "array",
             "maxItems": 10,
@@ -62,6 +62,13 @@
                 }
               }
             }
+          },
+          "min_go_files": {"type": "integer", "minimum": 1, "maximum": 20},
+          "min_test_funcs": {"type": "integer", "minimum": 1, "maximum": 30},
+          "require_test_patterns": {
+            "type": "array",
+            "maxItems": 10,
+            "items": {"type": "string", "minLength": 2, "maxLength": 60}
           },
           "body": {"type": "string", "maxLength": 2400}
         }

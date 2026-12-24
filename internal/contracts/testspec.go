@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/groovy-sky/gossoon/internal/goquality"
 )
 
 type StepTestSpec struct {
@@ -19,12 +21,15 @@ type StepTestSpec struct {
 }
 
 type TestCaseSpec struct {
-	Name     string        `json:"name"`
-	Kind     string        `json:"kind"`
-	Dirs     []string      `json:"dirs,omitempty"`
-	Files    []FileCheck   `json:"files,omitempty"`
-	CLICases []CLICaseSpec `json:"cli_cases,omitempty"`
-	Body     string        `json:"body,omitempty"`
+	Name                string        `json:"name"`
+	Kind                string        `json:"kind"`
+	Dirs                []string      `json:"dirs,omitempty"`
+	Files               []FileCheck   `json:"files,omitempty"`
+	CLICases            []CLICaseSpec `json:"cli_cases,omitempty"`
+	MinGoFiles          int           `json:"min_go_files,omitempty"`
+	MinTestFuncs        int           `json:"min_test_funcs,omitempty"`
+	RequireTestPatterns []string      `json:"require_test_patterns,omitempty"`
+	Body                string        `json:"body,omitempty"`
 }
 
 type FileCheck struct {
@@ -67,6 +72,8 @@ func RenderStepTest(spec StepTestSpec, targetRepoPath, pkgName string) (string, 
 	needsOS := false
 	needsExec := false
 	needsStrings := false
+	needsGoAST := false
+	needsStrconv := false
 	var funcs []string
 
 	for i, tc := range spec.Tests {
@@ -110,6 +117,19 @@ func RenderStepTest(spec StepTestSpec, targetRepoPath, pkgName string) (string, 
 			}
 			funcs = append(funcs, fnCode)
 
+		case "pkg":
+			needsOS = true
+			needsStrings = true
+			needsGoAST = true
+			fnCode, usesStrconv, err := renderPkgTest(tc)
+			if err != nil {
+				return "", err
+			}
+			if usesStrconv {
+				needsStrconv = true
+			}
+			funcs = append(funcs, fnCode)
+
 		case "unit":
 			fnCode, err := renderUnitTest(tc)
 			if err != nil {
@@ -118,17 +138,25 @@ func RenderStepTest(spec StepTestSpec, targetRepoPath, pkgName string) (string, 
 			funcs = append(funcs, fnCode)
 
 		default:
-			return "", fmt.Errorf("test %q has unsupported kind %q (must be fs, cli, or unit)", tc.Name, tc.Kind)
+			return "", fmt.Errorf("test %q has unsupported kind %q (must be fs, cli, pkg, or unit)", tc.Name, tc.Kind)
 		}
 	}
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "package %s\n\nimport (\n", pkgName)
+	if needsGoAST {
+		b.WriteString("\t\"go/ast\"\n")
+		b.WriteString("\t\"go/parser\"\n")
+		b.WriteString("\t\"go/token\"\n")
+	}
 	if needsOS {
 		b.WriteString("\t\"os\"\n")
 	}
 	if needsExec {
 		b.WriteString("\t\"os/exec\"\n")
+	}
+	if needsStrconv {
+		b.WriteString("\t\"strconv\"\n")
 	}
 	if needsStrings {
 		b.WriteString("\t\"strings\"\n")
@@ -141,6 +169,9 @@ func RenderStepTest(spec StepTestSpec, targetRepoPath, pkgName string) (string, 
 	}
 
 	rendered := b.String()
+	if cleaned, cleanErr := goquality.CleanupSource(cleanTarget, rendered); cleanErr == nil && cleaned.Changed {
+		rendered = cleaned.Content
+	}
 	if normalized, ok := NormalizeGoTestImports(cleanTarget, rendered); ok {
 		rendered = normalized
 	}
@@ -265,6 +296,129 @@ func renderCLITest(tc TestCaseSpec) (string, bool, error) {
 	}
 	b.WriteString("}")
 	return b.String(), usesStrings, nil
+}
+
+func renderPkgTest(tc TestCaseSpec) (string, bool, error) {
+	minGoFiles := tc.MinGoFiles
+	if minGoFiles < 1 {
+		minGoFiles = 1
+	}
+	minTestFuncs := tc.MinTestFuncs
+	if minTestFuncs < 1 {
+		minTestFuncs = 1
+	}
+	var patterns []string
+	for _, p := range tc.RequireTestPatterns {
+		trimmed := strings.TrimSpace(p)
+		if trimmed != "" {
+			patterns = append(patterns, trimmed)
+		}
+	}
+	usesStrconv := len(patterns) > 0
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "func %s(t *testing.T) {\n", tc.Name)
+	b.WriteString("\tentries, err := os.ReadDir(\".\")\n")
+	b.WriteString("\tif err != nil {\n")
+	b.WriteString("\t\tt.Fatalf(\"read package directory: %v\", err)\n")
+	b.WriteString("\t}\n")
+	b.WriteString("\tfset := token.NewFileSet()\n")
+	b.WriteString("\timplFiles := 0\n")
+	b.WriteString("\trealTests := 0\n")
+	if usesStrconv {
+		b.WriteString("\tvar testNames []string\n")
+	}
+	b.WriteString("\tfor _, entry := range entries {\n")
+	b.WriteString("\t\tname := entry.Name()\n")
+	b.WriteString("\t\tif entry.IsDir() || !strings.HasSuffix(name, \".go\") {\n")
+	b.WriteString("\t\t\tcontinue\n")
+	b.WriteString("\t\t}\n")
+	b.WriteString("\t\tif strings.HasPrefix(name, \"step_\") && strings.HasSuffix(name, \"_test.go\") {\n")
+	b.WriteString("\t\t\tcontinue\n")
+	b.WriteString("\t\t}\n")
+	b.WriteString("\t\tparsed, parseErr := parser.ParseFile(fset, name, nil, 0)\n")
+	b.WriteString("\t\tif parseErr != nil {\n")
+	b.WriteString("\t\t\tt.Fatalf(\"parse %s: %v\", name, parseErr)\n")
+	b.WriteString("\t\t}\n")
+	b.WriteString("\t\tif !strings.HasSuffix(name, \"_test.go\") {\n")
+	b.WriteString("\t\t\tif len(parsed.Decls) > 0 {\n")
+	b.WriteString("\t\t\t\timplFiles++\n")
+	b.WriteString("\t\t\t}\n")
+	b.WriteString("\t\t\tcontinue\n")
+	b.WriteString("\t\t}\n")
+	b.WriteString("\t\tfor _, decl := range parsed.Decls {\n")
+	b.WriteString("\t\t\tfn, ok := decl.(*ast.FuncDecl)\n")
+	b.WriteString("\t\t\tif !ok || fn.Recv != nil || !strings.HasPrefix(fn.Name.Name, \"Test\") || fn.Body == nil || len(fn.Body.List) == 0 {\n")
+	b.WriteString("\t\t\t\tcontinue\n")
+	b.WriteString("\t\t\t}\n")
+	b.WriteString("\t\t\tif len(fn.Body.List) == 1 {\n")
+	b.WriteString("\t\t\t\tif ifStmt, ok := fn.Body.List[0].(*ast.IfStmt); ok && ifStmt.Init == nil && ifStmt.Else == nil {\n")
+	b.WriteString("\t\t\t\t\tif id, ok := ifStmt.Cond.(*ast.Ident); ok && id.Name == \"false\" {\n")
+	b.WriteString("\t\t\t\t\t\tcontinue\n")
+	b.WriteString("\t\t\t\t\t}\n")
+	b.WriteString("\t\t\t\t}\n")
+	b.WriteString("\t\t\t}\n")
+	b.WriteString("\t\t\thasAssert := false\n")
+	b.WriteString("\t\t\tast.Inspect(fn.Body, func(n ast.Node) bool {\n")
+	b.WriteString("\t\t\t\tcall, ok := n.(*ast.CallExpr)\n")
+	b.WriteString("\t\t\t\tif !ok {\n")
+	b.WriteString("\t\t\t\t\treturn true\n")
+	b.WriteString("\t\t\t\t}\n")
+	b.WriteString("\t\t\t\tsel, ok := call.Fun.(*ast.SelectorExpr)\n")
+	b.WriteString("\t\t\t\tif !ok {\n")
+	b.WriteString("\t\t\t\t\treturn true\n")
+	b.WriteString("\t\t\t\t}\n")
+	b.WriteString("\t\t\t\tswitch sel.Sel.Name {\n")
+	b.WriteString("\t\t\t\tcase \"Error\", \"Errorf\", \"Fatal\", \"Fatalf\", \"Fail\", \"FailNow\", \"Run\":\n")
+	b.WriteString("\t\t\t\t\thasAssert = true\n")
+	if usesStrconv {
+		b.WriteString("\t\t\t\t\tif sel.Sel.Name == \"Run\" && len(call.Args) > 0 {\n")
+		b.WriteString("\t\t\t\t\t\tif lit, ok := call.Args[0].(*ast.BasicLit); ok && lit.Kind == token.STRING {\n")
+		b.WriteString("\t\t\t\t\t\t\tif unq, uErr := strconv.Unquote(lit.Value); uErr == nil {\n")
+		b.WriteString("\t\t\t\t\t\t\t\ttestNames = append(testNames, strings.ToLower(unq))\n")
+		b.WriteString("\t\t\t\t\t\t\t}\n")
+		b.WriteString("\t\t\t\t\t\t}\n")
+		b.WriteString("\t\t\t\t\t}\n")
+	}
+	b.WriteString("\t\t\t\t}\n")
+	b.WriteString("\t\t\t\treturn true\n")
+	b.WriteString("\t\t\t})\n")
+	b.WriteString("\t\t\tif !hasAssert {\n")
+	b.WriteString("\t\t\t\tcontinue\n")
+	b.WriteString("\t\t\t}\n")
+	b.WriteString("\t\t\trealTests++\n")
+	if usesStrconv {
+		b.WriteString("\t\t\ttestNames = append(testNames, strings.ToLower(fn.Name.Name))\n")
+	}
+	b.WriteString("\t\t}\n")
+	b.WriteString("\t}\n")
+	fmt.Fprintf(&b, "\tif implFiles < %d {\n", minGoFiles)
+	fmt.Fprintf(&b, "\t\tt.Errorf(\"found %%d non-test .go implementation file(s), want at least %d\", implFiles)\n", minGoFiles)
+	b.WriteString("\t}\n")
+	fmt.Fprintf(&b, "\tif realTests < %d {\n", minTestFuncs)
+	fmt.Fprintf(&b, "\t\tt.Errorf(\"found %%d runnable non-frozen Test* function(s) with assertions, want at least %d\", realTests)\n", minTestFuncs)
+	b.WriteString("\t}\n")
+	if usesStrconv {
+		quoted := make([]string, 0, len(patterns))
+		for _, p := range patterns {
+			quoted = append(quoted, strconv.Quote(p))
+		}
+		fmt.Fprintf(&b, "\tfor _, want := range []string{%s} {\n", strings.Join(quoted, ", "))
+		b.WriteString("\t\tneedle := strings.ToLower(want)\n")
+		b.WriteString("\t\tmatched := false\n")
+		b.WriteString("\t\tfor _, got := range testNames {\n")
+		b.WriteString("\t\t\tif strings.Contains(got, needle) {\n")
+		b.WriteString("\t\t\t\tmatched = true\n")
+		b.WriteString("\t\t\t\tbreak\n")
+		b.WriteString("\t\t\t}\n")
+		b.WriteString("\t\t}\n")
+		b.WriteString("\t\tif !matched {\n")
+		b.WriteString("\t\t\tt.Errorf(\"missing unit test or subtest covering %q (found tests: %v)\", want, testNames)\n")
+		b.WriteString("\t\t}\n")
+		b.WriteString("\t}\n")
+	}
+	b.WriteString("}")
+	return b.String(), usesStrconv, nil
 }
 
 func renderUnitTest(tc TestCaseSpec) (string, error) {

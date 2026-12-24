@@ -1343,7 +1343,7 @@ func formatPriorPackageTests(tests []string) string {
 	if len(tests) == 0 {
 		return ""
 	}
-	const maxBytes = 1500
+	const maxBytes = 4000
 	var b strings.Builder
 	for _, src := range tests {
 		trimmed := strings.TrimSpace(src)

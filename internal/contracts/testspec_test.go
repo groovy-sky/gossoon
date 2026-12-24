@@ -1,6 +1,9 @@
 package contracts
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -179,7 +182,7 @@ func TestRenderStepTestUnitRejectsShadowingTestParamAndPreservesRenderedOnValida
 
 	unusedVarSpec := StepTestSpec{
 		SchemaVersion: 1,
-		Summary:       "Unused local var",
+		Summary:       "Unused local var is auto-cleaned",
 		Tests: []TestCaseSpec{
 			{
 				Name: "TestUnused",
@@ -188,11 +191,30 @@ func TestRenderStepTestUnitRejectsShadowingTestParamAndPreservesRenderedOnValida
 			},
 		},
 	}
-	rendered, err := RenderStepTest(unusedVarSpec, "workspace/tetris/game/step_03_test.go", "game")
-	if err == nil || !strings.Contains(err.Error(), "declared and not used") {
-		t.Fatalf("expected unused local var validation error, got err=%v", err)
+	cleanedSrc, err := RenderStepTest(unusedVarSpec, "workspace/tetris/game/step_03_test.go", "game")
+	if err != nil {
+		t.Fatalf("expected unused local var to be auto-cleaned, got err=%v", err)
 	}
-	if !strings.Contains(rendered, "unused := 1") {
+	if strings.Contains(cleanedSrc, "unused :=") {
+		t.Fatalf("expected unused var to be removed, got:\n%s", cleanedSrc)
+	}
+
+	undeclaredAssignSpec := StepTestSpec{
+		SchemaVersion: 1,
+		Summary:       "Undeclared LHS assignment preserves rendered source",
+		Tests: []TestCaseSpec{
+			{
+				Name: "TestUndeclared",
+				Kind: "unit",
+				Body: "missing = 1\nb := NewBoard()\nif b == nil {\n\tt.Fatal(\"nil\")\n}",
+			},
+		},
+	}
+	rendered, err := RenderStepTest(undeclaredAssignSpec, "workspace/tetris/game/step_03_test.go", "game")
+	if err == nil || !strings.Contains(err.Error(), `undefined local variable "missing"`) {
+		t.Fatalf("expected undeclared local variable validation error, got err=%v", err)
+	}
+	if !strings.Contains(rendered, "missing = 1") {
 		t.Fatalf("expected RenderStepTest to return rendered Go source on validation error, got %q", rendered)
 	}
 
@@ -232,5 +254,87 @@ func TestRenderStepTestUnitRejectsShadowingTestParamAndPreservesRenderedOnValida
 	}
 	if strings.Count(unwrappedSrc, "package controls") != 1 || strings.Count(unwrappedSrc, "func TestControlHandling") != 1 {
 		t.Fatalf("expected single package and TestControlHandling after unwrapping, got:\n%s", unwrappedSrc)
+	}
+}
+
+func TestRenderStepTestPkgEndToEnd(t *testing.T) {
+	spec := StepTestSpec{
+		SchemaVersion: 1,
+		Summary:       "Verify core package implementation and unit tests",
+		Tests: []TestCaseSpec{
+			{
+				Name:                "TestCoreContract",
+				Kind:                "pkg",
+				MinGoFiles:          1,
+				MinTestFuncs:        2,
+				RequireTestPatterns: []string{"init", "move"},
+			},
+		},
+	}
+	rendered, err := RenderStepTest(spec, "workspace/app/core/step_02_test.go", "core")
+	if err != nil {
+		t.Fatalf("RenderStepTest(pkg) failed: %v", err)
+	}
+
+	tmpMod := t.TempDir()
+	if err := os.WriteFile(filepath.Join(tmpMod, "go.mod"), []byte("module example.com/pkgtest\n\ngo 1.24\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pkgDir := filepath.Join(tmpMod, "core")
+	if err := os.MkdirAll(pkgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pkgDir, "step_02_test.go"), []byte(rendered), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	runGoTest := func() (string, error) {
+		cmd := exec.Command("go", "test", "./core")
+		cmd.Dir = tmpMod
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+
+	// 1. Empty package must fail.
+	if out, err := runGoTest(); err == nil {
+		t.Fatalf("expected empty package to fail pkg contract test; output:\n%s", out)
+	}
+
+	// 2. Impl + placeholder test must fail.
+	if err := os.WriteFile(filepath.Join(pkgDir, "core.go"), []byte("package core\n\nfunc Value() int { return 1 }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	placeholderTest := "package core\n\nimport \"testing\"\n\nfunc TestInit(t *testing.T) {\n\tif false {\n\t\tt.Fatal(\"stub\")\n\t}\n}\n"
+	if err := os.WriteFile(filepath.Join(pkgDir, "core_test.go"), []byte(placeholderTest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runGoTest(); err == nil || !strings.Contains(out, "found 0 runnable non-frozen Test*") {
+		t.Fatalf("expected placeholder test to be ignored and fail; err=%v output:\n%s", err, out)
+	}
+
+	// 3. Real tests covering both patterns (func name + t.Run subtest) must pass.
+	realTests := `package core
+
+import "testing"
+
+func TestInitState(t *testing.T) {
+	if Value() != 1 {
+		t.Fatalf("got %d, want 1", Value())
+	}
+}
+
+func TestBehavior(t *testing.T) {
+	t.Run("move bounds", func(t *testing.T) {
+		if Value() == 0 {
+			t.Error("unexpected zero")
+		}
+	})
+}
+`
+	if err := os.WriteFile(filepath.Join(pkgDir, "core_test.go"), []byte(realTests), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runGoTest(); err != nil {
+		t.Fatalf("expected valid implementation + unit tests to pass pkg contract test; err=%v output:\n%s", err, out)
 	}
 }

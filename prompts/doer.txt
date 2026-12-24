@@ -11,13 +11,17 @@ declaration used by the frozen `*_test.go` file in the same directory. Any
 unqualified type, function, constant, or variable referenced by this step's
 frozen `*_test.go` must be defined in `.go` files inside THIS step's
 `editable_paths` — never try to create or edit sibling directories outside
-`editable_paths`. Organize implementation code into small, single-purpose
-functions (prefer <50 lines and low branching complexity; split large functions
-into focused helpers) and keep each concern in its own small `.go` file (for
-example `types.go`, `engine.go`, `render.go`) rather than growing one large
-file. When updating an existing file, inspect it with `coreutils_cat` first and
-write the complete, clean file with `coreutils_write_file` without duplicating
-declarations from itself or sibling files in the same package.
+`editable_paths`. For implementation steps, write both clean `.go` source files
+AND focused `*_test.go` unit tests (for example `core_test.go`, `engine_test.go`)
+with real assertions (`t.Errorf` / `t.Fatalf`) covering all requirements and any
+test patterns checked by the frozen `step_*_test.go`. Organize implementation
+code into small, single-purpose functions (prefer <50 lines and low branching
+complexity; split large functions into focused helpers) and keep each concern
+in its own small `.go` file (for example `types.go`, `engine.go`, `render.go`)
+rather than growing one large file. When updating an existing file, inspect it
+with `coreutils_cat` first and write the complete, clean file with
+`coreutils_write_file` without duplicating declarations from itself or sibling
+files in the same package.
 
 `.go` files written via `coreutils_write_file` are automatically `gofmt`-formatted,
 import-normalized, and cleaned of unused local variables — do not call
