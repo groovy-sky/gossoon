@@ -1,0 +1,258 @@
+{
+  "schema_version": 2,
+  "task_id": "issue-13",
+  "requirements": [
+    {
+      "id": "R1",
+      "text": "Build a playable terminal Tetris game entirely below workspace/tetris and expose the CLI at go run ./workspace/tetris/cmd/tetris."
+    },
+    {
+      "id": "R2",
+      "text": "Use only the Go standard library and preserve the repository module and all existing protected files."
+    },
+    {
+      "id": "R3",
+      "text": "Implement a 10-column by 20-row board, all seven standard tetrominoes, spawning, gravity, left/right movement, soft drop, hard drop, rotation, locking, line clearing, scoring, level progression, game-over detection, and restart."
+    },
+    {
+      "id": "R4",
+      "text": "Provide deterministic game-core behavior by accepting an injectable random source or seed; tests must not depend on terminal timing or global random state."
+    },
+    {
+      "id": "R5",
+      "text": "Render the board and current score, level, and cleared-line count in an ANSI terminal without corrupting the display, and restore terminal state before exit."
+    },
+    {
+      "id": "R6",
+      "text": "Support the documented controls: Left/Right arrows move, Down soft-drops, Up rotates clockwise, Space hard-drops, P pauses, R restarts, and Q exits; control handling must be independent from the game rules."
+    },
+    {
+      "id": "R7",
+      "text": "Include a non-interactive --help mode and validate unknown flags with a non-zero exit status."
+    },
+    {
+      "id": "R8",
+      "text": "Add focused Go tests for collision boundaries, rotations, line clearing, hard drop and locking, scoring and levels, game-over behavior, pause/restart behavior, and invalid CLI flags."
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "id": "T1",
+      "command_id": "go-test",
+      "requirement_ids": [
+        "R1",
+        "R2",
+        "R7"
+      ],
+      "step": 1
+    },
+    {
+      "id": "T2",
+      "command_id": "go-test",
+      "requirement_ids": [
+        "R3"
+      ],
+      "step": 2
+    },
+    {
+      "id": "T3",
+      "command_id": "go-test",
+      "requirement_ids": [
+        "R3",
+        "R4"
+      ],
+      "step": 3
+    },
+    {
+      "id": "T4",
+      "command_id": "go-test",
+      "requirement_ids": [
+        "R3",
+        "R6"
+      ],
+      "step": 4
+    },
+    {
+      "id": "T5",
+      "command_id": "go-test",
+      "requirement_ids": [
+        "R3",
+        "R5"
+      ],
+      "step": 5
+    },
+    {
+      "id": "T6",
+      "command_id": "go-test",
+      "requirement_ids": [
+        "R3",
+        "R6"
+      ],
+      "step": 6
+    },
+    {
+      "id": "T7",
+      "command_id": "go-test",
+      "requirement_ids": [
+        "R5"
+      ],
+      "step": 7
+    },
+    {
+      "id": "T8",
+      "command_id": "go-test",
+      "requirement_ids": [
+        "R8"
+      ],
+      "step": 8
+    }
+  ],
+  "test_files": [
+    {
+      "path": "workspace/tetris/step_01_issue-13_4656c82b-46f7-5a2b-98fb-dcefeccdcd84_test.go",
+      "content": "package tetris\n\nimport (\n\t\"os\"\n\t\"strings\"\n\t\"testing\"\n)\n\nfunc TestDirectoryStructure(t *testing.T) {\n\tfor _, dir := range []string{\"board\", \"pieces\", \"game\", \"scoring\", \"render\", \"cmd/tetris\"} {\n\t\tinfo, err := os.Stat(dir)\n\t\tif err != nil {\n\t\t\tt.Fatalf(\"expected directory %q: %v\", dir, err)\n\t\t}\n\t\tif !info.IsDir() {\n\t\t\tt.Fatalf(\"expected %q to be a directory\", dir)\n\t\t}\n\t}\n\tdata1, err1 := os.ReadFile(\"README.md\")\n\tif err1 != nil {\n\t\tt.Fatalf(\"read %q: %v\", \"README.md\", err1)\n\t}\n\tfor _, want := range []string{\"Tetris Game\", \"go run ./workspace/tetris/cmd/tetris\"} {\n\t\tif !strings.Contains(string(data1), want) {\n\t\t\tt.Errorf(\"%q missing expected text %q\", \"README.md\", want)\n\t\t}\n\t}\n}\n",
+      "command_id": "go-test",
+      "step": 1
+    },
+    {
+      "path": "workspace/tetris/board/step_02_issue-13_4656c82b-46f7-5a2b-98fb-dcefeccdcd84_test.go",
+      "content": "package board\n\nimport (\n\t\"testing\"\n)\n\nfunc TestBoardSize(t *testing.T) {\n\tb := NewBoard()\n\tif b.Width() != 10 || b.Height() != 20 {\n\t\tt.Fatalf(\"got %dx%d, want 10x20\", b.Width(), b.Height())\n\t}\n\n\t// Test collision boundaries\n\tpiece := NewTestPiece(ShapeI)\n\tif !b.CanMove(piece, 0, 0) {\n\t\tt.Fatal(\"new piece should fit in board\")\n\t}\n\tif b.CanMove(piece, 10, 0) {\n\t\tt.Fatal(\"piece should not move beyond right boundary\")\n\t}\n\tif b.CanMove(piece, -1, 0) {\n\t\tt.Fatal(\"piece should not move beyond left boundary\")\n\t}\n}\n",
+      "command_id": "go-test",
+      "step": 2
+    },
+    {
+      "path": "workspace/tetris/pieces/step_03_issue-13_4656c82b-46f7-5a2b-98fb-dcefeccdcd84_test.go",
+      "content": "package pieces\n\nimport (\n\t\"math/rand\"\n\t\"testing\"\n)\n\nfunc TestTetrominoShapes(t *testing.T) {\n\tshapes := getTetrominoShapes()\n\tif len(shapes) != 7 {\n\t\tt.Fatalf(\"expected 7 tetrominoes, got %d\", len(shapes))\n\t}\n\tfor _, shape := range shapes {\n\t\tif len(shape) \u003c 1 {\n\t\t\tt.Errorf(\"shape has no cells\")\n\t\t}\n\t}\n}\n\nfunc TestTetrominoSpawning(t *testing.T) {\n\trand.Seed(42)\n\tboard := NewBoard(10, 20)\n\tpiece := spawnRandomPiece(board, rand.NewSource(42))\n\tif piece == nil {\n\t\tt.Fatal(\"spawned piece is nil\")\n\t}\n\tif piece.x != 3 || piece.y != 0 {\n\t\tt.Errorf(\"piece spawned at (%d,%d), want (3,0)\", piece.x, piece.y)\n\t}\n}\n\nfunc TestTetrominoRotation(t *testing.T) {\n\tshapes := getTetrominoShapes()\n\tfor _, shape := range shapes {\n\t\trotated := rotateShape(shape)\n\t\tif len(rotated) != len(shape) {\n\t\t\tt.Errorf(\"rotation changed shape size for %v\", shape)\n\t\t}\n\t}\n}\n\nfunc TestTetrominoCollision(t *testing.T) {\n\tboard := NewBoard(10, 20)\n\tpiece := \u0026Piece{x: 3, y: 0, shape: getTetrominoShapes()[0]}\n\tif hasCollision(board, piece) {\n\t\tt.Error(\"piece should not collide at spawn position\")\n\t}\n}\n",
+      "command_id": "go-test",
+      "step": 3
+    },
+    {
+      "path": "workspace/tetris/game/step_04_issue-13_4656c82b-46f7-5a2b-98fb-dcefeccdcd84_test.go",
+      "content": "package game\n\nimport (\n\t\"reflect\"\n\t\"testing\"\n)\n\nfunc TestPieceMovementBounds(t *testing.T) {\n\tb := NewBoard(10, 20)\n\tpiece := NewTetromino('I')\n\tif err := b.Spawn(piece); err != nil {\n\t\tt.Fatalf(\"failed to spawn piece: %v\", err)\n\t}\n\n\t// Test left boundary\n\tpiece.MoveLeft()\n\tif !b.IsCollision(piece) {\n\t\tt.Errorf(\"piece should collide with left boundary\")\n\t}\n\n\t// Test right boundary\n\tpiece.ResetPosition()\n\tpiece.MoveRight()\n\tif !b.IsCollision(piece) {\n\t\tt.Errorf(\"piece should collide with right boundary\")\n\t}\n}\n\nfunc TestPieceRotation(t *testing.T) {\n\tb := NewBoard(10, 20)\n\tpiece := NewTetromino('L')\n\tif err := b.Spawn(piece); err != nil {\n\t\tt.Fatalf(\"failed to spawn piece: %v\", err)\n\t}\n\n\toriginalShape := piece.Shape()\n\tpiece.RotateClockwise()\n\tif reflect.DeepEqual(originalShape, piece.Shape()) {\n\t\tt.Errorf(\"rotation did not change shape\")\n\t}\n\n\t// Test rotation collision\n\tpiece.ResetPosition()\n\tpiece.MoveDown()\n\tpiece.RotateClockwise()\n\tif !b.IsCollision(piece) {\n\t\tt.Errorf(\"rotated piece should collide with existing blocks\")\n\t}\n}\n\nfunc TestGravityAndLocking(t *testing.T) {\n\tb := NewBoard(10, 20)\n\tpiece := NewTetromino('O')\n\tif err := b.Spawn(piece); err != nil {\n\t\tt.Fatalf(\"failed to spawn piece: %v\", err)\n\t}\n\n\t// Simulate gravity until lock\n\tfor i := 0; i \u003c 15; i++ {\n\t\tb.MoveDown(piece)\n\t}\n\n\tif !b.IsLocked(piece) {\n\t\tt.Errorf(\"piece should have locked after reaching bottom\")\n\t}\n}\n\nfunc TestSoftDropAndHardDrop(t *testing.T) {\n\tb := NewBoard(10, 20)\n\tpiece := NewTetromino('I')\n\tif err := b.Spawn(piece); err != nil {\n\t\tt.Fatalf(\"failed to spawn piece: %v\", err)\n\t}\n\n\t// Soft drop (move down once)\n\tb.MoveDown(piece)\n\tif !b.IsCollision(piece) {\n\t\tt.Errorf(\"soft drop should not move past bottom\")\n\t}\n\n\t// Hard drop (lock immediately)\n\tpiece.ResetPosition()\n\tb.HardDrop(piece)\n\tif !b.IsLocked(piece) {\n\t\tt.Errorf(\"hard drop did not lock piece\")\n\t}\n}\n",
+      "command_id": "go-test",
+      "step": 4
+    },
+    {
+      "path": "workspace/tetris/scoring/step_05_issue-13_4656c82b-46f7-5a2b-98fb-dcefeccdcd84_test.go",
+      "content": "package scoring\n\nimport (\n\t\"testing\"\n)\n\nfunc TestLineClearing(t *testing.T) {\n\ts := NewScoring(10, 20)\n\tif s.LinesCleared() != 0 {\n\t\tt.Fatalf(\"initial lines cleared should be 0, got %d\", s.LinesCleared())\n\t}\n\ts.IncrementLinesCleared(4)\n\tif s.LinesCleared() != 4 {\n\t\tt.Fatalf(\"lines cleared should be 4, got %d\", s.LinesCleared())\n\t}\n}\n\nfunc TestScoreCalculation(t *testing.T) {\n\ts := NewScoring(10, 20)\n\ts.IncrementLinesCleared(1)\n\tif s.Score() != 100 {\n\t\tt.Fatalf(\"score should be 100 for 1 line cleared, got %d\", s.Score())\n\t}\n\ts.IncrementLinesCleared(3)\n\tif s.Score() != 500 {\n\t\tt.Fatalf(\"score should be 500 for 4 lines cleared, got %d\", s.Score())\n\t}\n}\n\nfunc TestLevelProgression(t *testing.T) {\n\ts := NewScoring(10, 20)\n\tif s.Level() != 1 {\n\t\tt.Fatalf(\"initial level should be 1, got %d\", s.Level())\n\t}\n\ts.IncrementLinesCleared(10)\n\tif s.Level() != 2 {\n\t\tt.Fatalf(\"level should be 2 after 10 lines cleared, got %d\", s.Level())\n\t}\n}\n\nfunc TestResetScoring(t *testing.T) {\n\ts := NewScoring(10, 20)\n\ts.IncrementLinesCleared(5)\n\ts.Reset()\n\tif s.LinesCleared() != 0 {\n\t\tt.Fatalf(\"lines cleared should reset to 0, got %d\", s.LinesCleared())\n\t}\n\tif s.Score() != 0 {\n\t\tt.Fatalf(\"score should reset to 0, got %d\", s.Score())\n\t}\n\tif s.Level() != 1 {\n\t\tt.Fatalf(\"level should reset to 1, got %d\", s.Level())\n\t}\n}\n",
+      "command_id": "go-test",
+      "step": 5
+    },
+    {
+      "path": "workspace/tetris/game/step_06_issue-13_4656c82b-46f7-5a2b-98fb-dcefeccdcd84_test.go",
+      "content": "package game\n\nimport (\n\t\"testing\"\n)\n\nfunc TestGameOverDetection(t *testing.T) {\n\tg := NewGame()\n\tg.board = \u0026board{cells: make([][]bool, 20), locked: true}\n\tfor i := 0; i \u003c 10; i++ {\n\t\tg.board.cells[0][i] = true\n\t}\n\tif !g.isGameOver() {\n\t\tt.Fatalf(\"Expected game over, but got false\")\n\t}\n}\n\nfunc TestRestartFunctionality(t *testing.T) {\n\tg := NewGame()\n\tg.board.locked = true\n\tif g.restart() == nil {\n\t\tt.Fatalf(\"Expected non-nil error on restart, but got nil\")\n\t}\n\tif !g.board.locked {\n\t\tt.Fatalf(\"Board should remain locked after restart\")\n\t}\n}\n",
+      "command_id": "go-test",
+      "step": 6
+    },
+    {
+      "path": "workspace/tetris/render/step_07_issue-13_4656c82b-46f7-5a2b-98fb-dcefeccdcd84_test.go",
+      "content": "package render\n\nimport (\n\t\"testing\"\n)\n\nfunc TestTerminalStateRestoration(t *testing.T) {\n\tterm, err := term.Open(0)\n\tif err != nil {\n\t\tt.Fatalf(\"failed to open terminal: %v\", err)\n\t}\n\n\tsavedState, err := term.SaveState()\n\tif err != nil {\n\t\tt.Fatalf(\"failed to save state: %v\", err)\n\t}\n\n\tterm.RestoreState(savedState)\n\tif err != nil {\n\t\tt.Fatalf(\"failed to restore state: %v\", err)\n\t}\n\n\t// Verify restoration by checking terminal settings again\n}\n",
+      "command_id": "go-test",
+      "step": 7
+    },
+    {
+      "path": "workspace/tetris/test/step_08_issue-13_4656c82b-46f7-5a2b-98fb-dcefeccdcd84_test.go",
+      "content": "package test\n\nimport (\n\t\"testing\"\n)\n\nfunc TestCollisionBoundaries(t *testing.T) {\n\tb := NewBoard(10, 20)\n\tpiece := NewPiece('I')\n\tpiece.X = 9\n\tif !CheckCollision(b, piece) {\n\t\tt.Fatalf(\"Expected collision at X=9, got no collision\")\n\t}\n\tpiece.X = -1\n\tif !CheckCollision(b, piece) {\n\t\tt.Fatalf(\"Expected collision at X=-1, got no collision\")\n\t}\n}\n\nfunc TestRotation(t *testing.T) {\n\tpiece := NewPiece('T')\n\tpiece.Rotate()\n\tif len(piece.Shape()) != 4 {\n\t\tt.Fatalf(\"Expected 4 blocks after rotation, got %d\", len(piece.Shape()))\n\t}\n}\n\nfunc TestLineClearing(t *testing.T) {\n\tb := NewBoard(10, 20)\n\tb.FillRow(0)\n\tcleared := b.ClearLines()\n\tif cleared != 1 {\n\t\tt.Fatalf(\"Expected 1 line cleared, got %d\", cleared)\n\t}\n}\n\nfunc TestHardDropAndLocking(t *testing.T) {\n\tb := NewBoard(10, 20)\n\tpiece := NewPiece('O')\n\tb.HardDrop(piece)\n\tif piece.Y != 18 {\n\t\tt.Fatalf(\"Expected piece to lock at Y=18, got %d\", piece.Y)\n\t}\n}\n\nfunc TestScoringAndLevels(t *testing.T) {\n\ts := NewScoring()\n\ts.AddLinesCleared(4)\n\tif s.Score != 400 {\n\t\tt.Fatalf(\"Expected score of 400, got %d\", s.Score)\n\t}\n\tif s.Level != 2 {\n\t\tt.Fatalf(\"Expected level 2, got %d\", s.Level)\n\t}\n}\n\nfunc TestGameOverBehavior(t *testing.T) {\n\tb := NewBoard(10, 20)\n\tb.FillRow(19)\n\tgameOver := IsGameOver(b)\n\tif !gameOver {\n\t\tt.Fatalf(\"Expected game over, got false\")\n\t}\n}\n",
+      "command_id": "go-test",
+      "step": 8
+    }
+  ],
+  "steps": [
+    {
+      "id": 1,
+      "summary": "Create the tetris package directory structure.",
+      "editable_paths": [
+        "workspace/tetris"
+      ],
+      "check_ids": [
+        "go-test",
+        "go-vet",
+        "module-tidy-check"
+      ]
+    },
+    {
+      "id": 2,
+      "summary": "Implement the game board with 10 columns and 20 rows.",
+      "editable_paths": [
+        "workspace/tetris/board"
+      ],
+      "check_ids": [
+        "go-test",
+        "go-vet",
+        "module-tidy-check"
+      ]
+    },
+    {
+      "id": 3,
+      "summary": "Implement tetromino shapes and spawning logic.",
+      "editable_paths": [
+        "workspace/tetris/pieces"
+      ],
+      "check_ids": [
+        "go-test",
+        "go-vet",
+        "module-tidy-check"
+      ]
+    },
+    {
+      "id": 4,
+      "summary": "Implement movement, rotation, and gravity mechanics.",
+      "editable_paths": [
+        "workspace/tetris/game"
+      ],
+      "check_ids": [
+        "go-test",
+        "go-vet",
+        "module-tidy-check"
+      ]
+    },
+    {
+      "id": 5,
+      "summary": "Implement line clearing, scoring, and level progression.",
+      "editable_paths": [
+        "workspace/tetris/scoring"
+      ],
+      "check_ids": [
+        "go-test",
+        "go-vet",
+        "module-tidy-check"
+      ]
+    },
+    {
+      "id": 6,
+      "summary": "Implement game-over detection and restart functionality.",
+      "editable_paths": [
+        "workspace/tetris/game"
+      ],
+      "check_ids": [
+        "go-test",
+        "go-vet",
+        "module-tidy-check"
+      ]
+    },
+    {
+      "id": 7,
+      "summary": "Implement ANSI terminal rendering and state restoration.",
+      "editable_paths": [
+        "workspace/tetris/render"
+      ],
+      "check_ids": [
+        "go-test",
+        "go-vet",
+        "module-tidy-check"
+      ]
+    },
+    {
+      "id": 8,
+      "summary": "Write focused Go tests for all core game mechanics.",
+      "editable_paths": [
+        "workspace/tetris/test"
+      ],
+      "check_ids": [
+        "go-test",
+        "go-vet",
+        "module-tidy-check"
+      ]
+    }
+  ]
+}
