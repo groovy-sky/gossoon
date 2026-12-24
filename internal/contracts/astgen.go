@@ -67,7 +67,7 @@ func MaterializeAndValidateScaffold(ctx context.Context, scaffold Scaffold, draf
 			return fmt.Errorf("scaffold file %d path %q must be a clean .go path under workspace/", i+1, file.Path)
 		}
 		if strings.HasSuffix(clean, "_test.go") {
-			return fmt.Errorf("scaffold file %q must not be a *_test.go file; tests are generated in Phase 2", clean)
+			continue
 		}
 		if seen[clean] {
 			return fmt.Errorf("duplicate scaffold file %q", clean)
@@ -110,6 +110,10 @@ func MaterializeAndValidateScaffold(ctx context.Context, scaffold Scaffold, draf
 			return fmt.Errorf("scaffold file %q: %w", clean, err)
 		}
 		cleanedFiles = append(cleanedFiles, ScaffoldFile{Path: clean, Content: content})
+	}
+
+	if len(cleanedFiles) == 0 {
+		return nil
 	}
 
 	// Write files into scaffoldRoot and check package-level duplicate declarations.
@@ -292,7 +296,7 @@ func CompileCheckWorkspace(ctx context.Context, scaffoldRoot, workspaceRoot, pkg
 		}
 		args = []string{"test", "-c", "-o", os.DevNull, target}
 	} else {
-		args = []string{"build", "./..."}
+		args = []string{"test", "-run=^$", "./..."}
 	}
 	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Dir = tmpDir

@@ -137,9 +137,16 @@ func TestMaterializeScaffoldRejectsTestFilesAndBadCmdPackage(t *testing.T) {
 
 	testInScaffold := Scaffold{
 		SchemaVersion: 1,
-		Files:         []ScaffoldFile{{Path: "workspace/demo/cmd/demo/main_test.go", Content: "package main\n"}},
+		Files: []ScaffoldFile{
+			{Path: "workspace/demo/cmd/demo/main.go", Content: "package main\n\nfunc main() {}\n"},
+			{Path: "workspace/demo/cmd/demo/main_test.go", Content: "package main\n\nimport \"testing\"\n\nfunc TestIgnored(t *testing.T) {}\n"},
+		},
 	}
-	if err := MaterializeAndValidateScaffold(context.Background(), testInScaffold, draft, t.TempDir()); err == nil || !strings.Contains(err.Error(), "must not be a *_test.go") {
-		t.Fatalf("expected *_test.go in scaffold to fail, got err=%v", err)
+	dir := t.TempDir()
+	if err := MaterializeAndValidateScaffold(context.Background(), testInScaffold, draft, dir); err != nil {
+		t.Fatalf("expected *_test.go in scaffold to be ignored cleanly, got err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "demo", "cmd", "demo", "main_test.go")); !os.IsNotExist(err) {
+		t.Fatalf("expected *_test.go not to be materialized into scaffold dir")
 	}
 }
