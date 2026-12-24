@@ -1,0 +1,202 @@
+{
+  "schema_version": 2,
+  "task_id": "issue-18",
+  "requirements": [
+    {
+      "id": "R1",
+      "text": "Build a playable terminal Tetris game entirely below workspace/tetris and expose the CLI at go run ./workspace/tetris/cmd/tetris."
+    },
+    {
+      "id": "R2",
+      "text": "Use only the Go standard library and preserve the repository module and all existing protected files."
+    },
+    {
+      "id": "R3",
+      "text": "Implement a 10-column by 20-row board, all seven standard tetrominoes, spawning, gravity, left/right movement, soft drop, hard drop, rotation, locking, line clearing, scoring, level progression, game-over detection, and restart."
+    },
+    {
+      "id": "R4",
+      "text": "Provide deterministic game-core behavior by accepting an injectable random source or seed; tests must not depend on terminal timing or global random state."
+    },
+    {
+      "id": "R5",
+      "text": "Render the board and current score, level, and cleared-line count in an ANSI terminal without corrupting the display, and restore terminal state before exit."
+    },
+    {
+      "id": "R6",
+      "text": "Support the documented controls: Left/Right arrows move, Down soft-drops, Up rotates clockwise, Space hard-drops, P pauses, R restarts, and Q exits; control handling must be independent from the game rules."
+    },
+    {
+      "id": "R7",
+      "text": "Include a non-interactive --help mode and validate unknown flags with a non-zero exit status."
+    },
+    {
+      "id": "R8",
+      "text": "Add focused Go tests for collision boundaries, rotations, line clearing, hard drop and locking, scoring and levels, game-over behavior, pause/restart behavior, and invalid CLI flags."
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "id": "T1",
+      "command_id": "go-test",
+      "requirement_ids": [
+        "R1",
+        "R2"
+      ],
+      "step": 1
+    },
+    {
+      "id": "T2",
+      "command_id": "go-test",
+      "requirement_ids": [
+        "R3",
+        "R4"
+      ],
+      "step": 2
+    },
+    {
+      "id": "T3",
+      "command_id": "go-test",
+      "requirement_ids": [
+        "R5"
+      ],
+      "step": 3
+    },
+    {
+      "id": "T4",
+      "command_id": "go-test",
+      "requirement_ids": [
+        "R6"
+      ],
+      "step": 4
+    },
+    {
+      "id": "T5",
+      "command_id": "go-test",
+      "requirement_ids": [
+        "R7"
+      ],
+      "step": 5
+    },
+    {
+      "id": "T6",
+      "command_id": "go-test",
+      "requirement_ids": [
+        "R8"
+      ],
+      "step": 6
+    }
+  ],
+  "test_files": [
+    {
+      "path": "workspace/tetris/step_01_issue-18_52f8ea81-3f3c-5691-bd16-8ebbbe2246ed_test.go",
+      "content": "package tetris\n\nimport (\n\t\"os\"\n\t\"strings\"\n\t\"testing\"\n)\n\nfunc TestProjectLayout(t *testing.T) {\n\tfor _, dir := range []string{\"core\", \"cmd/tetris\"} {\n\t\tinfo, err := os.Stat(dir)\n\t\tif err != nil {\n\t\t\tt.Fatalf(\"expected directory %q: %v\", dir, err)\n\t\t}\n\t\tif !info.IsDir() {\n\t\t\tt.Fatalf(\"expected %q to be a directory\", dir)\n\t\t}\n\t}\n\tdata1, err1 := os.ReadFile(\"README.md\")\n\tif err1 != nil {\n\t\tt.Fatalf(\"read %q: %v\", \"README.md\", err1)\n\t}\n\tfor _, want := range []string{\"Tetris\", \"CLI at go run ./workspace/tetris/cmd/tetris\"} {\n\t\tif !strings.Contains(string(data1), want) {\n\t\t\tt.Errorf(\"%q missing expected text %q\", \"README.md\", want)\n\t\t}\n\t}\n}\n",
+      "command_id": "go-test",
+      "step": 1
+    },
+    {
+      "path": "workspace/tetris/core/step_02_issue-18_52f8ea81-3f3c-5691-bd16-8ebbbe2246ed_test.go",
+      "content": "package core\n\nimport (\n\t\"go/ast\"\n\t\"go/parser\"\n\t\"go/token\"\n\t\"os\"\n\t\"strconv\"\n\t\"strings\"\n\t\"testing\"\n)\n\nfunc TestCoreImplementation(t *testing.T) {\n\tentries, err := os.ReadDir(\".\")\n\tif err != nil {\n\t\tt.Fatalf(\"read package directory: %v\", err)\n\t}\n\tfset := token.NewFileSet()\n\timplFiles := 0\n\trealTests := 0\n\tvar testNames []string\n\tfor _, entry := range entries {\n\t\tname := entry.Name()\n\t\tif entry.IsDir() || !strings.HasSuffix(name, \".go\") {\n\t\t\tcontinue\n\t\t}\n\t\tif strings.HasPrefix(name, \"step_\") \u0026\u0026 strings.HasSuffix(name, \"_test.go\") {\n\t\t\tcontinue\n\t\t}\n\t\tparsed, parseErr := parser.ParseFile(fset, name, nil, 0)\n\t\tif parseErr != nil {\n\t\t\tt.Fatalf(\"parse %s: %v\", name, parseErr)\n\t\t}\n\t\tif !strings.HasSuffix(name, \"_test.go\") {\n\t\t\tif len(parsed.Decls) \u003e 0 {\n\t\t\t\timplFiles++\n\t\t\t}\n\t\t\tcontinue\n\t\t}\n\t\tfor _, decl := range parsed.Decls {\n\t\t\tfn, ok := decl.(*ast.FuncDecl)\n\t\t\tif !ok || fn.Recv != nil || !strings.HasPrefix(fn.Name.Name, \"Test\") || fn.Body == nil || len(fn.Body.List) == 0 {\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\tif len(fn.Body.List) == 1 {\n\t\t\t\tif ifStmt, ok := fn.Body.List[0].(*ast.IfStmt); ok \u0026\u0026 ifStmt.Init == nil \u0026\u0026 ifStmt.Else == nil {\n\t\t\t\t\tif id, ok := ifStmt.Cond.(*ast.Ident); ok \u0026\u0026 id.Name == \"false\" {\n\t\t\t\t\t\tcontinue\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t}\n\t\t\thasAssert := false\n\t\t\tast.Inspect(fn.Body, func(n ast.Node) bool {\n\t\t\t\tcall, ok := n.(*ast.CallExpr)\n\t\t\t\tif !ok {\n\t\t\t\t\treturn true\n\t\t\t\t}\n\t\t\t\tsel, ok := call.Fun.(*ast.SelectorExpr)\n\t\t\t\tif !ok {\n\t\t\t\t\treturn true\n\t\t\t\t}\n\t\t\t\tswitch sel.Sel.Name {\n\t\t\t\tcase \"Error\", \"Errorf\", \"Fatal\", \"Fatalf\", \"Fail\", \"FailNow\", \"Run\":\n\t\t\t\t\thasAssert = true\n\t\t\t\t\tif sel.Sel.Name == \"Run\" \u0026\u0026 len(call.Args) \u003e 0 {\n\t\t\t\t\t\tif lit, ok := call.Args[0].(*ast.BasicLit); ok \u0026\u0026 lit.Kind == token.STRING {\n\t\t\t\t\t\t\tif unq, uErr := strconv.Unquote(lit.Value); uErr == nil {\n\t\t\t\t\t\t\t\ttestNames = append(testNames, strings.ToLower(unq))\n\t\t\t\t\t\t\t}\n\t\t\t\t\t\t}\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t\treturn true\n\t\t\t})\n\t\t\tif !hasAssert {\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\trealTests++\n\t\t\ttestNames = append(testNames, strings.ToLower(fn.Name.Name))\n\t\t}\n\t}\n\tif implFiles \u003c 2 {\n\t\tt.Errorf(\"found %d non-test .go implementation file(s), want at least 2\", implFiles)\n\t}\n\tif realTests \u003c 4 {\n\t\tt.Errorf(\"found %d runnable non-frozen Test* function(s) with assertions, want at least 4\", realTests)\n\t}\n\tfor _, want := range []string{\"board\", \"tetromino\", \"movement\", \"collision\"} {\n\t\tneedle := strings.ToLower(want)\n\t\tmatched := false\n\t\tfor _, got := range testNames {\n\t\t\tif strings.Contains(got, needle) {\n\t\t\t\tmatched = true\n\t\t\t\tbreak\n\t\t\t}\n\t\t}\n\t\tif !matched {\n\t\t\tt.Errorf(\"missing unit test or subtest covering %q (found tests: %v)\", want, testNames)\n\t\t}\n\t}\n}\n",
+      "command_id": "go-test",
+      "step": 2
+    },
+    {
+      "path": "workspace/tetris/core/step_03_issue-18_52f8ea81-3f3c-5691-bd16-8ebbbe2246ed_test.go",
+      "content": "package core\n\nimport (\n\t\"go/ast\"\n\t\"go/parser\"\n\t\"go/token\"\n\t\"os\"\n\t\"strconv\"\n\t\"strings\"\n\t\"testing\"\n)\n\nfunc TestRenderingImplementation(t *testing.T) {\n\tentries, err := os.ReadDir(\".\")\n\tif err != nil {\n\t\tt.Fatalf(\"read package directory: %v\", err)\n\t}\n\tfset := token.NewFileSet()\n\timplFiles := 0\n\trealTests := 0\n\tvar testNames []string\n\tfor _, entry := range entries {\n\t\tname := entry.Name()\n\t\tif entry.IsDir() || !strings.HasSuffix(name, \".go\") {\n\t\t\tcontinue\n\t\t}\n\t\tif strings.HasPrefix(name, \"step_\") \u0026\u0026 strings.HasSuffix(name, \"_test.go\") {\n\t\t\tcontinue\n\t\t}\n\t\tparsed, parseErr := parser.ParseFile(fset, name, nil, 0)\n\t\tif parseErr != nil {\n\t\t\tt.Fatalf(\"parse %s: %v\", name, parseErr)\n\t\t}\n\t\tif !strings.HasSuffix(name, \"_test.go\") {\n\t\t\tif len(parsed.Decls) \u003e 0 {\n\t\t\t\timplFiles++\n\t\t\t}\n\t\t\tcontinue\n\t\t}\n\t\tfor _, decl := range parsed.Decls {\n\t\t\tfn, ok := decl.(*ast.FuncDecl)\n\t\t\tif !ok || fn.Recv != nil || !strings.HasPrefix(fn.Name.Name, \"Test\") || fn.Body == nil || len(fn.Body.List) == 0 {\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\tif len(fn.Body.List) == 1 {\n\t\t\t\tif ifStmt, ok := fn.Body.List[0].(*ast.IfStmt); ok \u0026\u0026 ifStmt.Init == nil \u0026\u0026 ifStmt.Else == nil {\n\t\t\t\t\tif id, ok := ifStmt.Cond.(*ast.Ident); ok \u0026\u0026 id.Name == \"false\" {\n\t\t\t\t\t\tcontinue\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t}\n\t\t\thasAssert := false\n\t\t\tast.Inspect(fn.Body, func(n ast.Node) bool {\n\t\t\t\tcall, ok := n.(*ast.CallExpr)\n\t\t\t\tif !ok {\n\t\t\t\t\treturn true\n\t\t\t\t}\n\t\t\t\tsel, ok := call.Fun.(*ast.SelectorExpr)\n\t\t\t\tif !ok {\n\t\t\t\t\treturn true\n\t\t\t\t}\n\t\t\t\tswitch sel.Sel.Name {\n\t\t\t\tcase \"Error\", \"Errorf\", \"Fatal\", \"Fatalf\", \"Fail\", \"FailNow\", \"Run\":\n\t\t\t\t\thasAssert = true\n\t\t\t\t\tif sel.Sel.Name == \"Run\" \u0026\u0026 len(call.Args) \u003e 0 {\n\t\t\t\t\t\tif lit, ok := call.Args[0].(*ast.BasicLit); ok \u0026\u0026 lit.Kind == token.STRING {\n\t\t\t\t\t\t\tif unq, uErr := strconv.Unquote(lit.Value); uErr == nil {\n\t\t\t\t\t\t\t\ttestNames = append(testNames, strings.ToLower(unq))\n\t\t\t\t\t\t\t}\n\t\t\t\t\t\t}\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t\treturn true\n\t\t\t})\n\t\t\tif !hasAssert {\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\trealTests++\n\t\t\ttestNames = append(testNames, strings.ToLower(fn.Name.Name))\n\t\t}\n\t}\n\tif implFiles \u003c 2 {\n\t\tt.Errorf(\"found %d non-test .go implementation file(s), want at least 2\", implFiles)\n\t}\n\tif realTests \u003c 4 {\n\t\tt.Errorf(\"found %d runnable non-frozen Test* function(s) with assertions, want at least 4\", realTests)\n\t}\n\tfor _, want := range []string{\"render\", \"ansi\", \"display\", \"terminal\"} {\n\t\tneedle := strings.ToLower(want)\n\t\tmatched := false\n\t\tfor _, got := range testNames {\n\t\t\tif strings.Contains(got, needle) {\n\t\t\t\tmatched = true\n\t\t\t\tbreak\n\t\t\t}\n\t\t}\n\t\tif !matched {\n\t\t\tt.Errorf(\"missing unit test or subtest covering %q (found tests: %v)\", want, testNames)\n\t\t}\n\t}\n}\n",
+      "command_id": "go-test",
+      "step": 3
+    },
+    {
+      "path": "workspace/tetris/core/step_04_issue-18_52f8ea81-3f3c-5691-bd16-8ebbbe2246ed_test.go",
+      "content": "package core\n\nimport (\n\t\"go/ast\"\n\t\"go/parser\"\n\t\"go/token\"\n\t\"os\"\n\t\"strconv\"\n\t\"strings\"\n\t\"testing\"\n)\n\nfunc TestControlHandlingImplementation(t *testing.T) {\n\tentries, err := os.ReadDir(\".\")\n\tif err != nil {\n\t\tt.Fatalf(\"read package directory: %v\", err)\n\t}\n\tfset := token.NewFileSet()\n\timplFiles := 0\n\trealTests := 0\n\tvar testNames []string\n\tfor _, entry := range entries {\n\t\tname := entry.Name()\n\t\tif entry.IsDir() || !strings.HasSuffix(name, \".go\") {\n\t\t\tcontinue\n\t\t}\n\t\tif strings.HasPrefix(name, \"step_\") \u0026\u0026 strings.HasSuffix(name, \"_test.go\") {\n\t\t\tcontinue\n\t\t}\n\t\tparsed, parseErr := parser.ParseFile(fset, name, nil, 0)\n\t\tif parseErr != nil {\n\t\t\tt.Fatalf(\"parse %s: %v\", name, parseErr)\n\t\t}\n\t\tif !strings.HasSuffix(name, \"_test.go\") {\n\t\t\tif len(parsed.Decls) \u003e 0 {\n\t\t\t\timplFiles++\n\t\t\t}\n\t\t\tcontinue\n\t\t}\n\t\tfor _, decl := range parsed.Decls {\n\t\t\tfn, ok := decl.(*ast.FuncDecl)\n\t\t\tif !ok || fn.Recv != nil || !strings.HasPrefix(fn.Name.Name, \"Test\") || fn.Body == nil || len(fn.Body.List) == 0 {\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\tif len(fn.Body.List) == 1 {\n\t\t\t\tif ifStmt, ok := fn.Body.List[0].(*ast.IfStmt); ok \u0026\u0026 ifStmt.Init == nil \u0026\u0026 ifStmt.Else == nil {\n\t\t\t\t\tif id, ok := ifStmt.Cond.(*ast.Ident); ok \u0026\u0026 id.Name == \"false\" {\n\t\t\t\t\t\tcontinue\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t}\n\t\t\thasAssert := false\n\t\t\tast.Inspect(fn.Body, func(n ast.Node) bool {\n\t\t\t\tcall, ok := n.(*ast.CallExpr)\n\t\t\t\tif !ok {\n\t\t\t\t\treturn true\n\t\t\t\t}\n\t\t\t\tsel, ok := call.Fun.(*ast.SelectorExpr)\n\t\t\t\tif !ok {\n\t\t\t\t\treturn true\n\t\t\t\t}\n\t\t\t\tswitch sel.Sel.Name {\n\t\t\t\tcase \"Error\", \"Errorf\", \"Fatal\", \"Fatalf\", \"Fail\", \"FailNow\", \"Run\":\n\t\t\t\t\thasAssert = true\n\t\t\t\t\tif sel.Sel.Name == \"Run\" \u0026\u0026 len(call.Args) \u003e 0 {\n\t\t\t\t\t\tif lit, ok := call.Args[0].(*ast.BasicLit); ok \u0026\u0026 lit.Kind == token.STRING {\n\t\t\t\t\t\t\tif unq, uErr := strconv.Unquote(lit.Value); uErr == nil {\n\t\t\t\t\t\t\t\ttestNames = append(testNames, strings.ToLower(unq))\n\t\t\t\t\t\t\t}\n\t\t\t\t\t\t}\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t\treturn true\n\t\t\t})\n\t\t\tif !hasAssert {\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\trealTests++\n\t\t\ttestNames = append(testNames, strings.ToLower(fn.Name.Name))\n\t\t}\n\t}\n\tif implFiles \u003c 2 {\n\t\tt.Errorf(\"found %d non-test .go implementation file(s), want at least 2\", implFiles)\n\t}\n\tif realTests \u003c 4 {\n\t\tt.Errorf(\"found %d runnable non-frozen Test* function(s) with assertions, want at least 4\", realTests)\n\t}\n\tfor _, want := range []string{\"movement\", \"rotation\", \"drop\", \"pause\"} {\n\t\tneedle := strings.ToLower(want)\n\t\tmatched := false\n\t\tfor _, got := range testNames {\n\t\t\tif strings.Contains(got, needle) {\n\t\t\t\tmatched = true\n\t\t\t\tbreak\n\t\t\t}\n\t\t}\n\t\tif !matched {\n\t\t\tt.Errorf(\"missing unit test or subtest covering %q (found tests: %v)\", want, testNames)\n\t\t}\n\t}\n}\n",
+      "command_id": "go-test",
+      "step": 4
+    },
+    {
+      "path": "workspace/tetris/cmd/tetris/step_05_issue-18_52f8ea81-3f3c-5691-bd16-8ebbbe2246ed_test.go",
+      "content": "package main\n\nimport (\n\t\"os/exec\"\n\t\"strings\"\n\t\"testing\"\n)\n\nfunc TestCLIFlags(t *testing.T) {\n\tt.Run(\"help\", func(t *testing.T) {\n\t\tcmd := exec.Command(\"go\", \"run\", \".\", \"--help\")\n\t\tout, err := cmd.CombinedOutput()\n\t\tif err != nil {\n\t\t\tt.Fatalf(\"command failed: %v; output=%s\", err, out)\n\t\t}\n\t\tfor _, want := range []string{\"Usage:\", \"Flags:\"} {\n\t\t\tif !strings.Contains(string(out), want) {\n\t\t\t\tt.Errorf(\"output missing %q; got %s\", want, out)\n\t\t\t}\n\t\t}\n\t})\n\tt.Run(\"unknown_flag\", func(t *testing.T) {\n\t\tcmd := exec.Command(\"go\", \"run\", \".\", \"--invalid-flag\")\n\t\tout, err := cmd.CombinedOutput()\n\t\tif err == nil {\n\t\t\tt.Fatalf(\"expected non-zero exit status, got success; output=%s\", out)\n\t\t}\n\t})\n}\n",
+      "command_id": "go-test",
+      "step": 5
+    },
+    {
+      "path": "workspace/tetris/core/step_06_issue-18_52f8ea81-3f3c-5691-bd16-8ebbbe2246ed_test.go",
+      "content": "package core\n\nimport (\n\t\"go/ast\"\n\t\"go/parser\"\n\t\"go/token\"\n\t\"os\"\n\t\"strconv\"\n\t\"strings\"\n\t\"testing\"\n)\n\nfunc TestCoreContract(t *testing.T) {\n\tentries, err := os.ReadDir(\".\")\n\tif err != nil {\n\t\tt.Fatalf(\"read package directory: %v\", err)\n\t}\n\tfset := token.NewFileSet()\n\timplFiles := 0\n\trealTests := 0\n\tvar testNames []string\n\tfor _, entry := range entries {\n\t\tname := entry.Name()\n\t\tif entry.IsDir() || !strings.HasSuffix(name, \".go\") {\n\t\t\tcontinue\n\t\t}\n\t\tif strings.HasPrefix(name, \"step_\") \u0026\u0026 strings.HasSuffix(name, \"_test.go\") {\n\t\t\tcontinue\n\t\t}\n\t\tparsed, parseErr := parser.ParseFile(fset, name, nil, 0)\n\t\tif parseErr != nil {\n\t\t\tt.Fatalf(\"parse %s: %v\", name, parseErr)\n\t\t}\n\t\tif !strings.HasSuffix(name, \"_test.go\") {\n\t\t\tif len(parsed.Decls) \u003e 0 {\n\t\t\t\timplFiles++\n\t\t\t}\n\t\t\tcontinue\n\t\t}\n\t\tfor _, decl := range parsed.Decls {\n\t\t\tfn, ok := decl.(*ast.FuncDecl)\n\t\t\tif !ok || fn.Recv != nil || !strings.HasPrefix(fn.Name.Name, \"Test\") || fn.Body == nil || len(fn.Body.List) == 0 {\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\tif len(fn.Body.List) == 1 {\n\t\t\t\tif ifStmt, ok := fn.Body.List[0].(*ast.IfStmt); ok \u0026\u0026 ifStmt.Init == nil \u0026\u0026 ifStmt.Else == nil {\n\t\t\t\t\tif id, ok := ifStmt.Cond.(*ast.Ident); ok \u0026\u0026 id.Name == \"false\" {\n\t\t\t\t\t\tcontinue\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t}\n\t\t\thasAssert := false\n\t\t\tast.Inspect(fn.Body, func(n ast.Node) bool {\n\t\t\t\tcall, ok := n.(*ast.CallExpr)\n\t\t\t\tif !ok {\n\t\t\t\t\treturn true\n\t\t\t\t}\n\t\t\t\tsel, ok := call.Fun.(*ast.SelectorExpr)\n\t\t\t\tif !ok {\n\t\t\t\t\treturn true\n\t\t\t\t}\n\t\t\t\tswitch sel.Sel.Name {\n\t\t\t\tcase \"Error\", \"Errorf\", \"Fatal\", \"Fatalf\", \"Fail\", \"FailNow\", \"Run\":\n\t\t\t\t\thasAssert = true\n\t\t\t\t\tif sel.Sel.Name == \"Run\" \u0026\u0026 len(call.Args) \u003e 0 {\n\t\t\t\t\t\tif lit, ok := call.Args[0].(*ast.BasicLit); ok \u0026\u0026 lit.Kind == token.STRING {\n\t\t\t\t\t\t\tif unq, uErr := strconv.Unquote(lit.Value); uErr == nil {\n\t\t\t\t\t\t\t\ttestNames = append(testNames, strings.ToLower(unq))\n\t\t\t\t\t\t\t}\n\t\t\t\t\t\t}\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t\treturn true\n\t\t\t})\n\t\t\tif !hasAssert {\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\trealTests++\n\t\t\ttestNames = append(testNames, strings.ToLower(fn.Name.Name))\n\t\t}\n\t}\n\tif implFiles \u003c 2 {\n\t\tt.Errorf(\"found %d non-test .go implementation file(s), want at least 2\", implFiles)\n\t}\n\tif realTests \u003c 6 {\n\t\tt.Errorf(\"found %d runnable non-frozen Test* function(s) with assertions, want at least 6\", realTests)\n\t}\n\tfor _, want := range []string{\"collision\", \"rotation\", \"line clear\", \"hard drop\", \"score level\", \"game over\", \"pause restart\"} {\n\t\tneedle := strings.ToLower(want)\n\t\tmatched := false\n\t\tfor _, got := range testNames {\n\t\t\tif strings.Contains(got, needle) {\n\t\t\t\tmatched = true\n\t\t\t\tbreak\n\t\t\t}\n\t\t}\n\t\tif !matched {\n\t\t\tt.Errorf(\"missing unit test or subtest covering %q (found tests: %v)\", want, testNames)\n\t\t}\n\t}\n}\n",
+      "command_id": "go-test",
+      "step": 6
+    }
+  ],
+  "steps": [
+    {
+      "id": 1,
+      "summary": "Initialize the Tetris project structure with core package and CLI command.",
+      "editable_paths": [
+        "workspace/tetris"
+      ],
+      "check_ids": [
+        "go-test",
+        "go-vet",
+        "module-tidy-check"
+      ]
+    },
+    {
+      "id": 2,
+      "summary": "Implement the game board, tetrominoes, and basic movement logic.",
+      "editable_paths": [
+        "workspace/tetris/core"
+      ],
+      "check_ids": [
+        "go-test",
+        "go-vet",
+        "module-tidy-check"
+      ]
+    },
+    {
+      "id": 3,
+      "summary": "Add rendering logic for the board, score, level, and line count in ANSI terminal.",
+      "editable_paths": [
+        "workspace/tetris/core"
+      ],
+      "check_ids": [
+        "go-test",
+        "go-vet",
+        "module-tidy-check"
+      ]
+    },
+    {
+      "id": 4,
+      "summary": "Implement control handling for movement, rotation, drop, pause, restart, and exit.",
+      "editable_paths": [
+        "workspace/tetris/core"
+      ],
+      "check_ids": [
+        "go-test",
+        "go-vet",
+        "module-tidy-check"
+      ]
+    },
+    {
+      "id": 5,
+      "summary": "Add CLI flags support, --help mode, and validation for unknown flags.",
+      "editable_paths": [
+        "workspace/tetris/cmd/tetris"
+      ],
+      "check_ids": [
+        "go-test",
+        "go-vet",
+        "module-tidy-check"
+      ]
+    },
+    {
+      "id": 6,
+      "summary": "Implement focused Go tests for collision boundaries, rotations, line clearing, hard drop, scoring, levels, game-over behavior, pause/restart behavior, and invalid CLI flags.",
+      "editable_paths": [
+        "workspace/tetris/core"
+      ],
+      "check_ids": [
+        "go-test",
+        "go-vet",
+        "module-tidy-check"
+      ]
+    }
+  ]
+}
