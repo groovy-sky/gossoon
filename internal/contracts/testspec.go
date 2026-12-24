@@ -272,9 +272,29 @@ func renderUnitTest(tc TestCaseSpec) (string, error) {
 	if body == "" {
 		return "", fmt.Errorf("unit test %q has an empty body; provide real Go test statements with assertions", tc.Name)
 	}
+	if unwrapped, ok := unwrapUnitTestBody(body, tc.Name); ok {
+		body = unwrapped
+	}
 	wrapped := fmt.Sprintf("package p\n\nfunc %s(t *testing.T) {\n%s\n}\n", tc.Name, body)
 	fset := token.NewFileSet()
 	parsed, err := parser.ParseFile(fset, tc.Name+".go", wrapped, parser.ParseComments)
+	if err != nil && strings.Contains(err.Error(), "illegal rune literal") {
+		if fixed, ok := normalizeIllegalRuneLiterals(body); ok {
+			candidateBody := fixed
+			if unwrapped, unwrappedOK := unwrapUnitTestBody(candidateBody, tc.Name); unwrappedOK {
+				candidateBody = unwrapped
+			}
+			candidateWrapped := fmt.Sprintf("package p\n\nfunc %s(t *testing.T) {\n%s\n}\n", tc.Name, candidateBody)
+			candidateFset := token.NewFileSet()
+			if candidateParsed, candidateErr := parser.ParseFile(candidateFset, tc.Name+".go", candidateWrapped, parser.ParseComments); candidateErr == nil {
+				body = candidateBody
+				wrapped = candidateWrapped
+				fset = candidateFset
+				parsed = candidateParsed
+				err = nil
+			}
+		}
+	}
 	if err != nil {
 		hint := ""
 		if strings.Contains(err.Error(), "illegal rune literal") {
@@ -296,6 +316,187 @@ func renderUnitTest(tc TestCaseSpec) (string, error) {
 		return "", fmt.Errorf("unit test %q has no assertions; call t.Errorf, t.Fatalf, or t.Run", tc.Name)
 	}
 	return fmt.Sprintf("func %s(t *testing.T) {\n%s\n}", tc.Name, body), nil
+}
+
+func unwrapUnitTestBody(body, wantName string) (string, bool) {
+	trimmed := strings.TrimSpace(body)
+	var src string
+	switch {
+	case strings.HasPrefix(trimmed, "package "):
+		src = trimmed
+	case strings.HasPrefix(trimmed, "func "):
+		src = "package p\n" + trimmed
+	default:
+		return body, false
+	}
+	fset := token.NewFileSet()
+	parsed, err := parser.ParseFile(fset, "unit.go", src, parser.ParseComments)
+	if err != nil {
+		return body, false
+	}
+	var fallback *ast.FuncDecl
+	var matched *ast.FuncDecl
+	for _, decl := range parsed.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Recv != nil || fn.Body == nil {
+			continue
+		}
+		if fn.Name.Name == wantName {
+			matched = fn
+			break
+		}
+		if fallback == nil && strings.HasPrefix(fn.Name.Name, "Test") {
+			fallback = fn
+		}
+	}
+	if matched == nil {
+		matched = fallback
+	}
+	if matched == nil {
+		return body, false
+	}
+	start := fset.Position(matched.Body.Lbrace).Offset + 1
+	end := fset.Position(matched.Body.Rbrace).Offset
+	if start < 0 || end < start || end > len(src) {
+		return body, false
+	}
+	inner := strings.TrimSpace(src[start:end])
+	if inner == "" {
+		return body, false
+	}
+	return inner, true
+}
+
+// normalizeIllegalRuneLiterals converts invalid multi-character single-quoted
+// literals (such as '\x1b[C' or 'left') into valid Go double-quoted string
+// literals while leaving valid single-character rune literals, comments, and
+// string literals untouched.
+func normalizeIllegalRuneLiterals(src string) (string, bool) {
+	var b strings.Builder
+	b.Grow(len(src) + 16)
+	changed := false
+	for i := 0; i < len(src); {
+		ch := src[i]
+		// Line comment
+		if ch == '/' && i+1 < len(src) && src[i+1] == '/' {
+			end := strings.IndexByte(src[i:], '\n')
+			if end < 0 {
+				b.WriteString(src[i:])
+				break
+			}
+			b.WriteString(src[i : i+end+1])
+			i += end + 1
+			continue
+		}
+		// Block comment
+		if ch == '/' && i+1 < len(src) && src[i+1] == '*' {
+			end := strings.Index(src[i+2:], "*/")
+			if end < 0 {
+				b.WriteString(src[i:])
+				break
+			}
+			b.WriteString(src[i : i+2+end+2])
+			i += 2 + end + 2
+			continue
+		}
+		// Raw string literal
+		if ch == '`' {
+			end := strings.IndexByte(src[i+1:], '`')
+			if end < 0 {
+				b.WriteString(src[i:])
+				break
+			}
+			b.WriteString(src[i : i+1+end+1])
+			i += 1 + end + 1
+			continue
+		}
+		// Double-quoted string literal
+		if ch == '"' {
+			j := i + 1
+			for j < len(src) {
+				if src[j] == '\\' && j+1 < len(src) {
+					j += 2
+					continue
+				}
+				if src[j] == '"' {
+					j++
+					break
+				}
+				if src[j] == '\n' {
+					break
+				}
+				j++
+			}
+			b.WriteString(src[i:j])
+			i = j
+			continue
+		}
+		// Single-quoted rune literal candidate
+		if ch == '\'' {
+			j := i + 1
+			closed := false
+			for j < len(src) {
+				if src[j] == '\\' && j+1 < len(src) {
+					j += 2
+					continue
+				}
+				if src[j] == '\'' {
+					j++
+					closed = true
+					break
+				}
+				if src[j] == '\n' {
+					break
+				}
+				j++
+			}
+			lit := src[i:j]
+			if closed {
+				if _, err := strconv.Unquote(lit); err != nil {
+					inner := lit[1 : len(lit)-1]
+					converted := singleQuoteInnerToDoubleQuote(inner)
+					candidate := `"` + converted + `"`
+					if _, qErr := strconv.Unquote(candidate); qErr == nil {
+						b.WriteString(candidate)
+						changed = true
+						i = j
+						continue
+					}
+				}
+			}
+			b.WriteString(lit)
+			i = j
+			continue
+		}
+		b.WriteByte(ch)
+		i++
+	}
+	return b.String(), changed
+}
+
+func singleQuoteInnerToDoubleQuote(inner string) string {
+	var b strings.Builder
+	b.Grow(len(inner))
+	for i := 0; i < len(inner); {
+		if inner[i] == '\\' && i+1 < len(inner) {
+			if inner[i+1] == '\'' {
+				b.WriteByte('\'')
+			} else {
+				b.WriteByte('\\')
+				b.WriteByte(inner[i+1])
+			}
+			i += 2
+			continue
+		}
+		if inner[i] == '"' {
+			b.WriteString(`\"`)
+			i++
+			continue
+		}
+		b.WriteByte(inner[i])
+		i++
+	}
+	return b.String()
 }
 
 func shadowsTestParam(body *ast.BlockStmt) bool {

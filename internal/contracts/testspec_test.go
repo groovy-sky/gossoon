@@ -198,20 +198,39 @@ func TestRenderStepTestUnitRejectsShadowingTestParamAndPreservesRenderedOnValida
 
 	illegalRuneSpec := StepTestSpec{
 		SchemaVersion: 1,
-		Summary:       "Illegal multi-char rune literal",
+		Summary:       "Auto-normalize multi-char single-quoted literal",
 		Tests: []TestCaseSpec{
 			{
 				Name: "TestControlHandling",
 				Kind: "unit",
-				Body: "g := NewGame()\ng.HandleInput('\\x1b[C')\nif g == nil {\n\tt.Fatal(\"nil\")\n}",
+				Body: "g := NewGame()\ng.HandleInput('\\x1b[C')\ng.HandleInput('q')\nif g == nil {\n\tt.Fatal(\"nil\")\n}",
 			},
 		},
 	}
-	wrappedSrc, err := RenderStepTest(illegalRuneSpec, "workspace/tetris/cmd/tetris/step_06_test.go", "main")
-	if err == nil || !strings.Contains(err.Error(), "illegal rune literal") || !strings.Contains(err.Error(), `use double quotes "..."`) {
-		t.Fatalf("expected illegal rune literal error with double-quote hint, got err=%v", err)
+	normalizedSrc, err := RenderStepTest(illegalRuneSpec, "workspace/tetris/cmd/tetris/step_06_test.go", "main")
+	if err != nil {
+		t.Fatalf("expected multi-char single-quoted literal to be auto-normalized, got err=%v", err)
 	}
-	if !strings.Contains(wrappedSrc, `g.HandleInput('\x1b[C')`) {
-		t.Fatalf("expected RenderStepTest to return wrapped Go source on syntax error, got %q", wrappedSrc)
+	if !strings.Contains(normalizedSrc, `g.HandleInput("\x1b[C")`) || !strings.Contains(normalizedSrc, `g.HandleInput('q')`) {
+		t.Fatalf("expected '\\x1b[C' -> \"\\x1b[C\" while preserving valid rune 'q', got:\n%s", normalizedSrc)
+	}
+
+	wrappedFileSpec := StepTestSpec{
+		SchemaVersion: 1,
+		Summary:       "Auto-unwrap accidental full Go file in unit body",
+		Tests: []TestCaseSpec{
+			{
+				Name: "TestControlHandling",
+				Kind: "unit",
+				Body: "package controls\n\nimport \"testing\"\n\nfunc TestControlHandling(t *testing.T) {\n\tg := NewGame()\n\tif g == nil {\n\t\tt.Fatal(\"nil\")\n\t}\n}",
+			},
+		},
+	}
+	unwrappedSrc, err := RenderStepTest(wrappedFileSpec, "workspace/tetris/controls/step_07_test.go", "controls")
+	if err != nil {
+		t.Fatalf("expected wrapped Go file in unit body to be auto-unwrapped, got err=%v", err)
+	}
+	if strings.Count(unwrappedSrc, "package controls") != 1 || strings.Count(unwrappedSrc, "func TestControlHandling") != 1 {
+		t.Fatalf("expected single package and TestControlHandling after unwrapping, got:\n%s", unwrappedSrc)
 	}
 }
