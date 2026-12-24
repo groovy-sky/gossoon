@@ -37,7 +37,7 @@ func TestRunPlanWritesTestFileAndAssemblesContract(t *testing.T) {
 
 	calls := 0
 	scaffoldJSON := `{"schema_version":1,"files":[{"path":"workspace/greeter/greeter.go","content":"package greeter\n\nfunc Greet() string { return \"\" }\n"}]}`
-	testSpecJSON := `{"schema_version":1,"summary":"Verify Greet returns a greeting","tests":[{"name":"TestGreet","kind":"unit","body":"got := Greet()\nif got == \"\" {\n\tt.Fatal(\"expected non-empty greeting\")\n}"}]}`
+	testSpecJSON := `{"schema_version":1,"summary":"Verify Greet returns a greeting","tests":[{"name":"TestGreet","kind":"pkg","min_go_files":1,"min_test_funcs":2,"require_test_patterns":["greet"]}]}`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/apply-template":
@@ -86,8 +86,11 @@ func TestRunPlanWritesTestFileAndAssemblesContract(t *testing.T) {
 	if contract.Steps[0].ID != 1 || contract.AcceptanceTests[0].ID != "T1" {
 		t.Fatalf("controller IDs were not assigned: %+v", contract)
 	}
-	if !strings.Contains(contract.TestFiles[0].Content, "func TestGreet(t *testing.T)") {
-		t.Fatalf("controller did not render the Go test content: %s", contract.TestFiles[0].Content)
+	if !strings.Contains(contract.TestFiles[0].Content, "func TestGreet_Step01(t *testing.T)") {
+		t.Fatalf("controller did not suffix and render the Go test content: %s", contract.TestFiles[0].Content)
+	}
+	if len(contract.ScaffoldFiles) != 1 || contract.ScaffoldFiles[0].Path != "workspace/greeter/greeter.go" {
+		t.Fatalf("contract did not preserve scaffold_files: %+v", contract.ScaffoldFiles)
 	}
 	if _, err := os.Stat(filepath.Join(workspace, "greeter", "step_01_fixture_test.go")); err != nil {
 		t.Fatal(err)
@@ -117,9 +120,10 @@ func TestRunPlanRetriesWithFreshPromptAfterRejectedGoTest(t *testing.T) {
 
 	calls := 0
 	scaffoldJSON := `{"schema_version":1,"files":[{"path":"workspace/greeter/greeter.go","content":"package greeter\n\nfunc Greet() string { return \"\" }\n"}]}`
-	badSpec := `{"schema_version":1,"summary":"Placeholder","tests":[{"name":"TestGreet","kind":"unit","body":"if false {\n\tt.Fatal(\"unreachable\")\n}"}]}`
-	goodSpec := `{"schema_version":1,"summary":"Verify Greet","tests":[{"name":"TestGreet","kind":"unit","body":"if Greet() == \"\" {\n\tt.Fatal(\"empty greeting\")\n}"}]}`
-	var retryPrompt string
+	badSpec := `{"schema_version":1,"summary":"Empty fs","tests":[{"name":"TestGreet","kind":"fs"}]}`
+	goodSpec := `{"schema_version":1,"summary":"Verify Greet","tests":[{"name":"TestGreet","kind":"pkg","min_go_files":1,"min_test_funcs":2,"require_test_patterns":["greet"]}]}`
+	var retryPrompts []string
+	var testTemps []float64
 	var retryMessageCount int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -130,7 +134,8 @@ func TestRunPlanRetriesWithFreshPromptAfterRejectedGoTest(t *testing.T) {
 		case "/v1/chat/completions":
 			calls++
 			var req struct {
-				Messages []struct {
+				Temperature float64 `json:"temperature"`
+				Messages    []struct {
 					Role    string `json:"role"`
 					Content string `json:"content"`
 				} `json:"messages"`
@@ -144,11 +149,20 @@ func TestRunPlanRetriesWithFreshPromptAfterRejectedGoTest(t *testing.T) {
 			case 3:
 				_ = json.NewEncoder(w).Encode(modelResponse(scaffoldJSON, "stop", nil))
 			case 4:
+				testTemps = append(testTemps, req.Temperature)
 				_ = json.NewEncoder(w).Encode(modelResponse(badSpec, "stop", nil))
 			case 5:
+				// Repeat identical invalid spec to verify no early exit.
+				testTemps = append(testTemps, req.Temperature)
 				retryMessageCount = len(req.Messages)
 				if len(req.Messages) > 1 {
-					retryPrompt = req.Messages[1].Content
+					retryPrompts = append(retryPrompts, req.Messages[1].Content)
+				}
+				_ = json.NewEncoder(w).Encode(modelResponse(badSpec, "stop", nil))
+			case 6:
+				testTemps = append(testTemps, req.Temperature)
+				if len(req.Messages) > 1 {
+					retryPrompts = append(retryPrompts, req.Messages[1].Content)
 				}
 				_ = json.NewEncoder(w).Encode(modelResponse(goodSpec, "stop", nil))
 			default:
@@ -171,25 +185,91 @@ func TestRunPlanRetriesWithFreshPromptAfterRejectedGoTest(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if calls != 5 {
-		t.Fatalf("completion calls = %d, want 4", calls)
+	if calls != 6 {
+		t.Fatalf("completion calls = %d, want 6", calls)
 	}
 	if retryMessageCount != 2 {
 		t.Fatalf("retry message count = %d, want 2 (fresh conversation)", retryMessageCount)
 	}
-	if !strings.Contains(retryPrompt, "placeholder") {
-		t.Fatalf("retry prompt did not surface spec rejection error: %s", retryPrompt)
+	if len(testTemps) != 3 || testTemps[0] >= testTemps[1] || testTemps[1] >= testTemps[2] {
+		t.Fatalf("expected increasing retry temperatures, got %v", testTemps)
 	}
-	if !strings.Contains(retryPrompt, "## Previous Rejected JSON") ||
-		!strings.Contains(retryPrompt, "TestGreet") {
-		t.Fatalf("retry prompt did not include previous rejected JSON spec: %s", retryPrompt)
+	if len(retryPrompts) != 2 {
+		t.Fatalf("expected 2 retry prompts, got %d", len(retryPrompts))
+	}
+	if !strings.Contains(retryPrompts[0], "## Previous Rejected JSON") {
+		t.Fatalf("attempt 2 retry prompt should include previous rejected JSON: %s", retryPrompts[0])
+	}
+	if strings.Contains(retryPrompts[1], "## Previous Rejected JSON") {
+		t.Fatalf("final attempt retry prompt should omit previous rejected JSON: %s", retryPrompts[1])
+	}
+	if !strings.Contains(retryPrompts[1], "## Previous Attempt Error") {
+		t.Fatalf("final attempt retry prompt should still include error: %s", retryPrompts[1])
 	}
 	attempt1, err := os.ReadFile(filepath.Join(artifacts, "step-01-test-attempt-01.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(attempt1), "placeholder") || !strings.Contains(string(attempt1), "spec_raw") {
+	if !strings.Contains(string(attempt1), "dirs or files") || !strings.Contains(string(attempt1), "spec_raw") {
 		t.Fatalf("attempt 1 artifact did not capture rejection details: %s", attempt1)
+	}
+}
+
+func TestMaterializeStepScaffoldAndUntouchedStubCheck(t *testing.T) {
+	candidate := t.TempDir()
+	ws := filepath.Join(candidate, "workspace")
+	if err := os.MkdirAll(filepath.Join(ws, "core"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Pre-existing file must not be overwritten.
+	existingPath := filepath.Join(ws, "core", "existing.go")
+	if err := os.WriteFile(existingPath, []byte("package core\n\nfunc Real() int { return 42 }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	step := contracts.Step{ID: 1, EditablePaths: []string{"workspace/core"}}
+	scaffoldFiles := []contracts.ScaffoldFile{
+		{Path: "workspace/core/existing.go", Content: "package core\n\nfunc Real() int { return 0 }\n"},
+		{Path: "workspace/core/stub.go", Content: "package core\n\nfunc Stub() int { return 0 }\n"},
+		{Path: "workspace/other/skip.go", Content: "package other\n"},
+	}
+	materialized, err := materializeStepScaffold(candidate, scaffoldFiles, step, map[string]string{})
+	if err != nil {
+		t.Fatalf("materializeStepScaffold failed: %v", err)
+	}
+	if len(materialized) != 1 || materialized[0] != "workspace/core/stub.go" {
+		t.Fatalf("materialized = %v, want [workspace/core/stub.go]", materialized)
+	}
+	gotExisting, err := os.ReadFile(existingPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(gotExisting), "return 42") {
+		t.Fatalf("existing file was overwritten: %s", gotExisting)
+	}
+
+	before, err := snapshotWorkspace(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	untouched, err := untouchedMaterializedStubs(ws, before, materialized)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(untouched) != 1 || untouched[0] != "workspace/core/stub.go" {
+		t.Fatalf("expected untouched stub to be reported, got %v", untouched)
+	}
+
+	// Modify stub -> should no longer be reported as untouched.
+	if err := os.WriteFile(filepath.Join(ws, "core", "stub.go"), []byte("package core\n\nfunc Stub() int { return 7 }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	untouched, err = untouchedMaterializedStubs(ws, before, materialized)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(untouched) != 0 {
+		t.Fatalf("expected modified stub not to be reported as untouched, got %v", untouched)
 	}
 }
 

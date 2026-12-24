@@ -1,11 +1,14 @@
 package contracts
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/groovy-sky/gossoon/internal/jsonschema"
 )
 
 func TestRenderStepTestFSNormalizesPathsAndValidates(t *testing.T) {
@@ -338,3 +341,51 @@ func TestBehavior(t *testing.T) {
 		t.Fatalf("expected valid implementation + unit tests to pass pkg contract test; err=%v output:\n%s", err, out)
 	}
 }
+
+func TestSuffixTestNamesPreventsCrossStepCollisions(t *testing.T) {
+	longName := "Test" + strings.Repeat("A", 61) // 65 chars (schema max)
+	spec := StepTestSpec{
+		SchemaVersion: 1,
+		Summary:       "Suffix test",
+		Tests: []TestCaseSpec{
+			{Name: "TestCoreContract", Kind: "pkg"},
+			{Name: "TestAlready_Step04", Kind: "pkg"},
+			{Name: longName, Kind: "pkg"},
+			{Name: "notATest", Kind: "pkg"},
+		},
+	}
+	SuffixTestNames(&spec, 4)
+	if got := spec.Tests[0].Name; got != "TestCoreContract_Step04" {
+		t.Fatalf("test 0 name = %q, want TestCoreContract_Step04", got)
+	}
+	if got := spec.Tests[1].Name; got != "TestAlready_Step04" {
+		t.Fatalf("already-suffixed name was double-suffixed: %q", got)
+	}
+	if got := spec.Tests[2].Name; len(got) != 65 || !strings.HasSuffix(got, "_Step04") || !validTestFuncNameRe.MatchString(got) {
+		t.Fatalf("long name not safely truncated to schema max: %q (len=%d)", got, len(got))
+	}
+	if got := spec.Tests[3].Name; got != "notATest" {
+		t.Fatalf("invalid test name should not be mutated: %q", got)
+	}
+}
+
+func TestStepTestSpecSchemaRejectsUnitKind(t *testing.T) {
+	schemaPath := filepath.Clean(filepath.Join("..", "..", "schemas", "step-test-spec.schema.json"))
+	schemaBytes, err := os.ReadFile(schemaPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var schema map[string]any
+	if err := json.Unmarshal(schemaBytes, &schema); err != nil {
+		t.Fatal(err)
+	}
+	unitJSON := json.RawMessage(`{"schema_version":1,"summary":"unit","tests":[{"name":"TestX","kind":"unit","body":"t.Fatal(\"x\")"}]}`)
+	if _, err := jsonschema.ValidateRaw(schema, unitJSON); err == nil {
+		t.Fatal("expected step-test-spec.schema.json to reject kind \"unit\"")
+	}
+	pkgJSON := json.RawMessage(`{"schema_version":1,"summary":"pkg","tests":[{"name":"TestCore","kind":"pkg","min_go_files":1,"min_test_funcs":2,"require_test_patterns":["init"]}]}`)
+	if _, err := jsonschema.ValidateRaw(schema, pkgJSON); err != nil {
+		t.Fatalf("expected valid pkg spec to pass schema, got: %v", err)
+	}
+}
+

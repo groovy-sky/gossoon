@@ -45,8 +45,12 @@ type FuncSignature struct {
 }
 
 // MaterializeAndValidateScaffold validates, cleans, formats, writes, and
-// compile-checks a Phase-1 Go API scaffold into scaffoldRoot.
-func MaterializeAndValidateScaffold(ctx context.Context, scaffold Scaffold, draft Draft, scaffoldRoot string) error {
+// compile-checks a Phase-1 Go API scaffold into scaffoldRoot. On success,
+// scaffold.Files is replaced with the cleaned, formatted non-test files.
+func MaterializeAndValidateScaffold(ctx context.Context, scaffold *Scaffold, draft Draft, scaffoldRoot string) error {
+	if scaffold == nil {
+		return fmt.Errorf("scaffold is required")
+	}
 	if scaffold.SchemaVersion != 1 {
 		return fmt.Errorf("unsupported scaffold schema_version %d", scaffold.SchemaVersion)
 	}
@@ -113,6 +117,7 @@ func MaterializeAndValidateScaffold(ctx context.Context, scaffold Scaffold, draf
 	}
 
 	if len(cleanedFiles) == 0 {
+		scaffold.Files = nil
 		return nil
 	}
 
@@ -134,6 +139,7 @@ func MaterializeAndValidateScaffold(ctx context.Context, scaffold Scaffold, draf
 	if err := CompileCheckWorkspace(ctx, scaffoldRoot, "", "", false); err != nil {
 		return fmt.Errorf("scaffold failed go build: %w", err)
 	}
+	scaffold.Files = cleanedFiles
 	return nil
 }
 

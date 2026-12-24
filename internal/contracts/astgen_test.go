@@ -47,7 +47,7 @@ func (b *Board) InBounds(x, y int) bool {
 		},
 	}
 
-	if err := MaterializeAndValidateScaffold(context.Background(), scaffold, draft, scaffoldRoot); err != nil {
+	if err := MaterializeAndValidateScaffold(context.Background(), &scaffold, draft, scaffoldRoot); err != nil {
 		t.Fatalf("MaterializeAndValidateScaffold failed: %v", err)
 	}
 
@@ -131,7 +131,7 @@ func TestMaterializeScaffoldRejectsTestFilesAndBadCmdPackage(t *testing.T) {
 		SchemaVersion: 1,
 		Files:         []ScaffoldFile{{Path: "workspace/demo/cmd/demo/main.go", Content: "package demo\n\nfunc Run() {}\n"}},
 	}
-	if err := MaterializeAndValidateScaffold(context.Background(), badCmd, draft, t.TempDir()); err == nil || !strings.Contains(err.Error(), `package main`) {
+	if err := MaterializeAndValidateScaffold(context.Background(), &badCmd, draft, t.TempDir()); err == nil || !strings.Contains(err.Error(), `package main`) {
 		t.Fatalf("expected non-main cmd scaffold to fail, got err=%v", err)
 	}
 
@@ -143,8 +143,11 @@ func TestMaterializeScaffoldRejectsTestFilesAndBadCmdPackage(t *testing.T) {
 		},
 	}
 	dir := t.TempDir()
-	if err := MaterializeAndValidateScaffold(context.Background(), testInScaffold, draft, dir); err != nil {
+	if err := MaterializeAndValidateScaffold(context.Background(), &testInScaffold, draft, dir); err != nil {
 		t.Fatalf("expected *_test.go in scaffold to be ignored cleanly, got err=%v", err)
+	}
+	if len(testInScaffold.Files) != 1 || testInScaffold.Files[0].Path != "workspace/demo/cmd/demo/main.go" {
+		t.Fatalf("expected cleaned scaffold to exclude *_test.go, got %+v", testInScaffold.Files)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "demo", "cmd", "demo", "main_test.go")); !os.IsNotExist(err) {
 		t.Fatalf("expected *_test.go not to be materialized into scaffold dir")

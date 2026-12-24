@@ -136,7 +136,15 @@ jobs:
           model_digest=$(docker image inspect --format='{{index .RepoDigests 0}}' "$MODEL_IMAGE")
           echo "model_digest=$model_digest" >> "$GITHUB_OUTPUT"
           model_container=$(docker run -d --rm --network=host "$MODEL_IMAGE")
-          trap 'docker stop "$model_container" >/dev/null 2>&1 || true' EXIT
+          cleanup_model() {
+            rc=$?
+            if [ "$rc" -ne 0 ] && [ -n "${model_container:-}" ]; then
+              mkdir -p artifacts
+              docker logs "$model_container" > artifacts/model-server.log 2>&1 || true
+            fi
+            docker stop "$model_container" >/dev/null 2>&1 || true
+          }
+          trap cleanup_model EXIT
           bash scripts/wait-for-model.sh "$model_container"
           if [ "$ACTION" = start ] || [ "$ACTION" = auto ]; then
             go run ./cmd/gossoon plan \

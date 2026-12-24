@@ -17,7 +17,7 @@
         "required": ["name", "kind"],
         "properties": {
           "name": {"type": "string", "pattern": "^Test[A-Z][A-Za-z0-9_]{1,60}$"},
-          "kind": {"type": "string", "enum": ["fs", "cli", "pkg", "unit"]},
+          "kind": {"type": "string", "enum": ["fs", "cli", "pkg"]},
           "dirs": {
             "type": "array",
             "maxItems": 10,
@@ -69,8 +69,7 @@
             "type": "array",
             "maxItems": 10,
             "items": {"type": "string", "minLength": 2, "maxLength": 60}
-          },
-          "body": {"type": "string", "maxLength": 2400}
+          }
         }
       }
     }

@@ -9,7 +9,6 @@ import (
 	"io"
 	"io/fs"
 	"log"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -112,8 +111,9 @@ func runPlan(args []string) error {
 				{Role: "user", Content: buildDraftRepairPrompt(taskText, task, lastDraftRaw, lastDraftErr)},
 			}
 		}
+		attemptProfile := retryProfile(profile, attempt)
 		result, completeErr := client.CompleteStructuredMessages(
-			ctx, profile, messages, draftSchema, &draft)
+			ctx, attemptProfile, messages, draftSchema, &draft)
 		if completeErr == nil {
 			draft.Normalize()
 			completeErr = draft.Validate(task, assets.Limits.MaxPlanSteps)
@@ -152,9 +152,13 @@ func runPlan(args []string) error {
 	var scaffold contracts.Scaffold
 	var lastScaffoldRaw []byte
 	var lastScaffoldErr error
-	var prevScaffoldFailure string
 	for attempt := 1; attempt <= assets.Limits.MaxAttemptsPerStep; attempt++ {
-		scaffoldUserPrompt := buildScaffoldPrompt(taskText, draftText, lastScaffoldRaw, lastScaffoldErr)
+		attemptProfile := retryProfile(profile, attempt)
+		retryRaw := lastScaffoldRaw
+		if attempt == assets.Limits.MaxAttemptsPerStep && attempt > 1 {
+			retryRaw = nil
+		}
+		scaffoldUserPrompt := buildScaffoldPrompt(taskText, draftText, retryRaw, lastScaffoldErr)
 		scaffoldMessages := []inference.Message{
 			{Role: "system", Content: string(scaffoldPrompt)},
 			{Role: "user", Content: scaffoldUserPrompt},
@@ -165,9 +169,9 @@ func runPlan(args []string) error {
 		}
 		scaffold = contracts.Scaffold{}
 		scaffoldResult, completeErr := client.CompleteStructuredMessages(
-			ctx, profile, scaffoldMessages, scaffoldSchema, &scaffold)
+			ctx, attemptProfile, scaffoldMessages, scaffoldSchema, &scaffold)
 		if completeErr == nil {
-			completeErr = contracts.MaterializeAndValidateScaffold(ctx, scaffold, draft, attemptDir)
+			completeErr = contracts.MaterializeAndValidateScaffold(ctx, &scaffold, draft, attemptDir)
 		}
 		if err := writeAttemptArtifact(middleDir, "scaffold", attempt, scaffoldResult.Raw, completeErr); err != nil {
 			return err
@@ -183,10 +187,6 @@ func runPlan(args []string) error {
 		if ctx.Err() != nil {
 			return fmt.Errorf("scaffold session: %w", completeErr)
 		}
-		if attempt > 1 && completeErr.Error() == prevScaffoldFailure && string(scaffoldResult.Raw) == string(lastScaffoldRaw) {
-			return fmt.Errorf("phase 1 scaffold repeated the same invalid output on attempt %d: %w", attempt, completeErr)
-		}
-		prevScaffoldFailure = completeErr.Error()
 		if attempt == assets.Limits.MaxAttemptsPerStep {
 			return fmt.Errorf("phase 1 scaffold failed after %d attempts: %w", attempt, completeErr)
 		}
@@ -235,18 +235,25 @@ func runPlan(args []string) error {
 		var lastErr error
 		var lastRawSpec []byte
 		var lastRendered string
-		var prevFailure string
 		for attempt := 1; attempt <= assets.Limits.MaxAttemptsPerStep; attempt++ {
-			userPrompt := buildPlannerTestSpecPrompt(assignment, lastRawSpec, lastRendered, lastErr)
+			attemptProfile := retryProfile(profile, attempt)
+			retryRaw := lastRawSpec
+			retryRendered := lastRendered
+			if attempt == assets.Limits.MaxAttemptsPerStep && attempt > 1 {
+				retryRaw = nil
+				retryRendered = ""
+			}
+			userPrompt := buildPlannerTestSpecPrompt(assignment, retryRaw, retryRendered, lastErr)
 			conversation := []inference.Message{
 				{Role: "system", Content: string(testPrompt)},
 				{Role: "user", Content: userPrompt},
 			}
 			var spec contracts.StepTestSpec
 			specResult, completeErr := client.CompleteStructuredMessages(
-				ctx, profile, conversation, testSpecSchema, &spec)
+				ctx, attemptProfile, conversation, testSpecSchema, &spec)
 			var rendered string
 			if completeErr == nil {
+				contracts.SuffixTestNames(&spec, stepNumber)
 				rendered, completeErr = contracts.RenderStepTest(spec, targetRepoPath, pkgName)
 			}
 			var stepResult contracts.StepTestResult
@@ -294,11 +301,6 @@ func runPlan(args []string) error {
 			if ctx.Err() != nil {
 				return fmt.Errorf("test session for step %d: %w", stepNumber, completeErr)
 			}
-			if attempt > 1 && completeErr.Error() == prevFailure && string(specResult.Raw) == string(lastRawSpec) {
-				return fmt.Errorf("step %d test repeated the same invalid spec on attempt %d: %w",
-					stepNumber, attempt, completeErr)
-			}
-			prevFailure = completeErr.Error()
 			if attempt == assets.Limits.MaxAttemptsPerStep {
 				return fmt.Errorf("step %d test failed after %d attempts: %w",
 					stepNumber, attempt, completeErr)
@@ -313,6 +315,9 @@ func runPlan(args []string) error {
 	contract, err := contracts.BuildContract(task, draft, results, *workspaceDir, verification.IDs())
 	if err != nil {
 		return err
+	}
+	if len(scaffold.Files) > 0 {
+		contract.ScaffoldFiles = append([]contracts.ScaffoldFile(nil), scaffold.Files...)
 	}
 	knownChecks := make(map[string]struct{})
 	for _, id := range verification.IDs() {
@@ -444,6 +449,16 @@ func runWork(args []string) error {
 			verifierImage:    *verifierImage,
 			checkTimeout:     time.Duration(assets.Limits.CheckTimeoutSeconds) * time.Second,
 		}
+		materializedStubs, err := materializeStepScaffold(*candidateRoot, contract.ScaffoldFiles, step, frozen)
+		if err != nil {
+			return fmt.Errorf("materialize step %d scaffold: %w", stepNumber, err)
+		}
+		if len(materializedStubs) > 0 {
+			workspaceFiles, err = listWorkspaceFiles(filepath.Join(*candidateRoot, "workspace"))
+			if err != nil {
+				return err
+			}
+		}
 		stepWorkspaceBefore, err := snapshotWorkspace(filepath.Join(*candidateRoot, "workspace"))
 		if err != nil {
 			return err
@@ -452,6 +467,13 @@ func runWork(args []string) error {
 			taskText, contractText, stepNumber, len(contract.Steps), step.Summary,
 			strings.Join(step.EditablePaths, ", "), strings.Join(allowedWriteDirs, ", "),
 			strings.Join(step.CheckIDs, ", "), strings.Join(workspaceFiles, ", "))
+		if len(materializedStubs) > 0 {
+			toolStubs := make([]string, len(materializedStubs))
+			for idx, p := range materializedStubs {
+				toolStubs[idx] = stripWorkspacePrefix(p)
+			}
+			assignment += "\n\n## Starter Scaffold Stubs For This Step\nEdit these pre-populated stub files in place with `coreutils_write_file` instead of creating duplicate files: " + strings.Join(toolStubs, ", ")
+		}
 		if stepTests := formatStepAcceptanceTests(stepNumber, contract.TestFiles); stepTests != "" {
 			assignment += "\n\n## Frozen Acceptance Tests For This Step\n" + stepTests
 		}
@@ -515,6 +537,19 @@ func runWork(args []string) error {
 				step.CheckIDs, attempt, middleDir, assets.Limits)
 			if err != nil {
 				return err
+			}
+			if report.Passed && len(materializedStubs) > 0 {
+				untouched, stubErr := untouchedMaterializedStubs(
+					filepath.Join(*candidateRoot, "workspace"), stepWorkspaceBefore, materializedStubs)
+				if stubErr != nil {
+					return stubErr
+				}
+				if len(untouched) == len(materializedStubs) {
+					report.Passed = false
+					feedback = fmt.Sprintf(
+						"Starter scaffold stub file(s) were not modified: %s. Edit the stub files in place with real implementations before finishing this step.",
+						strings.Join(untouched, ", "))
+				}
 			}
 			feedbackErr := error(nil)
 			if !report.Passed {
@@ -633,15 +668,70 @@ type mcpToolScope struct {
 	checkTimeout     time.Duration
 }
 
-func isInferenceTimeoutError(err error) bool {
-	if err == nil {
-		return false
+func retryProfile(base config.Profile, attempt int) config.Profile {
+	p := base
+	if attempt > 1 {
+		p.Temperature += 0.3 * float64(attempt-1)
+		if p.Temperature > 1.0 {
+			p.Temperature = 1.0
+		}
 	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		return true
+	return p
+}
+
+func materializeStepScaffold(candidateRoot string, scaffoldFiles []contracts.ScaffoldFile,
+	step contracts.Step, frozen map[string]string) ([]string, error) {
+	if len(scaffoldFiles) == 0 {
+		return nil, nil
 	}
-	var netErr net.Error
-	return errors.As(err, &netErr) && netErr.Timeout()
+	var materialized []string
+	for _, sf := range scaffoldFiles {
+		if _, isFrozen := frozen[sf.Path]; isFrozen {
+			continue
+		}
+		if !pathWithinEditablePaths(sf.Path, step.EditablePaths) {
+			continue
+		}
+		abs := filepath.Join(candidateRoot, filepath.FromSlash(sf.Path))
+		if _, err := os.Stat(abs); err == nil {
+			continue
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("stat scaffold target %s: %w", sf.Path, err)
+		}
+		if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+			return nil, fmt.Errorf("create scaffold dir for %s: %w", sf.Path, err)
+		}
+		if err := os.WriteFile(abs, []byte(sf.Content), 0o600); err != nil {
+			return nil, fmt.Errorf("write scaffold file %s: %w", sf.Path, err)
+		}
+		materialized = append(materialized, sf.Path)
+	}
+	sort.Strings(materialized)
+	return materialized, nil
+}
+
+func pathWithinEditablePaths(repoPath string, editablePaths []string) bool {
+	for _, editable := range editablePaths {
+		if editable == "workspace" || repoPath == editable ||
+			strings.HasPrefix(repoPath, strings.TrimSuffix(editable, "/")+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func untouchedMaterializedStubs(workspaceRoot string, before map[string]string, materialized []string) ([]string, error) {
+	after, err := snapshotWorkspace(workspaceRoot)
+	if err != nil {
+		return nil, err
+	}
+	var untouched []string
+	for _, repoPath := range materialized {
+		if beforeDigest, ok := before[repoPath]; ok && after[repoPath] == beforeDigest {
+			untouched = append(untouched, repoPath)
+		}
+	}
+	return untouched, nil
 }
 
 type mcpToolOutcome struct {

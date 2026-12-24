@@ -21,7 +21,10 @@ in its own small `.go` file (for example `types.go`, `engine.go`, `render.go`)
 rather than growing one large file. When updating an existing file, inspect it
 with `coreutils_cat` first and write the complete, clean file with
 `coreutils_write_file` without duplicating declarations from itself or sibling
-files in the same package.
+files in the same package. If starter scaffold stub `.go` files already exist in
+the step's editable directory, inspect and edit those stub files in place to
+implement the real behavior rather than creating new files that redeclare the
+same types or functions.
 
 `.go` files written via `coreutils_write_file` are automatically `gofmt`-formatted,
 import-normalized, and cleaned of unused local variables — do not call

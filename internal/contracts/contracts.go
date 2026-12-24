@@ -50,6 +50,7 @@ type Contract struct {
 	AcceptanceTests []AcceptanceTest `json:"acceptance_tests"`
 	TestFiles       []TestFile       `json:"test_files"`
 	Steps           []Step           `json:"steps"`
+	ScaffoldFiles   []ScaffoldFile   `json:"scaffold_files,omitempty"`
 }
 
 type Requirement struct {
@@ -188,6 +189,31 @@ func (c Contract) Validate(task Task, knownChecks map[string]struct{}) error {
 			if err := ValidateGoTest(clean, file.Content); err != nil {
 				return fmt.Errorf("test file %q: %w", file.Path, err)
 			}
+		}
+	}
+	if len(c.ScaffoldFiles) > 0 {
+		allowedDirs := make([]string, 0, len(c.Steps))
+		for _, step := range c.Steps {
+			allowedDirs = append(allowedDirs, step.EditablePaths...)
+		}
+		scaffoldPaths := make(map[string]bool, len(c.ScaffoldFiles))
+		for _, file := range c.ScaffoldFiles {
+			clean := path.Clean(file.Path)
+			if clean != file.Path || !strings.HasPrefix(clean, "workspace/") ||
+				!strings.HasSuffix(clean, ".go") || strings.HasSuffix(clean, "_test.go") ||
+				strings.TrimSpace(file.Content) == "" {
+				return fmt.Errorf("scaffold file %q must be a non-empty non-test .go file under workspace/", file.Path)
+			}
+			if scaffoldPaths[file.Path] {
+				return fmt.Errorf("duplicate scaffold file %q", file.Path)
+			}
+			if testPaths[file.Path] {
+				return fmt.Errorf("scaffold file %q collides with acceptance test file", file.Path)
+			}
+			if !isWithinAnyEditablePath(clean, allowedDirs) {
+				return fmt.Errorf("scaffold file %q is outside contract editable paths", file.Path)
+			}
+			scaffoldPaths[file.Path] = true
 		}
 	}
 	return nil

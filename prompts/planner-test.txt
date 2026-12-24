@@ -28,10 +28,6 @@ Choose the appropriate deterministic test `kind` for each test in `tests`
    The controller renders a deterministic Go AST gate that verifies real
    implementation files and real non-placeholder unit tests exist, and
    `go test ./...` executes all of the worker's tests.
-4. `kind: "unit"` — use ONLY if the task explicitly mandates an exact exported
-   function signature. Provide concise Go statements inside
-   `func Test...(t *testing.T)` in `body` with real assertions (`t.Errorf` or
-   `t.Fatalf`), no placeholders (`if false`), and no `t` shadowing.
 
 Example (`fs`):
 {"schema_version":1,"summary":"Verify layout and README","tests":[{"name":"TestLayout","kind":"fs","dirs":["core","cmd/app"],"files":[{"path":"README.md","contains":["--help"]}]}]}

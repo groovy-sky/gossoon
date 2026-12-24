@@ -46,6 +46,27 @@ type CLICaseSpec struct {
 
 var validTestFuncNameRe = regexp.MustCompile(`^Test[A-Z][A-Za-z0-9_]{1,60}$`)
 
+// SuffixTestNames appends a deterministic per-step suffix (_StepNN) to each
+// valid test name in spec so steps targeting the same Go package cannot collide
+// on identical function names.
+func SuffixTestNames(spec *StepTestSpec, step int) {
+	if spec == nil || step <= 0 {
+		return
+	}
+	suffix := fmt.Sprintf("_Step%02d", step)
+	limit := 65 - len(suffix) // schema maximum is 65 characters
+	for i := range spec.Tests {
+		name := spec.Tests[i].Name
+		if !validTestFuncNameRe.MatchString(name) || strings.HasSuffix(name, suffix) {
+			continue
+		}
+		if len(name) > limit {
+			name = name[:limit]
+		}
+		spec.Tests[i].Name = name + suffix
+	}
+}
+
 // RenderStepTest deterministically generates, normalizes, formats, and
 // validates a Go *_test.go file from a structured StepTestSpec.
 func RenderStepTest(spec StepTestSpec, targetRepoPath, pkgName string) (string, error) {
@@ -102,7 +123,7 @@ func RenderStepTest(spec StepTestSpec, targetRepoPath, pkgName string) (string, 
 
 		case "cli":
 			if pkgName != "main" {
-				return "", fmt.Errorf("cli test %q runs `go run .` in the test's own directory, so it is only valid when package_name is \"main\" (e.g. under cmd/<app>), not %q; use kind \"fs\" or \"unit\" for this step", tc.Name, pkgName)
+				return "", fmt.Errorf("cli test %q runs `go run .` in the test's own directory, so it is only valid when package_name is \"main\" (e.g. under cmd/<app>), not %q; use kind \"fs\" or \"pkg\" for this step", tc.Name, pkgName)
 			}
 			if len(tc.CLICases) == 0 {
 				return "", fmt.Errorf("cli test %q must specify at least one entry in cli_cases", tc.Name)

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"sort"
@@ -584,6 +585,7 @@ func (c Client) RunToolLoop(ctx context.Context, profile config.Profile, initial
 		return nil, 0, err
 	}
 	estimatedTokens := promptTokens
+	timeouts := 0
 
 	for round := 0; round < maxRounds && totalCalls < maxToolCalls; round++ {
 		if round > 0 {
@@ -635,11 +637,27 @@ func (c Client) RunToolLoop(ctx context.Context, profile config.Profile, initial
 		httpRequest.Header.Set("Content-Type", "application/json")
 		response, err := httpClient.Do(httpRequest)
 		if err != nil {
+			if isClientTimeout(ctx, err) {
+				if timeouts++; timeouts == 1 {
+					turnMaxTokens = halvedTurnMaxTokens(turnMaxTokens)
+					round--
+					continue
+				}
+				break // let verification judge the files written so far
+			}
 			return nil, totalCalls, fmt.Errorf("call inference server (tool loop): %w", err)
 		}
 		data, readErr := io.ReadAll(io.LimitReader(response.Body, int64(c.MaxOutput+1)))
 		response.Body.Close()
 		if readErr != nil {
+			if isClientTimeout(ctx, readErr) {
+				if timeouts++; timeouts == 1 {
+					turnMaxTokens = halvedTurnMaxTokens(turnMaxTokens)
+					round--
+					continue
+				}
+				break // let verification judge the files written so far
+			}
 			return nil, totalCalls, fmt.Errorf("read tool-loop response: %w", readErr)
 		}
 		if len(data) > c.MaxOutput {
@@ -768,6 +786,29 @@ func FoldHistory(messages []Message, keepTail int) []Message {
 		}
 	}
 	return out
+}
+
+func isClientTimeout(ctx context.Context, err error) bool {
+	if err == nil || ctx.Err() != nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
+}
+
+func halvedTurnMaxTokens(current int) int {
+	const minTurnTokens = 256
+	if current <= minTurnTokens {
+		return current
+	}
+	half := current / 2
+	if half < minTurnTokens {
+		return minTurnTokens
+	}
+	return half
 }
 
 func joinEndpoint(base, suffix string) (string, error) {

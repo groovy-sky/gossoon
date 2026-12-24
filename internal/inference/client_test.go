@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/groovy-sky/gossoon/internal/config"
 )
@@ -263,3 +265,123 @@ func TestFoldHistoryPreservesPrefixAndTailWhileCompactingOlderOutputs(t *testing
 		t.Fatalf("recent tail tool output should not be folded: %q", folded[6].Content)
 	}
 }
+
+func TestRunToolLoopRetriesOnceOnTimeoutThenBreaks(t *testing.T) {
+	t.Run("retries_once_with_halved_max_tokens_and_recovers", func(t *testing.T) {
+		var mu sync.Mutex
+		var seenMaxTokens []int
+		attempt := 0
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/tools":
+				_ = json.NewEncoder(w).Encode([]any{
+					map[string]any{"tool": "coreutils_ls", "description": "list", "parameters": map[string]any{"type": "object"}},
+				})
+			case "/apply-template":
+				_ = json.NewEncoder(w).Encode(map[string]any{"prompt": "rendered"})
+			case "/tokenize":
+				_ = json.NewEncoder(w).Encode(map[string]any{"tokens": []int{1, 2}})
+			case "/v1/chat/completions":
+				var req Request
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				mu.Lock()
+				attempt++
+				cur := attempt
+				seenMaxTokens = append(seenMaxTokens, req.MaxTokens)
+				mu.Unlock()
+				if cur == 1 {
+					select {
+					case <-time.After(150 * time.Millisecond):
+					case <-r.Context().Done():
+					}
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"choices": []any{map[string]any{
+						"finish_reason": "stop",
+						"message":       map[string]any{"role": "assistant", "content": "done"},
+					}},
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer server.Close()
+
+		client := Client{
+			Endpoint:     server.URL,
+			HTTPClient:   &http.Client{Timeout: 50 * time.Millisecond},
+			MaxInput:     100000,
+			MaxOutput:    100000,
+			SafetyTokens: 64,
+		}
+		profile := config.Profile{MaxOutputTokens: 2048, ContextTokens: 16384, TimeoutSeconds: 1, RepeatPenalty: 1}
+		msgs, _, err := client.RunToolLoop(context.Background(), profile, []Message{
+			{Role: "system", Content: "sys"},
+			{Role: "user", Content: "work"},
+		}, ToolLoopOptions{Prefix: "coreutils_", MaxRounds: 2, MaxToolCalls: 2})
+		if err != nil {
+			t.Fatalf("expected recovery after single timeout, got err=%v", err)
+		}
+		mu.Lock()
+		gotTokens := append([]int(nil), seenMaxTokens...)
+		mu.Unlock()
+		if len(gotTokens) != 2 || gotTokens[0] != 2048 || gotTokens[1] != 1024 {
+			t.Fatalf("seen max_tokens = %v, want [2048 1024]", gotTokens)
+		}
+		if msgs[len(msgs)-1].Content != "done" {
+			t.Fatalf("expected recovered assistant message, got %+v", msgs)
+		}
+	})
+
+	t.Run("breaks_after_second_timeout_without_error", func(t *testing.T) {
+		var mu sync.Mutex
+		attempts := 0
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/tools":
+				_ = json.NewEncoder(w).Encode([]any{
+					map[string]any{"tool": "coreutils_ls", "description": "list", "parameters": map[string]any{"type": "object"}},
+				})
+			case "/apply-template":
+				_ = json.NewEncoder(w).Encode(map[string]any{"prompt": "rendered"})
+			case "/tokenize":
+				_ = json.NewEncoder(w).Encode(map[string]any{"tokens": []int{1, 2}})
+			case "/v1/chat/completions":
+				mu.Lock()
+				attempts++
+				mu.Unlock()
+				select {
+				case <-time.After(150 * time.Millisecond):
+				case <-r.Context().Done():
+				}
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer server.Close()
+
+		client := Client{
+			Endpoint:     server.URL,
+			HTTPClient:   &http.Client{Timeout: 50 * time.Millisecond},
+			MaxInput:     100000,
+			MaxOutput:    100000,
+			SafetyTokens: 64,
+		}
+		profile := config.Profile{MaxOutputTokens: 2048, ContextTokens: 16384, TimeoutSeconds: 1, RepeatPenalty: 1}
+		_, _, err := client.RunToolLoop(context.Background(), profile, []Message{
+			{Role: "system", Content: "sys"},
+			{Role: "user", Content: "work"},
+		}, ToolLoopOptions{Prefix: "coreutils_", MaxRounds: 3, MaxToolCalls: 2})
+		if err != nil {
+			t.Fatalf("expected graceful break on second timeout, got err=%v", err)
+		}
+		mu.Lock()
+		gotAttempts := attempts
+		mu.Unlock()
+		if gotAttempts != 2 {
+			t.Fatalf("completion attempts = %d, want 2", gotAttempts)
+		}
+	})
+}
+
