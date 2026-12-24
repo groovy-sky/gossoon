@@ -301,7 +301,7 @@ func defaultRoleMCPTools(role string) []string {
 	case "planner":
 		return []string{"ls", "find", "cat", "grep", "go_outline", "write_file"}
 	case "executor":
-		return []string{"ls", "find", "cat", "grep", "mkdir", "mv", "write_file", "edit_file", "go_outline", "go_check", "go_cleanup"}
+		return []string{"ls", "find", "cat", "grep", "mkdir", "mv", "write_file", "go_outline", "go_check", "go_cleanup"}
 	default:
 		return []string{"ls", "find", "cat", "grep"}
 	}
@@ -578,6 +578,13 @@ func normalizeMCPToolParams(
 				fset := token.NewFileSet()
 				if _, parseErr := parser.ParseFile(fset, clean, content, parser.ParseComments); parseErr != nil {
 					return raw, loggedPath, fmt.Errorf("invalid Go source in %q: %w", target, parseErr)
+				}
+				pkgDir := ""
+				if workspaceDir != "" {
+					pkgDir = filepath.Join(workspaceDir, filepath.Dir(filepath.FromSlash(clean)))
+				}
+				if dupErr := goquality.CheckPackageDuplicateDecls(clean, content, pkgDir); dupErr != nil {
+					return raw, loggedPath, fmt.Errorf("duplicate Go declaration in %q: %w", target, dupErr)
 				}
 				if cleaned, cleanErr := goquality.CleanupSource(clean, content); cleanErr == nil && cleaned.Changed {
 					args["content"] = cleaned.Content

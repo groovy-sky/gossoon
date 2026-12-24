@@ -1,6 +1,8 @@
 package goquality
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -148,5 +150,46 @@ x := 1
 	}
 	if len(report.Warnings) == 0 {
 		t.Fatalf("expected formatting warning, got none")
+	}
+}
+
+func TestCheckPackageDuplicateDeclsDetectsIntraFileAndSiblingConflicts(t *testing.T) {
+	dupSameFile := `package game
+
+type Board struct{}
+
+func NewBoard() *Board { return &Board{} }
+
+type Board struct{}
+`
+	if err := CheckPackageDuplicateDecls("tetris/game/board.go", dupSameFile, ""); err == nil || !strings.Contains(err.Error(), "Board redeclared in this file") {
+		t.Fatalf("expected intra-file duplicate Board to be rejected, got err=%v", err)
+	}
+	report := CheckSource("tetris/game/board.go", dupSameFile)
+	if report.Clean || !strings.Contains(strings.Join(report.Issues, "\n"), "Board redeclared in this file") {
+		t.Fatalf("expected CheckSource to flag duplicate Board, got %+v", report)
+	}
+
+	dir := t.TempDir()
+	boardSrc := "package game\n\ntype Board struct{}\n\nfunc (b *Board) Width() int { return 10 }\n"
+	if err := os.WriteFile(filepath.Join(dir, "board.go"), []byte(boardSrc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Overwriting board.go itself must succeed.
+	if err := CheckPackageDuplicateDecls("tetris/game/board.go", boardSrc, dir); err != nil {
+		t.Fatalf("overwriting same file should not conflict with itself, got err=%v", err)
+	}
+
+	// Redeclaring Board in a sibling file in the same package must fail.
+	siblingConflict := "package game\n\ntype Board struct{ H int }\n"
+	if err := CheckPackageDuplicateDecls("tetris/game/tetromino.go", siblingConflict, dir); err == nil || !strings.Contains(err.Error(), "already defined in board.go") {
+		t.Fatalf("expected sibling duplicate Board to be rejected, got err=%v", err)
+	}
+
+	// Declaring a distinct type in a sibling file must succeed.
+	siblingOK := "package game\n\ntype Tetromino struct{ Kind string }\n"
+	if err := CheckPackageDuplicateDecls("tetris/game/tetromino.go", siblingOK, dir); err != nil {
+		t.Fatalf("distinct sibling declaration should pass, got err=%v", err)
 	}
 }

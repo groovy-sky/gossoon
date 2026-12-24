@@ -2,11 +2,15 @@ package goquality
 
 import (
 	"fmt"
+	"go/ast"
 	"go/format"
 	"go/parser"
 	"go/token"
+	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
 )
 
 // CheckReport summarizes static code-quality findings for a single Go file.
@@ -68,6 +72,7 @@ func CheckSource(filename, content string) CheckReport {
 	for _, u := range FindUnusedVars(fset, parsed) {
 		report.Issues = append(report.Issues, fmt.Sprintf("line %d: declared and not used: %q", u.Line, u.Name))
 	}
+	report.Issues = append(report.Issues, FindDuplicateDecls(fset, parsed)...)
 
 	if formatted, fmtErr := format.Source([]byte(content)); fmtErr == nil && string(formatted) != content {
 		report.Warnings = append(report.Warnings, "file is not gofmt-formatted (run coreutils_go_cleanup)")
@@ -85,4 +90,128 @@ func CheckSource(filename, content string) CheckReport {
 
 	report.Clean = len(report.Issues) == 0
 	return report
+}
+
+type declSite struct {
+	name string
+	line int
+}
+
+func extractTopLevelDecls(fset *token.FileSet, parsed *ast.File) []declSite {
+	var decls []declSite
+	for _, d := range parsed.Decls {
+		switch decl := d.(type) {
+		case *ast.FuncDecl:
+			name := decl.Name.Name
+			if name == "" || name == "_" || (decl.Recv == nil && name == "init") {
+				continue
+			}
+			key := name
+			if decl.Recv != nil && len(decl.Recv.List) > 0 {
+				if recv := receiverTypeName(decl.Recv.List[0].Type); recv != "" {
+					key = recv + "." + name
+				}
+			}
+			decls = append(decls, declSite{name: key, line: fset.Position(decl.Name.Pos()).Line})
+		case *ast.GenDecl:
+			if decl.Tok != token.TYPE && decl.Tok != token.CONST && decl.Tok != token.VAR {
+				continue
+			}
+			for _, spec := range decl.Specs {
+				switch s := spec.(type) {
+				case *ast.TypeSpec:
+					if s.Name != nil && s.Name.Name != "" && s.Name.Name != "_" {
+						decls = append(decls, declSite{name: s.Name.Name, line: fset.Position(s.Name.Pos()).Line})
+					}
+				case *ast.ValueSpec:
+					for _, ident := range s.Names {
+						if ident != nil && ident.Name != "" && ident.Name != "_" {
+							decls = append(decls, declSite{name: ident.Name, line: fset.Position(ident.Pos()).Line})
+						}
+					}
+				}
+			}
+		}
+	}
+	return decls
+}
+
+func receiverTypeName(expr ast.Expr) string {
+	switch t := expr.(type) {
+	case *ast.StarExpr:
+		return receiverTypeName(t.X)
+	case *ast.IndexExpr:
+		return receiverTypeName(t.X)
+	case *ast.IndexListExpr:
+		return receiverTypeName(t.X)
+	case *ast.Ident:
+		return t.Name
+	default:
+		return ""
+	}
+}
+
+// FindDuplicateDecls reports top-level types, functions, methods, vars, or
+// consts declared more than once in the same Go file.
+func FindDuplicateDecls(fset *token.FileSet, parsed *ast.File) []string {
+	seen := make(map[string]int)
+	var issues []string
+	for _, site := range extractTopLevelDecls(fset, parsed) {
+		if prevLine, dup := seen[site.name]; dup {
+			issues = append(issues, fmt.Sprintf("line %d: %s redeclared in this file (previous declaration at line %d)",
+				site.line, site.name, prevLine))
+			continue
+		}
+		seen[site.name] = site.line
+	}
+	return issues
+}
+
+// CheckPackageDuplicateDecls rejects Go source that redeclares a top-level
+// symbol within itself or conflicts with another .go file in the same package
+// directory.
+func CheckPackageDuplicateDecls(targetPath, content, dir string) error {
+	fset := token.NewFileSet()
+	parsed, err := parser.ParseFile(fset, targetPath, content, 0)
+	if err != nil {
+		return err
+	}
+	if dups := FindDuplicateDecls(fset, parsed); len(dups) > 0 {
+		return fmt.Errorf("%s; write each declaration only once", dups[0])
+	}
+	if dir == "" {
+		return nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	targetBase := filepath.Base(filepath.FromSlash(targetPath))
+	targetPkg := parsed.Name.Name
+	targetDecls := extractTopLevelDecls(fset, parsed)
+	if len(targetDecls) == 0 {
+		return nil
+	}
+	targetSet := make(map[string]int, len(targetDecls))
+	for _, d := range targetDecls {
+		targetSet[d.name] = d.line
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".go") || name == targetBase {
+			continue
+		}
+		sibFset := token.NewFileSet()
+		sibParsed, sibErr := parser.ParseFile(sibFset, filepath.Join(dir, name), nil, 0)
+		if sibErr != nil || sibParsed.Name.Name != targetPkg {
+			continue
+		}
+		for _, sib := range extractTopLevelDecls(sibFset, sibParsed) {
+			if line, conflict := targetSet[sib.name]; conflict {
+				return fmt.Errorf("line %d: %s redeclares symbol already defined in %s:%d; either put new code in a separate declaration or update %s with coreutils_write_file",
+					line, sib.name, name, sib.line, name)
+			}
+		}
+	}
+	return nil
 }

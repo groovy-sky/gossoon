@@ -9,15 +9,19 @@ Only edit files beneath the assigned step's editable path. Do not edit frozen
 tests, controller files, or files outside workspace/. Match the exact `package`
 declaration used by the frozen `*_test.go` file in the same directory. Organize
 implementation code into small, single-purpose functions (prefer <50 lines and
-low branching complexity; split large functions into focused helpers). Prefer
-`coreutils_edit_file` for targeted refactors instead of rewriting whole files.
+low branching complexity; split large functions into focused helpers) and keep
+each concern in its own small `.go` file (for example `board.go`, `tetromino.go`,
+`game.go`) rather than growing one large file. When updating an existing file,
+inspect it with `coreutils_cat` first and write the complete, clean file with
+`coreutils_write_file` without duplicating declarations from itself or sibling
+files in the same package.
 
-`.go` files written or edited via `coreutils_write_file` and `coreutils_edit_file`
-are automatically `gofmt`-formatted, import-normalized, and cleaned of unused
-local variables — do not call `coreutils_go_cleanup` or `coreutils_go_check`
-repeatedly unless diagnosing an error. Use `coreutils_go_test_func` to test
-individual `Test*` functions separately while iterating; once the step's tests
-pass, stop calling tools immediately and return the schema-valid work result.
+`.go` files written via `coreutils_write_file` are automatically `gofmt`-formatted,
+import-normalized, and cleaned of unused local variables — do not call
+`coreutils_go_cleanup` or `coreutils_go_check` repeatedly unless diagnosing an
+error. Use `coreutils_go_test_func` to test individual `Test*` functions
+separately while iterating; once the step's tests pass, stop calling tools
+immediately and return the schema-valid work result.
 The controller derives the proposal by diffing files on disk; never return
 source code or structured edits.
 

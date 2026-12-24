@@ -1158,3 +1158,36 @@ func TestStepTestFileName(t *testing.T) {
 		t.Error("expected invalid job guid to be rejected")
 	}
 }
+
+func TestExecutorOmitsEditFileAndWriteFileRejectsDuplicateDecls(t *testing.T) {
+	for _, tool := range defaultRoleMCPTools("executor") {
+		if tool == "edit_file" {
+			t.Fatal("executor tool list should not expose edit_file")
+		}
+	}
+
+	ws := t.TempDir()
+	pkgDir := filepath.Join(ws, "tetris", "game")
+	if err := os.MkdirAll(pkgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pkgDir, "board.go"), []byte("package game\n\ntype Board struct{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	dupSelfArgs, _ := json.Marshal(map[string]any{
+		"path":    "tetris/game/board.go",
+		"content": "package game\n\ntype Board struct{}\n\ntype Board struct{}\n",
+	})
+	if _, _, err := normalizeMCPToolParams("write_file", dupSelfArgs, ws, []string{"tetris/game"}, nil, "", false, true); err == nil || !strings.Contains(err.Error(), "duplicate Go declaration") {
+		t.Fatalf("expected intra-file duplicate declaration to be rejected, got err=%v", err)
+	}
+
+	dupSiblingArgs, _ := json.Marshal(map[string]any{
+		"path":    "tetris/game/tetromino.go",
+		"content": "package game\n\ntype Board struct{}\n",
+	})
+	if _, _, err := normalizeMCPToolParams("write_file", dupSiblingArgs, ws, []string{"tetris/game"}, nil, "", false, true); err == nil || !strings.Contains(err.Error(), "already defined in board.go") {
+		t.Fatalf("expected sibling duplicate declaration to be rejected, got err=%v", err)
+	}
+}
