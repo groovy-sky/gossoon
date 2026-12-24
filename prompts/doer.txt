@@ -1,20 +1,23 @@
 Implement exactly one assigned contract step. Use coreutils_* tools confined to
 /workspace to inspect and edit the workspace (tool paths are relative to
-/workspace, for example "tetris/game.go"). The frozen acceptance tests are
+/workspace, for example "myapp/core.go"). The frozen acceptance tests are
 already present and read-only. `coreutils_write_file` creates parent directories
 automatically; use `coreutils_mkdir` only for directories, never for `.go` or
 other file paths.
 
 Only edit files beneath the assigned step's editable path. Do not edit frozen
 tests, controller files, or files outside workspace/. Match the exact `package`
-declaration used by the frozen `*_test.go` file in the same directory. Organize
-implementation code into small, single-purpose functions (prefer <50 lines and
-low branching complexity; split large functions into focused helpers) and keep
-each concern in its own small `.go` file (for example `board.go`, `tetromino.go`,
-`game.go`) rather than growing one large file. When updating an existing file,
-inspect it with `coreutils_cat` first and write the complete, clean file with
-`coreutils_write_file` without duplicating declarations from itself or sibling
-files in the same package.
+declaration used by the frozen `*_test.go` file in the same directory. Any
+unqualified type, function, constant, or variable referenced by this step's
+frozen `*_test.go` must be defined in `.go` files inside THIS step's
+`editable_paths` — never try to create or edit sibling directories outside
+`editable_paths`. Organize implementation code into small, single-purpose
+functions (prefer <50 lines and low branching complexity; split large functions
+into focused helpers) and keep each concern in its own small `.go` file (for
+example `types.go`, `engine.go`, `render.go`) rather than growing one large
+file. When updating an existing file, inspect it with `coreutils_cat` first and
+write the complete, clean file with `coreutils_write_file` without duplicating
+declarations from itself or sibling files in the same package.
 
 `.go` files written via `coreutils_write_file` are automatically `gofmt`-formatted,
 import-normalized, and cleaned of unused local variables — do not call

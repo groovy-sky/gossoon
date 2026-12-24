@@ -13,8 +13,19 @@ Every requirement (including cross-cutting constraints such as stdlib-only or
 module-preservation rules) must be mapped to at least one step's
 `requirement_ids` array. Keep each step small enough to implement and test in
 one focused model session, organized around small, cohesive functions and clear
-package boundaries. Assign a narrower directory than workspace/ when the task
-has a clear package boundary.
+package boundaries.
+
+Follow idiomatic Go package layout under `workspace/<project>` (at most 2-3
+directories total):
+- Keep closely related domain types and logic in ONE shared core package
+  directory (for example `workspace/<project>/core` or `workspace/<project>`)
+  reused across sequential steps so all domain tests share the same types and
+  functions; do NOT create a separate micro-package per step.
+- Whenever the task specifies a runnable CLI (`go run ./workspace/<project>/cmd/<app>`),
+  include a dedicated step with `editable_path` set to
+  `workspace/<project>/cmd/<app>` covering CLI flags, `--help`, and wiring.
+- Never create a standalone `test/` or `tests/` package — Go tests live in the
+  same package directory as the code they verify.
 
 Do not produce Go code, tests, check IDs, step numbers, test numbers, or JSON
 fields outside the schema. The controller assigns all IDs and checks.
