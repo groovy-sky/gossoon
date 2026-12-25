@@ -501,7 +501,8 @@ func normalizeMCPToolParams(
 			return fmt.Errorf("%s path %q must be inside %s%s", toolName, target, formatAllowedDirs(allowedWriteDirs), hint)
 		}
 		if checkFrozen && frozenPaths[clean] {
-			return fmt.Errorf("%s path %q is a frozen acceptance test and cannot be modified", toolName, target)
+			alt := suggestedUnitTestPath(clean)
+			return fmt.Errorf("%s path %q is a frozen acceptance test and cannot be modified; leave it untouched and write your unit tests in a separate *_test.go file in the same directory (for example %q)", toolName, target, alt)
 		}
 		return nil
 	}
@@ -635,6 +636,18 @@ func normalizeMCPToolParams(
 		return raw, loggedPath, nil
 	}
 	return encoded, loggedPath, nil
+}
+
+func suggestedUnitTestPath(frozenCleanPath string) string {
+	dir := path.Dir(frozenCleanPath)
+	if dir == "." || dir == "" || dir == "/" {
+		return "unit_test.go"
+	}
+	pkg := inferGoPackageName("workspace/" + dir)
+	if pkg == "" {
+		pkg = "unit"
+	}
+	return path.Join(dir, pkg+"_test.go")
 }
 
 func formatGoTestRejection(target string, err error) error {

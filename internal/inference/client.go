@@ -586,6 +586,8 @@ func (c Client) RunToolLoop(ctx context.Context, profile config.Profile, initial
 	}
 	estimatedTokens := promptTokens
 	timeouts := 0
+	roundTemp := profile.Temperature
+	repeatCounts := make(map[string]int)
 
 	for round := 0; round < maxRounds && totalCalls < maxToolCalls; round++ {
 		if round > 0 {
@@ -610,8 +612,8 @@ func (c Client) RunToolLoop(ctx context.Context, profile config.Profile, initial
 			Tools:             tools,
 			ToolChoice:        toolChoice,
 			ParallelToolCalls: parallelToolCalls,
-			Temperature:   profile.Temperature,
-			TopP:          profile.TopP,
+			Temperature:       roundTemp,
+			TopP:              profile.TopP,
 			MinP:          profile.MinP,
 			RepeatPenalty: profile.RepeatPenalty,
 			MaxTokens:     turnMaxTokens,
@@ -681,6 +683,8 @@ func (c Client) RunToolLoop(ctx context.Context, profile config.Profile, initial
 		if choice.FinishReason == "tool_calls" && len(choice.Message.ToolCalls) > 0 {
 			executedCalls := make([]ToolCall, 0, len(choice.Message.ToolCalls))
 			toolMessages := make([]Message, 0, len(choice.Message.ToolCalls))
+			maxRepeatThisRound := 0
+			repeatedTool := ""
 			for idx, tc := range choice.Message.ToolCalls {
 				if totalCalls >= maxToolCalls {
 					break
@@ -701,6 +705,15 @@ func (c Client) RunToolLoop(ctx context.Context, profile config.Profile, initial
 				if execErr != nil {
 					toolOut = fmt.Sprintf(`{"success":false,"error":"tool_error","message":%q}`, execErr.Error())
 				}
+				if sig := repeatedToolFailureSignature(tc.Function.Name, tc.Function.Arguments, toolOut, execErr); sig != "" {
+					repeatCounts[sig]++
+					if repeatCounts[sig] > maxRepeatThisRound {
+						maxRepeatThisRound = repeatCounts[sig]
+						repeatedTool = tc.Function.Name
+					}
+				} else if isMutatingToolName(tc.Function.Name) && !isFailedToolOutput(toolOut) {
+					clear(repeatCounts)
+				}
 				const maxToolMessageBytes = 8 << 10
 				if len(toolOut) > maxToolMessageBytes {
 					toolOut = toolOut[:maxToolMessageBytes]
@@ -720,6 +733,18 @@ func (c Client) RunToolLoop(ctx context.Context, profile config.Profile, initial
 				ToolCalls: executedCalls,
 			})
 			messages = append(messages, toolMessages...)
+			if maxRepeatThisRound >= 3 {
+				break
+			}
+			if maxRepeatThisRound == 2 {
+				roundTemp += 0.3
+				if roundTemp > 1.0 {
+					roundTemp = 1.0
+				}
+				steer := fmt.Sprintf("Tool %s repeated the same failure twice with no workspace changes. Do NOT repeat that call; choose a different file path or approach.", repeatedTool)
+				messages = append(messages, Message{Role: "user", Content: steer})
+				estimatedTokens += len(steer)/4 + 16
+			}
 			continue
 		}
 		if choice.FinishReason == "length" && len(choice.Message.ToolCalls) == 0 {
@@ -786,6 +811,46 @@ func FoldHistory(messages []Message, keepTail int) []Message {
 		}
 	}
 	return out
+}
+
+func isMutatingToolName(name string) bool {
+	base := name
+	if idx := strings.LastIndex(name, "_"); idx >= 0 {
+		// Handle coreutils_write_file, coreutils_edit_file, coreutils_mkdir, etc.
+		base = strings.TrimPrefix(name, "coreutils_")
+	}
+	switch base {
+	case "write_file", "edit_file", "mkdir", "mv", "cp", "rm", "touch":
+		return true
+	default:
+		return false
+	}
+}
+
+func isFailedToolOutput(toolOut string) bool {
+	var parsed struct {
+		Success *bool `json:"success"`
+	}
+	if err := json.Unmarshal([]byte(toolOut), &parsed); err == nil && parsed.Success != nil && !*parsed.Success {
+		return true
+	}
+	return false
+}
+
+func repeatedToolFailureSignature(toolName, rawArgs, toolOut string, execErr error) string {
+	if execErr != nil {
+		return toolName + "\x00err\x00" + execErr.Error()
+	}
+	if strings.HasSuffix(toolName, "go_test_func") {
+		var parsed struct {
+			Passed bool `json:"passed"`
+			Cached bool `json:"cached"`
+		}
+		if err := json.Unmarshal([]byte(toolOut), &parsed); err == nil && !parsed.Passed && parsed.Cached {
+			return toolName + "\x00cached_fail\x00" + strings.TrimSpace(rawArgs)
+		}
+	}
+	return ""
 }
 
 func isClientTimeout(ctx context.Context, err error) bool {

@@ -417,7 +417,7 @@ func renderPkgTest(tc TestCaseSpec) (string, bool, error) {
 	fmt.Fprintf(&b, "\t\tt.Errorf(\"found %%d non-test .go implementation file(s), want at least %d\", implFiles)\n", minGoFiles)
 	b.WriteString("\t}\n")
 	fmt.Fprintf(&b, "\tif realTests < %d {\n", minTestFuncs)
-	fmt.Fprintf(&b, "\t\tt.Errorf(\"found %%d runnable non-frozen Test* function(s) with assertions, want at least %d\", realTests)\n", minTestFuncs)
+	fmt.Fprintf(&b, "\t\tt.Errorf(\"found %%d runnable non-frozen Test* function(s) with assertions, want at least %d (add unit tests in a separate *_test.go file such as core_test.go; do not edit step_*_test.go)\", realTests)\n", minTestFuncs)
 	b.WriteString("\t}\n")
 	if usesStrconv {
 		quoted := make([]string, 0, len(patterns))

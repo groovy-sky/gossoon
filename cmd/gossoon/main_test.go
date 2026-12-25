@@ -273,6 +273,49 @@ func TestMaterializeStepScaffoldAndUntouchedStubCheck(t *testing.T) {
 	}
 }
 
+func TestMaterializeStarterUnitTestFilesAndFrozenSuggestion(t *testing.T) {
+	candidate := t.TempDir()
+	ws := filepath.Join(candidate, "workspace")
+	if err := os.MkdirAll(filepath.Join(ws, "tetris", "core"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	step := contracts.Step{ID: 1, EditablePaths: []string{"workspace/tetris/core"}}
+	frozenPath := "workspace/tetris/core/step_01_issue-19_test.go"
+	frozen := map[string]string{frozenPath: "package core\n"}
+	pkgTests := []contracts.TestFile{{
+		Path:    frozenPath,
+		Step:    1,
+		Content: "package core\n// found %d runnable non-frozen Test* function(s)\n",
+	}}
+	if err := os.WriteFile(filepath.Join(candidate, filepath.FromSlash(frozenPath)), []byte(pkgTests[0].Content), 0o444); err != nil {
+		t.Fatal(err)
+	}
+
+	created, err := materializeStarterUnitTestFiles(candidate, step, 1, pkgTests, frozen)
+	if err != nil {
+		t.Fatalf("materializeStarterUnitTestFiles failed: %v", err)
+	}
+	if len(created) != 1 || created[0] != "workspace/tetris/core/core_test.go" {
+		t.Fatalf("created = %v, want [workspace/tetris/core/core_test.go]", created)
+	}
+	before, err := snapshotWorkspace(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// If untouched after step passes, starter file is cleaned up.
+	if err := removeUntouchedStarterFiles(candidate, before, created); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(ws, "tetris", "core", "core_test.go")); !os.IsNotExist(err) {
+		t.Fatalf("expected untouched starter test file to be removed, stat err=%v", err)
+	}
+
+	// Frozen path rejection suggests the sibling non-frozen unit test file.
+	if got := suggestedUnitTestPath("tetris/core/step_01_issue-19_test.go"); got != "tetris/core/core_test.go" {
+		t.Fatalf("suggestedUnitTestPath = %q, want tetris/core/core_test.go", got)
+	}
+}
+
 func TestInferGoPackageNameCmdUsesMain(t *testing.T) {
 	cases := map[string]string{
 		"workspace":                  "main",

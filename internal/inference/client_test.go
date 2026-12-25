@@ -3,6 +3,7 @@ package inference
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -384,4 +385,98 @@ func TestRunToolLoopRetriesOnceOnTimeoutThenBreaks(t *testing.T) {
 		}
 	})
 }
+
+type stubToolExecutor struct {
+	fn func(ctx context.Context, name, rawArgs string) (string, error)
+}
+
+func (s stubToolExecutor) DiscoverTools(context.Context, string, []string) ([]any, error) {
+	return []any{
+		map[string]any{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "coreutils_write_file",
+				"description": "write",
+				"parameters":  map[string]any{"type": "object"},
+			},
+		},
+	}, nil
+}
+
+func (s stubToolExecutor) ExecuteTool(ctx context.Context, name, rawArgs string) (string, error) {
+	return s.fn(ctx, name, rawArgs)
+}
+
+func TestRunToolLoopSwitchesApproachOnSecondRepeatAndBreaksOnThird(t *testing.T) {
+	var mu sync.Mutex
+	var temps []float64
+	var sawSteer bool
+	round := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/apply-template":
+			_ = json.NewEncoder(w).Encode(map[string]any{"prompt": "rendered"})
+		case "/tokenize":
+			_ = json.NewEncoder(w).Encode(map[string]any{"tokens": []int{1, 2}})
+		case "/v1/chat/completions":
+			var req Request
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			mu.Lock()
+			round++
+			temps = append(temps, req.Temperature)
+			for _, m := range req.Messages {
+				if m.Role == "user" && strings.Contains(m.Content, "repeated the same failure twice") {
+					sawSteer = true
+				}
+			}
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []any{map[string]any{
+					"finish_reason": "tool_calls",
+					"message": map[string]any{
+						"role": "assistant",
+						"tool_calls": []any{map[string]any{
+							"id":   "call_1",
+							"type": "function",
+							"function": map[string]any{
+								"name":      "coreutils_write_file",
+								"arguments": `{"path":"tetris/core/step_01_test.go","content":"x"}`,
+							},
+						}},
+					},
+				}},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	exec := stubToolExecutor{
+		fn: func(context.Context, string, string) (string, error) {
+			return "", errors.New(`write_file path "tetris/core/step_01_test.go" is a frozen acceptance test`)
+		},
+	}
+	client := Client{Endpoint: server.URL, MaxInput: 100000, MaxOutput: 100000, SafetyTokens: 64}
+	profile := config.Profile{Temperature: 0.3, MaxOutputTokens: 2048, ContextTokens: 16384, TimeoutSeconds: 5, RepeatPenalty: 1}
+	_, calls, err := client.RunToolLoop(context.Background(), profile, []Message{
+		{Role: "system", Content: "sys"},
+		{Role: "user", Content: "work"},
+	}, ToolLoopOptions{Prefix: "coreutils_", MaxRounds: 8, MaxToolCalls: 16, LocalExecutor: exec})
+	if err != nil {
+		t.Fatalf("RunToolLoop failed: %v", err)
+	}
+	if calls != 3 {
+		t.Fatalf("tool calls = %d, want 3 (break on 3rd identical failure)", calls)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !sawSteer {
+		t.Fatal("expected steering user message after 2nd identical failure")
+	}
+	if len(temps) != 3 || temps[0] != 0.3 || temps[1] != 0.3 || temps[2] <= temps[1] {
+		t.Fatalf("expected temperature bump before 3rd attempt, got %v", temps)
+	}
+}
+
 
