@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "steps": [
+    {
+      "summary": "Create the core package with board, tetrominoes, and game logic.",
+      "editable_path": "workspace/tetris/core",
+      "requirement_ids": [
+        "R1",
+        "R2",
+        "R3",
+        "R4"
+      ]
+    },
+    {
+      "summary": "Implement CLI handling, controls, and --help mode for the Tetris game.",
+      "editable_path": "workspace/tetris/cmd/tetris",
+      "requirement_ids": [
+        "R1",
+        "R6",
+        "R7"
+      ]
+    },
+    {
+      "summary": "Add ANSI rendering logic for the board, score, level, and line count.",
+      "editable_path": "workspace/tetris/core",
+      "requirement_ids": [
+        "R5"
+      ]
+    },
+    {
+      "summary": "Implement game tests for collision boundaries, rotations, and line clearing.",
+      "editable_path": "workspace/tetris/core",
+      "requirement_ids": [
+        "R8"
+      ]
+    },
+    {
+      "summary": "Add tests for hard drop, locking, scoring, levels, game-over behavior, pause/restart, and invalid CLI flags.",
+      "editable_path": "workspace/tetris/core",
+      "requirement_ids": [
+        "R8"
+      ]
+    }
+  ]
+}
