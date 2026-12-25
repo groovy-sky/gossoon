@@ -449,7 +449,7 @@ func runWork(args []string) error {
 			verifierImage:    *verifierImage,
 			checkTimeout:     time.Duration(assets.Limits.CheckTimeoutSeconds) * time.Second,
 		}
-		materializedStubs, err := materializeStepScaffold(*candidateRoot, contract.ScaffoldFiles, step, frozen)
+		materializedStubs, err := materializeStepScaffold(*candidateRoot, contract.ScaffoldFiles, step, contract.Steps, frozen)
 		if err != nil {
 			return fmt.Errorf("materialize step %d scaffold: %w", stepNumber, err)
 		}
@@ -485,6 +485,9 @@ func runWork(args []string) error {
 					toolTests[idx] = stripWorkspacePrefix(p)
 				}
 				text += "\n\n## Starter Unit Test File For This Step\nWrite your unit tests in this writable file with `coreutils_write_file` (do NOT edit the frozen `step_*_test.go` file): " + strings.Join(toolTests, ", ")
+			}
+			if outline := formatEditableGoOutline(*candidateRoot, step, frozen); outline != "" {
+				text += "\n\n## Existing Go Declarations In Editable Paths (edit existing files in place; do NOT redeclare these symbols in another file)\n" + outline
 			}
 			if stepTests := formatStepAcceptanceTests(stepNumber, contract.TestFiles); stepTests != "" {
 				text += "\n\n## Frozen Acceptance Tests For This Step\n" + stepTests
@@ -717,7 +720,7 @@ func retryProfile(base config.Profile, attempt int) config.Profile {
 }
 
 func materializeStepScaffold(candidateRoot string, scaffoldFiles []contracts.ScaffoldFile,
-	step contracts.Step, frozen map[string]string) ([]string, error) {
+	step contracts.Step, allSteps []contracts.Step, frozen map[string]string) ([]string, error) {
 	if len(scaffoldFiles) == 0 {
 		return nil, nil
 	}
@@ -727,6 +730,9 @@ func materializeStepScaffold(candidateRoot string, scaffoldFiles []contracts.Sca
 			continue
 		}
 		if !pathWithinEditablePaths(sf.Path, step.EditablePaths) {
+			continue
+		}
+		if claimedByMoreSpecificStep(sf.Path, step, allSteps) {
 			continue
 		}
 		abs := filepath.Join(candidateRoot, filepath.FromSlash(sf.Path))
@@ -745,6 +751,92 @@ func materializeStepScaffold(candidateRoot string, scaffoldFiles []contracts.Sca
 	}
 	sort.Strings(materialized)
 	return materialized, nil
+}
+
+func longestEditableMatchLen(repoPath string, editablePaths []string) int {
+	best := 0
+	for _, editable := range editablePaths {
+		trimmed := strings.TrimSuffix(editable, "/")
+		if trimmed == "workspace" || repoPath == trimmed || strings.HasPrefix(repoPath, trimmed+"/") {
+			if len(trimmed) > best {
+				best = len(trimmed)
+			}
+		}
+	}
+	return best
+}
+
+func claimedByMoreSpecificStep(repoPath string, current contracts.Step, allSteps []contracts.Step) bool {
+	currentLen := longestEditableMatchLen(repoPath, current.EditablePaths)
+	for _, other := range allSteps {
+		if other.ID == current.ID {
+			continue
+		}
+		if longestEditableMatchLen(repoPath, other.EditablePaths) > currentLen {
+			return true
+		}
+	}
+	return false
+}
+
+func formatEditableGoOutline(candidateRoot string, step contracts.Step, frozen map[string]string) string {
+	const (
+		maxOutlineFiles = 40
+		maxOutlineBytes = 4 << 10
+	)
+	workspaceRoot := filepath.Join(candidateRoot, "workspace")
+	seen := make(map[string]bool)
+	var repoPaths []string
+	for _, editable := range step.EditablePaths {
+		absDir := filepath.Join(candidateRoot, filepath.FromSlash(editable))
+		_ = filepath.WalkDir(absDir, func(p string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil || d.IsDir() || d.Type()&os.ModeSymlink != 0 {
+				return nil
+			}
+			if !strings.HasSuffix(d.Name(), ".go") {
+				return nil
+			}
+			rel, err := filepath.Rel(workspaceRoot, p)
+			if err != nil {
+				return nil
+			}
+			repoPath := "workspace/" + filepath.ToSlash(rel)
+			if _, isFrozen := frozen[repoPath]; isFrozen || seen[repoPath] {
+				return nil
+			}
+			seen[repoPath] = true
+			repoPaths = append(repoPaths, repoPath)
+			return nil
+		})
+	}
+	if len(repoPaths) == 0 {
+		return ""
+	}
+	sort.Strings(repoPaths)
+	if len(repoPaths) > maxOutlineFiles {
+		repoPaths = repoPaths[:maxOutlineFiles]
+	}
+	outlines := make([]goquality.FileOutline, 0, len(repoPaths))
+	for _, repoPath := range repoPaths {
+		data, err := os.ReadFile(filepath.Join(candidateRoot, filepath.FromSlash(repoPath)))
+		if err != nil {
+			continue
+		}
+		toolPath := stripWorkspacePrefix(repoPath)
+		outline, err := goquality.OutlineFile(toolPath, string(data))
+		if err != nil {
+			continue
+		}
+		outlines = append(outlines, outline)
+	}
+	if len(outlines) == 0 {
+		return ""
+	}
+	formatted := strings.TrimSpace(goquality.FormatOutline(outlines))
+	if len(formatted) > maxOutlineBytes {
+		formatted = formatted[:maxOutlineBytes] + "\n... truncated ..."
+	}
+	return formatted
 }
 
 func pathWithinEditablePaths(repoPath string, editablePaths []string) bool {

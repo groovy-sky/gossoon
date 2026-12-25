@@ -233,7 +233,7 @@ func TestMaterializeStepScaffoldAndUntouchedStubCheck(t *testing.T) {
 		{Path: "workspace/core/stub.go", Content: "package core\n\nfunc Stub() int { return 0 }\n"},
 		{Path: "workspace/other/skip.go", Content: "package other\n"},
 	}
-	materialized, err := materializeStepScaffold(candidate, scaffoldFiles, step, map[string]string{})
+	materialized, err := materializeStepScaffold(candidate, scaffoldFiles, step, []contracts.Step{step}, map[string]string{})
 	if err != nil {
 		t.Fatalf("materializeStepScaffold failed: %v", err)
 	}
@@ -313,6 +313,57 @@ func TestMaterializeStarterUnitTestFilesAndFrozenSuggestion(t *testing.T) {
 	// Frozen path rejection suggests the sibling non-frozen unit test file.
 	if got := suggestedUnitTestPath("tetris/core/step_01_issue-19_test.go"); got != "tetris/core/core_test.go" {
 		t.Fatalf("suggestedUnitTestPath = %q, want tetris/core/core_test.go", got)
+	}
+}
+
+func TestScaffoldOwnershipAndEditableGoOutline(t *testing.T) {
+	candidate := t.TempDir()
+	ws := filepath.Join(candidate, "workspace")
+	if err := os.MkdirAll(filepath.Join(ws, "tetris", "core"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	step1 := contracts.Step{ID: 1, EditablePaths: []string{"workspace/tetris"}}
+	step2 := contracts.Step{ID: 2, EditablePaths: []string{"workspace/tetris/core"}}
+	step3 := contracts.Step{ID: 3, EditablePaths: []string{"workspace/tetris/cmd/tetris"}}
+	allSteps := []contracts.Step{step1, step2, step3}
+
+	scaffoldFiles := []contracts.ScaffoldFile{
+		{Path: "workspace/tetris/core/board.go", Content: "package core\n\ntype Board struct{}\n\nfunc NewBoard() *Board { return &Board{} }\n"},
+		{Path: "workspace/tetris/cmd/tetris/main.go", Content: "package main\n\nfunc main() {}\n"},
+	}
+
+	// Step 1 (parent dir) must not prematurely materialize stubs owned by steps 2 and 3.
+	mat1, err := materializeStepScaffold(candidate, scaffoldFiles, step1, allSteps, map[string]string{})
+	if err != nil {
+		t.Fatalf("step 1 materializeStepScaffold failed: %v", err)
+	}
+	if len(mat1) != 0 {
+		t.Fatalf("expected parent step 1 to skip child-owned stubs, materialized %v", mat1)
+	}
+
+	// Step 2 materializes its own core stub.
+	mat2, err := materializeStepScaffold(candidate, scaffoldFiles, step2, allSteps, map[string]string{})
+	if err != nil {
+		t.Fatalf("step 2 materializeStepScaffold failed: %v", err)
+	}
+	if len(mat2) != 1 || mat2[0] != "workspace/tetris/core/board.go" {
+		t.Fatalf("step 2 materialized = %v, want [workspace/tetris/core/board.go]", mat2)
+	}
+
+	// Write a frozen test file and verify formatEditableGoOutline includes board.go but skips the frozen test.
+	frozenPath := "workspace/tetris/core/step_02_test.go"
+	if err := os.WriteFile(filepath.Join(candidate, filepath.FromSlash(frozenPath)), []byte("package core\n\nimport \"testing\"\n\nfunc TestFrozen(t *testing.T) {}\n"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	outline := formatEditableGoOutline(candidate, step2, map[string]string{frozenPath: "frozen"})
+	for _, want := range []string{"tetris/core/board.go (package core)", "type Board struct", "func NewBoard"} {
+		if !strings.Contains(outline, want) {
+			t.Fatalf("outline missing %q:\n%s", want, outline)
+		}
+	}
+	if strings.Contains(outline, "TestFrozen") || strings.Contains(outline, "step_02_test.go") {
+		t.Fatalf("outline should exclude frozen acceptance test:\n%s", outline)
 	}
 }
 
