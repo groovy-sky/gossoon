@@ -367,6 +367,89 @@ func TestScaffoldOwnershipAndEditableGoOutline(t *testing.T) {
 	}
 }
 
+func TestLightweightTestsAndExecutorGuardrails(t *testing.T) {
+	// 1. Executor tool list omits redundant go_check and go_cleanup.
+	for _, tool := range defaultRoleMCPTools("executor") {
+		if tool == "go_check" || tool == "go_cleanup" {
+			t.Fatalf("executor tool list should omit redundant %q", tool)
+		}
+	}
+
+	// 2. go_test_func runs full package on *_StepNN or empty test_name, and mounts optional GOCACHE.
+	cacheDir := t.TempDir()
+	args, err := buildGoTestFuncDockerArgs("1000:1000", "candidate", "ghcr.io/groovy-sky/gossoon-verifier:latest", "tetris/core", "TestCore_Step02", cacheDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(args, " ")
+	if strings.Contains(joined, "-run") {
+		t.Fatalf("expected *_StepNN test_name to run full package without -run, got: %s", joined)
+	}
+	if !strings.Contains(joined, ":/tmp/go-cache:rw") {
+		t.Fatalf("expected GOCACHE volume mount, got: %s", joined)
+	}
+
+	// 3. write_file rejects non-*_test.go files that import "testing".
+	ws := t.TempDir()
+	badTestArgs, _ := json.Marshal(map[string]any{
+		"path":    "tetris/core/test_game.go",
+		"content": "package core\n\nimport \"testing\"\n\nfunc TestGame(t *testing.T) {}\n",
+	})
+	if _, _, err := normalizeMCPToolParams("write_file", badTestArgs, ws, []string{"tetris/core"}, nil, "", false, true); err == nil || !strings.Contains(err.Error(), `imports "testing"`) {
+		t.Fatalf("expected non-*_test.go importing testing to be rejected, got err=%v", err)
+	}
+
+	// 4. formatStepAcceptanceTests summarizes pkg AST-gate tests instead of dumping 110 lines of boilerplate.
+	rendered, err := contracts.RenderStepTest(contracts.StepTestSpec{
+		SchemaVersion: 1,
+		Summary:       "Core contract",
+		Tests: []contracts.TestCaseSpec{{
+			Name:                "TestCore_Step02",
+			Kind:                "pkg",
+			MinGoFiles:          1,
+			MinTestFuncs:        3,
+			RequireTestPatterns: []string{"move", "collision"},
+		}},
+	}, "workspace/tetris/core/step_02_test.go", "core")
+	if err != nil {
+		t.Fatal(err)
+	}
+	summary := formatStepAcceptanceTests(2, []contracts.TestFile{{
+		Path:    "workspace/tetris/core/step_02_test.go",
+		Step:    2,
+		Content: rendered,
+	}})
+	if strings.Contains(summary, "token.NewFileSet") || len(summary) >= len(rendered)/2 {
+		t.Fatalf("expected compact pkg test summary, got:\n%s", summary)
+	}
+	for _, want := range []string{"TestCore_Step02", "min_go_files: 1", "min_test_funcs: 3", `"move", "collision"`} {
+		if !strings.Contains(summary, want) {
+			t.Fatalf("pkg summary missing %q:\n%s", want, summary)
+		}
+	}
+
+	// Multi-test files must not be summarized so secondary tests are never hidden.
+	multiRendered, err := contracts.RenderStepTest(contracts.StepTestSpec{
+		SchemaVersion: 1,
+		Summary:       "Mixed pkg and fs",
+		Tests: []contracts.TestCaseSpec{
+			{Name: "TestCore_Step02", Kind: "pkg", MinGoFiles: 1, MinTestFuncs: 2},
+			{Name: "TestReadme_Step02", Kind: "fs", Files: []contracts.FileCheck{{Path: "README.md"}}},
+		},
+	}, "workspace/tetris/core/step_02_test.go", "core")
+	if err != nil {
+		t.Fatal(err)
+	}
+	multiSummary := formatStepAcceptanceTests(2, []contracts.TestFile{{
+		Path:    "workspace/tetris/core/step_02_test.go",
+		Step:    2,
+		Content: multiRendered,
+	}})
+	if !strings.Contains(multiSummary, "TestReadme_Step02") {
+		t.Fatalf("multi-test acceptance file lost second test:\n%s", multiSummary)
+	}
+}
+
 func TestInferGoPackageNameCmdUsesMain(t *testing.T) {
 	cases := map[string]string{
 		"workspace":                  "main",

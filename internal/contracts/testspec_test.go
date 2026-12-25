@@ -387,5 +387,52 @@ func TestStepTestSpecSchemaRejectsUnitKind(t *testing.T) {
 	if _, err := jsonschema.ValidateRaw(schema, pkgJSON); err != nil {
 		t.Fatalf("expected valid pkg spec to pass schema, got: %v", err)
 	}
+	tooManyTests := json.RawMessage(`{"schema_version":1,"summary":"pkg","tests":[{"name":"TestCore","kind":"pkg","min_go_files":1,"min_test_funcs":8}]}`)
+	if _, err := jsonschema.ValidateRaw(schema, tooManyTests); err == nil {
+		t.Fatal("expected min_test_funcs > 6 to be rejected by schema")
+	}
+}
+
+func TestRenderStepTestPkgNormalizesMultiWordPatterns(t *testing.T) {
+	spec := StepTestSpec{
+		SchemaVersion: 1,
+		Summary:       "Multi-word pattern normalization",
+		Tests: []TestCaseSpec{
+			{
+				Name:                "TestCore_Step02",
+				Kind:                "pkg",
+				MinGoFiles:          1,
+				MinTestFuncs:        2,
+				RequireTestPatterns: []string{"line clear", "game-over"},
+			},
+		},
+	}
+	rendered, err := RenderStepTest(spec, "workspace/app/core/step_02_test.go", "core")
+	if err != nil {
+		t.Fatalf("RenderStepTest failed: %v", err)
+	}
+	tmpMod := t.TempDir()
+	if err := os.WriteFile(filepath.Join(tmpMod, "go.mod"), []byte("module example.com/normtest\n\ngo 1.24\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pkgDir := filepath.Join(tmpMod, "core")
+	if err := os.MkdirAll(pkgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pkgDir, "step_02_test.go"), []byte(rendered), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pkgDir, "core.go"), []byte("package core\n\nfunc OK() bool { return true }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unitTests := "package core\n\nimport \"testing\"\n\nfunc TestLineClear(t *testing.T) { if !OK() { t.Fatal(\"fail\") } }\nfunc TestGameOver(t *testing.T) { if !OK() { t.Fatal(\"fail\") } }\n"
+	if err := os.WriteFile(filepath.Join(pkgDir, "core_test.go"), []byte(unitTests), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("go", "test", "./core")
+	cmd.Dir = tmpMod
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("expected TestLineClear/TestGameOver to match multi-word patterns; err=%v output:\n%s", err, out)
+	}
 }
 

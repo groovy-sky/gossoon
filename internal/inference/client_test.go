@@ -425,7 +425,7 @@ func TestRunToolLoopSwitchesApproachOnSecondRepeatAndBreaksOnThird(t *testing.T)
 			round++
 			temps = append(temps, req.Temperature)
 			for _, m := range req.Messages {
-				if m.Role == "user" && strings.Contains(m.Content, "repeated the same failure twice") {
+				if m.Role == "tool" && strings.Contains(m.Content, "repeated the same failure twice") {
 					sawSteer = true
 				}
 			}

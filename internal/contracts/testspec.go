@@ -424,11 +424,12 @@ func renderPkgTest(tc TestCaseSpec) (string, bool, error) {
 		for _, p := range patterns {
 			quoted = append(quoted, strconv.Quote(p))
 		}
+		b.WriteString("\tnorm := strings.NewReplacer(\" \", \"\", \"_\", \"\", \"-\", \"\")\n")
 		fmt.Fprintf(&b, "\tfor _, want := range []string{%s} {\n", strings.Join(quoted, ", "))
-		b.WriteString("\t\tneedle := strings.ToLower(want)\n")
+		b.WriteString("\t\tneedle := norm.Replace(strings.ToLower(want))\n")
 		b.WriteString("\t\tmatched := false\n")
 		b.WriteString("\t\tfor _, got := range testNames {\n")
-		b.WriteString("\t\t\tif strings.Contains(got, needle) {\n")
+		b.WriteString("\t\t\tif strings.Contains(norm.Replace(got), needle) {\n")
 		b.WriteString("\t\t\t\tmatched = true\n")
 		b.WriteString("\t\t\t\tbreak\n")
 		b.WriteString("\t\t\t}\n")

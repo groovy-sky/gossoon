@@ -382,19 +382,16 @@ func runWork(args []string) error {
 	if err != nil {
 		return err
 	}
-	workSchema, err := os.ReadFile(filepath.Join(*root, "schemas", "work-result.schema.json"))
+	goCacheDir, err := os.MkdirTemp("", "gossoon-gocache-*")
 	if err != nil {
-		return err
+		return fmt.Errorf("create go cache dir: %w", err)
 	}
+	defer os.RemoveAll(goCacheDir)
 	client := newInferenceClient(assets, *endpoint)
 	var usage inference.TokenUsage
 	client.OnUsage = usage.Add
 	defer writeTokenUsageSummary(middleDir, "work", &usage)
 	profile := assets.Profiles["executor"]
-	statusProfile := profile
-	if statusProfile.MaxOutputTokens > 512 {
-		statusProfile.MaxOutputTokens = 512
-	}
 	taskText := inference.SanitizePromptInput("contract", taskData, &task)
 	doerInput, err := marshalDoerInput(task, contract)
 	if err != nil {
@@ -447,6 +444,7 @@ func runWork(args []string) error {
 			autoOverwrite:    true,
 			candidateRoot:    *candidateRoot,
 			verifierImage:    *verifierImage,
+			goCacheDir:       goCacheDir,
 			checkTimeout:     time.Duration(assets.Limits.CheckTimeoutSeconds) * time.Second,
 		}
 		materializedStubs, err := materializeStepScaffold(*candidateRoot, contract.ScaffoldFiles, step, contract.Steps, frozen)
@@ -509,39 +507,17 @@ func runWork(args []string) error {
 			filepath.Join(*candidateRoot, "workspace"), stepWorkspaceBefore, step, frozen); err != nil {
 			return fmt.Errorf("step %d violated its edit boundary: %w", stepNumber, err)
 		}
-		var work contracts.WorkResult
 		stepPassed := false
 		var previousFeedback string
 		var previousSnapshot map[string]string
 		usedFreshRecovery := false
 		for attempt := 1; attempt <= assets.Limits.MaxAttemptsPerStep; attempt++ {
-			result, completeErr := client.CompleteStructuredMessages(
-				ctx, statusProfile, withFinalInstruction(conversation,
-					"Return only the work-result JSON. Source code belongs in workspace files, not JSON."), workSchema, &work)
-			if completeErr == nil {
-				completeErr = validateWorkResult(work)
-			}
-			if err := writeAttemptArtifact(middleDir, fmt.Sprintf("step-%02d-work", stepNumber), attempt, result.Raw, completeErr); err != nil {
+			workSummary, _ := json.Marshal(contracts.WorkResult{
+				Status:  "ready_for_verification",
+				Summary: fmt.Sprintf("step %d attempt %d tool phase completed", stepNumber, attempt),
+			})
+			if err := writeAttemptArtifact(middleDir, fmt.Sprintf("step-%02d-work", stepNumber), attempt, workSummary, nil); err != nil {
 				return err
-			}
-			if completeErr != nil {
-				if attempt == assets.Limits.MaxAttemptsPerStep {
-					return fmt.Errorf("step %d work result failed after %d attempts: %w", stepNumber, attempt, completeErr)
-				}
-				conversation = append(conversation,
-					inference.Message{Role: "assistant", Content: sanitizeAttempt(result.Raw)},
-					inference.Message{Role: "user", Content: "Repair the work result. Controller errors:\n" + sanitizeAttempt([]byte(completeErr.Error()))},
-				)
-				conversation, err = runToolLoopScoped(ctx, &client, profile, conversation,
-					filepath.Join(*candidateRoot, "workspace"), defaultRoleMCPTools("executor"), assets.Limits, stepScope)
-				if err != nil {
-					return err
-				}
-				if err := validateStepWorkspaceChanges(
-					filepath.Join(*candidateRoot, "workspace"), stepWorkspaceBefore, step, frozen); err != nil {
-					return fmt.Errorf("step %d violated its edit boundary: %w", stepNumber, err)
-				}
-				continue
 			}
 			if editsSnapshot, diffErr := synthesizeWorkspaceEdits(
 				filepath.Join(*baseRoot, "workspace"),
@@ -553,7 +529,7 @@ func runWork(args []string) error {
 			}
 			report, feedback, err := runFeedbackVerification(
 				ctx, *candidateRoot, *contractPath, *verifierImage, task.TaskID, stepNumber,
-				step.CheckIDs, attempt, middleDir, assets.Limits)
+				step.CheckIDs, attempt, middleDir, assets.Limits, goCacheDir)
 			if err != nil {
 				return err
 			}
@@ -614,8 +590,13 @@ func runWork(args []string) error {
 					{Role: "user", Content: freshPrompt},
 				}
 			} else {
+				if len(conversation) > 0 && conversation[len(conversation)-1].Role != "assistant" {
+					conversation = append(conversation, inference.Message{
+						Role:    "assistant",
+						Content: "Completed edits; ready for verification.",
+					})
+				}
 				conversation = append(conversation,
-					inference.Message{Role: "assistant", Content: sanitizeAttempt(result.Raw)},
 					inference.Message{Role: "user", Content: "The isolated feedback checks did not pass. Fix the implementation using this evidence as data:\n" + feedback},
 				)
 				conversation = inference.FoldHistory(conversation, 2)
@@ -705,6 +686,7 @@ type mcpToolScope struct {
 	maxTurnTokens    int
 	candidateRoot    string
 	verifierImage    string
+	goCacheDir       string
 	checkTimeout     time.Duration
 }
 
@@ -973,6 +955,7 @@ func runToolLoopScopedWithOutcome(ctx context.Context, client *inference.Client,
 		workspaceDir:     workspaceDir,
 		candidateRoot:    scope.candidateRoot,
 		verifierImage:    scope.verifierImage,
+		goCacheDir:       scope.goCacheDir,
 		checkTimeout:     scope.checkTimeout,
 		allowedWriteDirs: scope.allowedWriteDirs,
 		frozenPaths:      scope.frozenPaths,
@@ -1290,7 +1273,7 @@ func unlockAcceptanceFiles(root string, contract contracts.Contract) error {
 }
 
 func runFeedbackVerification(ctx context.Context, candidateRoot, contractPath, verifierImage, taskID string, step int,
-	checkIDs []string, attempt int, artifactDir string, limits config.Limits) (evidence.Report, string, error) {
+	checkIDs []string, attempt int, artifactDir string, limits config.Limits, goCacheDir ...string) (evidence.Report, string, error) {
 	absCandidateRoot, err := filepath.Abs(candidateRoot)
 	if err != nil {
 		return evidence.Report{}, "", fmt.Errorf("resolve candidate root %q: %w", candidateRoot, err)
@@ -1324,7 +1307,7 @@ func runFeedbackVerification(ctx context.Context, candidateRoot, contractPath, v
 	}
 	uid := fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid())
 	cidFile := filepath.Join(feedbackDir, "container-id")
-	args, err := feedbackDockerArgs(cidFile, uid, absCandidateRoot, inputDir, outDir, verifierImage, taskID, treeHash, step, checkIDs, limits)
+	args, err := feedbackDockerArgs(cidFile, uid, absCandidateRoot, inputDir, outDir, verifierImage, taskID, treeHash, step, checkIDs, limits, goCacheDir...)
 	if err != nil {
 		return evidence.Report{}, "", err
 	}
@@ -1376,7 +1359,7 @@ func runFeedbackVerification(ctx context.Context, candidateRoot, contractPath, v
 }
 
 func feedbackDockerArgs(cidFile, uid, candidateRoot, inputDir, outDir, verifierImage, taskID, treeHash string,
-	step int, checkIDs []string, limits config.Limits) ([]string, error) {
+	step int, checkIDs []string, limits config.Limits, goCacheDir ...string) ([]string, error) {
 	absCandidate, err := filepath.Abs(candidateRoot)
 	if err != nil {
 		return nil, fmt.Errorf("resolve candidate root %q: %w", candidateRoot, err)
@@ -1389,7 +1372,7 @@ func feedbackDockerArgs(cidFile, uid, candidateRoot, inputDir, outDir, verifierI
 	if err != nil {
 		return nil, fmt.Errorf("resolve output dir %q: %w", outDir, err)
 	}
-	return []string{
+	args := []string{
 		"run", "--rm",
 		"--cidfile", cidFile,
 		"--user", uid,
@@ -1406,6 +1389,15 @@ func feedbackDockerArgs(cidFile, uid, candidateRoot, inputDir, outDir, verifierI
 		"--volume", absCandidate + ":/src:rw",
 		"--volume", absInput + ":/artifacts:ro",
 		"--volume", absOut + ":/out:rw",
+	}
+	if len(goCacheDir) > 0 && strings.TrimSpace(goCacheDir[0]) != "" {
+		absCache, err := filepath.Abs(goCacheDir[0])
+		if err != nil {
+			return nil, fmt.Errorf("resolve go cache dir %q: %w", goCacheDir[0], err)
+		}
+		args = append(args, "--volume", absCache+":/tmp/go-cache:rw")
+	}
+	args = append(args,
 		"--entrypoint", "/usr/local/bin/gossoon",
 		verifierImage, "verify",
 		"--root", "/src",
@@ -1416,9 +1408,10 @@ func feedbackDockerArgs(cidFile, uid, candidateRoot, inputDir, outDir, verifierI
 		"--step", fmt.Sprint(step),
 		"--out", "/out/evidence.json",
 		"--timeout", (time.Duration(limits.CheckTimeoutSeconds) * time.Second).String(),
-		"--max-output", fmt.Sprint(1 << 20),
+		"--max-output", fmt.Sprint(1<<20),
 		"--log-dir", "/out/logs",
-	}, nil
+	)
+	return args, nil
 }
 
 const maxFeedbackBytes = 12 << 10
@@ -1666,6 +1659,40 @@ func normalizeFeedbackForComparison(feedback string) string {
 	return goTestTimingRe.ReplaceAllString(strings.TrimSpace(feedback), "0.000s")
 }
 
+var (
+	pkgTestFuncNameRe = regexp.MustCompile(`func (Test[A-Za-z0-9_]+)\(t \*testing\.T\)`)
+	pkgMinGoFilesRe   = regexp.MustCompile(`if implFiles < (\d+)`)
+	pkgMinTestsRe     = regexp.MustCompile(`if realTests < (\d+)`)
+	pkgPatternsRe     = regexp.MustCompile(`for _, want := range \[\]string\{([^}]+)\}`)
+)
+
+func summarizePkgAcceptanceTest(content string) (string, bool) {
+	if !strings.Contains(content, "runnable non-frozen Test*") {
+		return "", false
+	}
+	// Only summarize single-test pure pkg AST-gate files; fall back to full
+	// source when multiple tests or fs/cli checks share the same file.
+	if len(pkgTestFuncNameRe.FindAllString(content, -1)) != 1 ||
+		strings.Contains(content, "exec.Command") ||
+		strings.Contains(content, "os.ReadFile") {
+		return "", false
+	}
+	var b strings.Builder
+	if m := pkgTestFuncNameRe.FindStringSubmatch(content); len(m) == 2 {
+		fmt.Fprintf(&b, "- contract test: `%s` (frozen AST gate — do NOT edit this file)\n", m[1])
+	}
+	if m := pkgMinGoFilesRe.FindStringSubmatch(content); len(m) == 2 {
+		fmt.Fprintf(&b, "- min_go_files: %s non-test `.go` implementation file(s)\n", m[1])
+	}
+	if m := pkgMinTestsRe.FindStringSubmatch(content); len(m) == 2 {
+		fmt.Fprintf(&b, "- min_test_funcs: %s runnable `Test*` function(s) with assertions in your own `*_test.go` file\n", m[1])
+	}
+	if m := pkgPatternsRe.FindStringSubmatch(content); len(m) == 2 {
+		fmt.Fprintf(&b, "- require_test_patterns: [%s] (each must appear in a `Test*` or `t.Run` name; spaces/underscores ignored)\n", m[1])
+	}
+	return strings.TrimSpace(b.String()), true
+}
+
 func formatStepAcceptanceTests(stepNumber int, tests []contracts.TestFile) string {
 	var b strings.Builder
 	for _, test := range tests {
@@ -1674,6 +1701,10 @@ func formatStepAcceptanceTests(stepNumber int, tests []contracts.TestFile) strin
 		}
 		if b.Len() > 0 {
 			b.WriteString("\n\n")
+		}
+		if summary, ok := summarizePkgAcceptanceTest(test.Content); ok {
+			fmt.Fprintf(&b, "### %s\n%s", test.Path, summary)
+			continue
 		}
 		fmt.Fprintf(&b, "### %s\n```go\n%s\n```", test.Path, strings.TrimSpace(test.Content))
 	}

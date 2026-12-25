@@ -302,7 +302,7 @@ func defaultRoleMCPTools(role string) []string {
 	case "planner":
 		return []string{"ls", "find", "cat", "grep", "go_outline", "write_file"}
 	case "executor":
-		return []string{"ls", "find", "cat", "grep", "mkdir", "mv", "rm", "write_file", "go_outline", "go_check", "go_cleanup"}
+		return []string{"ls", "find", "cat", "grep", "mkdir", "mv", "rm", "write_file", "go_outline"}
 	default:
 		return []string{"ls", "find", "cat", "grep"}
 	}
@@ -320,6 +320,7 @@ type localMCPExecutor struct {
 	workspaceDir        string
 	candidateRoot       string
 	verifierImage       string
+	goCacheDir          string
 	checkTimeout        time.Duration
 	allowedWriteDirs    []string
 	frozenPaths         map[string]bool
@@ -373,11 +374,11 @@ func (e *localMCPExecutor) DiscoverTools(_ context.Context, prefix string, allow
 			"type": "function",
 			"function": map[string]any{
 				"name":        prefix + "go_test_func",
-				"description": "Run a single Go test function (go test -v -count=1 -run ^<test_name>$) inside the networkless verifier container.",
+				"description": "Run Go tests inside the networkless verifier container. Passing a *_StepNN contract test name or omitting test_name runs all tests in the package.",
 				"parameters": map[string]any{
 					"type":                 "object",
 					"additionalProperties": false,
-					"required":             []string{"package", "test_name"},
+					"required":             []string{"package"},
 					"properties": map[string]any{
 						"package": map[string]any{
 							"type":        "string",
@@ -386,7 +387,7 @@ func (e *localMCPExecutor) DiscoverTools(_ context.Context, prefix string, allow
 						},
 						"test_name": map[string]any{
 							"type":        "string",
-							"description": "Exact Go test function name matching ^Test[A-Za-z0-9_]+$.",
+							"description": "Optional Go test function name matching ^Test[A-Za-z0-9_]+$. Omit or pass a *_StepNN test name to run all tests in the package.",
 							"maxLength":   128,
 						},
 					},
@@ -586,8 +587,17 @@ func normalizeMCPToolParams(
 				}
 				content, _ := args["content"].(string)
 				fset := token.NewFileSet()
-				if _, parseErr := parser.ParseFile(fset, clean, content, parser.ParseComments); parseErr != nil {
+				parsedFile, parseErr := parser.ParseFile(fset, clean, content, parser.ParseComments)
+				if parseErr != nil {
 					return raw, loggedPath, fmt.Errorf("invalid Go source in %q: %w", target, parseErr)
+				}
+				if !strings.HasSuffix(clean, "_test.go") {
+					for _, imp := range parsedFile.Imports {
+						if strings.Trim(imp.Path.Value, `"`) == "testing" {
+							suggested := strings.TrimSuffix(clean, ".go") + "_test.go"
+							return raw, loggedPath, fmt.Errorf("non-test Go file %q imports \"testing\"; unit tests must live in a *_test.go file (for example %q)", target, suggested)
+						}
+					}
 				}
 				pkgDir := ""
 				if workspaceDir != "" {
@@ -699,12 +709,15 @@ func looksLikeFilePath(target string) bool {
 
 var validGoTestFuncName = regexp.MustCompile(`^Test[A-Za-z0-9_]+$`)
 
-func buildGoTestFuncDockerArgs(uid, candidateRoot, verifierImage, pkgRel, testName string) ([]string, error) {
+var stepContractTestNameRe = regexp.MustCompile(`_Step\d+$`)
+
+func buildGoTestFuncDockerArgs(uid, candidateRoot, verifierImage, pkgRel, testName string, goCacheDir ...string) ([]string, error) {
 	cleanPkg := filepath.ToSlash(filepath.Clean(stripWorkspacePrefix(strings.TrimSpace(pkgRel))))
 	if cleanPkg == "" || cleanPkg == ".." || strings.HasPrefix(cleanPkg, "../") || strings.HasPrefix(cleanPkg, "/") {
 		return nil, fmt.Errorf("invalid package path %q", pkgRel)
 	}
-	if !validGoTestFuncName.MatchString(testName) {
+	trimmedTest := strings.TrimSpace(testName)
+	if trimmedTest != "" && !validGoTestFuncName.MatchString(trimmedTest) {
 		return nil, fmt.Errorf("test_name %q must match %s", testName, validGoTestFuncName.String())
 	}
 	absCandidate, err := filepath.Abs(candidateRoot)
@@ -715,7 +728,7 @@ func buildGoTestFuncDockerArgs(uid, candidateRoot, verifierImage, pkgRel, testNa
 	if cleanPkg != "." {
 		pkgArg = "./workspace/" + cleanPkg
 	}
-	return []string{
+	args := []string{
 		"run", "--rm",
 		"--user", uid,
 		"--env", "HOME=/tmp",
@@ -729,11 +742,25 @@ func buildGoTestFuncDockerArgs(uid, candidateRoot, verifierImage, pkgRel, testNa
 		"--env", "GOTOOLCHAIN=local",
 		"--env", "GOPROXY=off",
 		"--volume", absCandidate + ":/src:ro",
+	}
+	if len(goCacheDir) > 0 && strings.TrimSpace(goCacheDir[0]) != "" {
+		absCache, err := filepath.Abs(goCacheDir[0])
+		if err != nil {
+			return nil, fmt.Errorf("resolve go cache dir %q: %w", goCacheDir[0], err)
+		}
+		args = append(args, "--volume", absCache+":/tmp/go-cache:rw")
+	}
+	args = append(args,
 		"--workdir", "/src",
 		"--entrypoint", "go",
 		verifierImage,
-		"test", "-v", "-count=1", "-run", "^" + testName + "$", pkgArg,
-	}, nil
+		"test", "-v", "-count=1",
+	)
+	if trimmedTest != "" && !stepContractTestNameRe.MatchString(trimmedTest) {
+		args = append(args, "-run", "^"+trimmedTest+"$")
+	}
+	args = append(args, pkgArg)
+	return args, nil
 }
 
 func (e *localMCPExecutor) executeGoTestFunc(ctx context.Context, raw json.RawMessage) (string, error) {
@@ -748,15 +775,19 @@ func (e *localMCPExecutor) executeGoTestFunc(ctx context.Context, raw json.RawMe
 		return "", fmt.Errorf("invalid go_test_func arguments: %w", err)
 	}
 	uid := fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid())
-	dockerArgs, err := buildGoTestFuncDockerArgs(uid, e.candidateRoot, e.verifierImage, args.Package, args.TestName)
+	dockerArgs, err := buildGoTestFuncDockerArgs(uid, e.candidateRoot, e.verifierImage, args.Package, args.TestName, e.goCacheDir)
 	if err != nil {
 		return "", err
 	}
-	cacheKey := filepath.ToSlash(filepath.Clean(stripWorkspacePrefix(strings.TrimSpace(args.Package)))) + "::" + args.TestName
+	cacheTestKey := strings.TrimSpace(args.TestName)
+	if cacheTestKey == "" || stepContractTestNameRe.MatchString(cacheTestKey) {
+		cacheTestKey = "*"
+	}
+	cacheKey := filepath.ToSlash(filepath.Clean(stripWorkspacePrefix(strings.TrimSpace(args.Package)))) + "::" + cacheTestKey
 	if prev, ok := e.lastTestRuns[cacheKey]; ok && prev.mutationSeq == e.mutationSeq {
 		note := "same failure (no workspace files changed since last run); edit the implementation before re-running"
 		if prev.passed {
-			note = "already passed with no workspace changes; stop calling tools and return work-result JSON if this step is complete"
+			note = "already passed with no workspace changes; stop calling tools now"
 		}
 		fmt.Fprintf(os.Stderr, "gossoon: tool go_test_func pkg=%q test=%q passed=%t (cached)\n", args.Package, args.TestName, prev.passed)
 		resp, _ := json.Marshal(map[string]any{

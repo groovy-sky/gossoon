@@ -727,6 +727,15 @@ func (c Client) RunToolLoop(ctx context.Context, profile config.Profile, initial
 				})
 				totalCalls++
 			}
+			if maxRepeatThisRound == 2 && len(toolMessages) > 0 {
+				roundTemp += 0.3
+				if roundTemp > 1.0 {
+					roundTemp = 1.0
+				}
+				steer := fmt.Sprintf("\n[controller note: tool %s repeated the same failure twice with no workspace changes; do NOT repeat that call — choose a different file path or approach]", repeatedTool)
+				toolMessages[len(toolMessages)-1].Content += steer
+				estimatedTokens += len(steer)/4 + 16
+			}
 			messages = append(messages, Message{
 				Role:      "assistant",
 				Content:   choice.Message.Content,
@@ -735,15 +744,6 @@ func (c Client) RunToolLoop(ctx context.Context, profile config.Profile, initial
 			messages = append(messages, toolMessages...)
 			if maxRepeatThisRound >= 3 {
 				break
-			}
-			if maxRepeatThisRound == 2 {
-				roundTemp += 0.3
-				if roundTemp > 1.0 {
-					roundTemp = 1.0
-				}
-				steer := fmt.Sprintf("Tool %s repeated the same failure twice with no workspace changes. Do NOT repeat that call; choose a different file path or approach.", repeatedTool)
-				messages = append(messages, Message{Role: "user", Content: steer})
-				estimatedTokens += len(steer)/4 + 16
 			}
 			continue
 		}
@@ -843,10 +843,10 @@ func repeatedToolFailureSignature(toolName, rawArgs, toolOut string, execErr err
 	}
 	if strings.HasSuffix(toolName, "go_test_func") {
 		var parsed struct {
-			Passed bool `json:"passed"`
-			Cached bool `json:"cached"`
+			Success bool `json:"success"`
+			Cached  bool `json:"cached"`
 		}
-		if err := json.Unmarshal([]byte(toolOut), &parsed); err == nil && !parsed.Passed && parsed.Cached {
+		if err := json.Unmarshal([]byte(toolOut), &parsed); err == nil && !parsed.Success && parsed.Cached {
 			return toolName + "\x00cached_fail\x00" + strings.TrimSpace(rawArgs)
 		}
 	}
