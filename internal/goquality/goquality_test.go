@@ -193,3 +193,33 @@ type Board struct{}
 		t.Fatalf("distinct sibling declaration should pass, got err=%v", err)
 	}
 }
+
+func TestAddLocalImports(t *testing.T) {
+	root := t.TempDir()
+	for rel, content := range map[string]string{
+		"tetris/core/game.go":         "package core\n\nfunc NewGame() {}\n",
+		"other/render/render.go":      "package render\n\nfunc Draw() {}\n",
+		"tetris/cmd/tetris/config.go": "package main\n\nvar settings struct{ Name string }\n",
+	} {
+		full := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add := func(source string) (string, bool) {
+		return AddLocalImports(root, "tetris/cmd/tetris/main.go", "example.com/ws", source)
+	}
+
+	got, changed := add("package main\n\nimport \"fmt\"\n\nfunc main() {\n\tfmt.Println()\n\tcore.NewGame()\n}\n")
+	if !changed || !strings.Contains(got, `import "example.com/ws/tetris/core"`) {
+		t.Fatalf("expected core import, changed=%v:\n%s", changed, got)
+	}
+	// Another project's package, a sibling variable and a local variable are not imports.
+	source := "package main\n\nfunc main() {\n\trender.Draw()\n\t_ = settings.Name\n\tcore := struct{ X int }{}\n\t_ = core.X\n}\n"
+	if got, changed := add(source); changed {
+		t.Fatalf("unexpected import:\n%s", got)
+	}
+}

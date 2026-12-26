@@ -5,7 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -398,22 +398,55 @@ func TestRenderedProseCheckIgnoresCaseAndWordOrder(t *testing.T) {
 	}
 }
 
-func TestPruneScaffoldConflicts(t *testing.T) {
+func TestPruneGuessedGoChecks(t *testing.T) {
 	scaffold := Scaffold{Files: []ScaffoldFile{
-		{Path: "workspace/tetris/core/board.go", Content: "package core\n\ntype Board struct{}\n"},
 		{Path: "workspace/tetris/core/game.go", Content: "package core\n\ntype Game struct{}\n"},
 	}}
-	spec := StepTestSpec{Tests: []TestCaseSpec{{Files: []FileCheck{{
-		Path:     "core/game.go",
-		Contains: []string{"type Board struct", "type Game struct", "func (b *Board) Render"},
-	}}}}}
+	spec := StepTestSpec{Tests: []TestCaseSpec{
+		{Kind: "fs", Dirs: []string{"core"}, Files: []FileCheck{
+			{Path: "render.go", Contains: []string{"ansi.Cyan"}},
+			{Path: "core/game.go", Contains: []string{"type Game struct", "type Board struct"}},
+			{Path: "README.md", Contains: []string{"ANSI"}},
+		}},
+		{Kind: "fs", Files: []FileCheck{{Path: "render.go"}}},
+	}}
 
-	PruneScaffoldConflicts(&spec, scaffold, "workspace/tetris")
+	PruneGuessedGoChecks(&spec, scaffold, "workspace/tetris")
 
-	got := spec.Tests[0].Files[0].Contains
-	want := []string{"type Game struct", "func (b *Board) Render"}
-	if !slices.Equal(got, want) {
-		t.Fatalf("contains = %q, want %q", got, want)
+	want := []FileCheck{
+		{Path: "core/game.go", Contains: []string{"type Game struct"}},
+		{Path: "README.md", Contains: []string{"ANSI"}},
+	}
+	if !reflect.DeepEqual(spec.Tests[0].Files, want) {
+		t.Fatalf("files = %+v, want %+v", spec.Tests[0].Files, want)
+	}
+	if got := spec.Tests[1]; got.Kind != "pkg" || got.MinGoFiles != 1 || got.MinTestFuncs != 1 {
+		t.Fatalf("emptied test = %+v, want a pkg test", got)
+	}
+}
+
+func TestLayoutFromTestOnlyAcceptsFoldersAndDocs(t *testing.T) {
+	render := func(path string) string {
+		t.Helper()
+		got, err := RenderStepTest(StepTestSpec{SchemaVersion: 1, Summary: "layout", Tests: []TestCaseSpec{{
+			Name: "TestLayout", Kind: "fs", Dirs: []string{"core"},
+			Files: []FileCheck{{Path: path, Contains: []string{"game logic"}}},
+		}}}, "workspace/tetris/step_01_test.go", "tetris")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+
+	layout, ok := LayoutFromTest(render("README.md"))
+	want := Layout{Dirs: []string{"core"}, Docs: []FileCheck{{Path: "README.md", Contains: []string{"game logic"}}}}
+	if !ok || !reflect.DeepEqual(layout, want) {
+		t.Fatalf("layout = %+v ok=%v, want %+v", layout, ok, want)
+	}
+	for _, path := range []string{"core/game.go", "../outside.md"} {
+		if _, ok := LayoutFromTest(render(path)); ok {
+			t.Fatalf("test checking %q must be left to the model", path)
+		}
 	}
 }
 

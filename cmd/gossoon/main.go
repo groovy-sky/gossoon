@@ -607,11 +607,19 @@ func normalizeMCPToolParams(
 					return raw, loggedPath, fmt.Errorf("duplicate Go declaration in %q: %w", target, dupErr)
 				}
 				if cleaned, cleanErr := goquality.CleanupSource(clean, content); cleanErr == nil && cleaned.Changed {
-					args["content"] = cleaned.Content
+					content = cleaned.Content
+					args["content"] = content
 					changed = true
 				} else if formatted, fmtErr := format.Source([]byte(content)); fmtErr == nil && string(formatted) != content {
-					args["content"] = string(formatted)
+					content = string(formatted)
+					args["content"] = content
 					changed = true
+				}
+				if workspaceDir != "" && filepath.IsLocal(clean) {
+					if imported, ok := goquality.AddLocalImports(workspaceDir, clean, contracts.WorkspaceImportPrefix, content); ok {
+						args["content"] = imported
+						changed = true
+					}
 				}
 			}
 			if autoOverwrite {

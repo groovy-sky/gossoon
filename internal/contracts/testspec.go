@@ -1,6 +1,7 @@
 package contracts
 
 import (
+	"encoding/json"
 	"fmt"
 	"go/ast"
 	"go/format"
@@ -185,6 +186,13 @@ func RenderStepTest(spec StepTestSpec, targetRepoPath, pkgName string) (string, 
 		b.WriteString("\t\"strings\"\n")
 	}
 	b.WriteString("\t\"testing\"\n)\n")
+	if layout, ok := layoutOf(spec.Tests, pkgDir); ok {
+		encoded, err := json.Marshal(layout)
+		if err != nil {
+			return "", fmt.Errorf("encode layout: %w", err)
+		}
+		fmt.Fprintf(&b, "\n%s%s\n", layoutMarker, encoded)
+	}
 	for _, fn := range funcs {
 		b.WriteString("\n")
 		b.WriteString(fn)

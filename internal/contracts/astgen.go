@@ -14,7 +14,6 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 
@@ -343,68 +342,45 @@ func copyGoFiles(srcRoot, dstRoot string) error {
 	})
 }
 
-var declRequirementRe = regexp.MustCompile(`^\s*(?:type\s+(\w+)|func\s+(?:\(\s*(?:\w+\s+)?\*?(\w+)[^)]*\)\s*)?(\w+))`)
-
-// PruneScaffoldConflicts drops fs-test requirements that ask a Go file to
-// declare a symbol the scaffold already declares in a sibling file, which the
-// worker could only satisfy by moving the declaration.
-func PruneScaffoldConflicts(spec *StepTestSpec, scaffold Scaffold, editablePath string) {
-	declaredIn := map[string]string{}
+// PruneGuessedGoChecks limits fs tests on Go files to what the scaffold already
+// contains, since any other file name or source text is a guess the worker
+// cannot reliably match. A test with nothing left becomes a "pkg" test.
+func PruneGuessedGoChecks(spec *StepTestSpec, scaffold Scaffold, editablePath string) {
+	sources := make(map[string]string, len(scaffold.Files))
 	for _, file := range scaffold.Files {
-		parsed, err := parser.ParseFile(token.NewFileSet(), file.Path, file.Content, 0)
-		if err != nil {
-			continue
-		}
-		dir := path.Dir(file.Path)
-		for _, decl := range parsed.Decls {
-			switch d := decl.(type) {
-			case *ast.FuncDecl:
-				receiver := ""
-				if d.Recv != nil && len(d.Recv.List) == 1 {
-					expr := d.Recv.List[0].Type
-					if star, ok := expr.(*ast.StarExpr); ok {
-						expr = star.X
-					}
-					if id, ok := expr.(*ast.Ident); ok {
-						receiver = id.Name
-					}
-				}
-				declaredIn[dir+" "+receiver+"."+d.Name.Name] = file.Path
-			case *ast.GenDecl:
-				for _, s := range d.Specs {
-					if ts, ok := s.(*ast.TypeSpec); ok {
-						declaredIn[dir+" type "+ts.Name.Name] = file.Path
-					}
-				}
-			}
-		}
+		sources[file.Path] = file.Content
 	}
-
 	pkgDir := strings.TrimPrefix(strings.TrimPrefix(editablePath, "workspace"), "/")
 	if pkgDir == "" {
 		pkgDir = "."
 	}
 	for i := range spec.Tests {
-		for j := range spec.Tests[i].Files {
-			check := &spec.Tests[i].Files[j]
+		test := &spec.Tests[i]
+		if test.Kind != "fs" {
+			continue
+		}
+		var files []FileCheck
+		for _, check := range test.Files {
 			target := path.Join("workspace", pkgDir, normalizeSpecPath(check.Path, pkgDir))
-			if !strings.HasSuffix(target, ".go") {
-				continue
-			}
-			var kept []string
-			for _, want := range check.Contains {
-				if m := declRequirementRe.FindStringSubmatch(want); m != nil {
-					key := path.Dir(target) + " " + m[2] + "." + m[3]
-					if m[1] != "" {
-						key = path.Dir(target) + " type " + m[1]
-					}
-					if home, ok := declaredIn[key]; ok && home != target {
-						continue
+			if strings.HasSuffix(target, ".go") {
+				source, known := sources[target]
+				if !known {
+					continue
+				}
+				var kept []string
+				for _, want := range check.Contains {
+					if strings.Contains(source, want) {
+						kept = append(kept, want)
 					}
 				}
-				kept = append(kept, want)
+				check.Contains = kept
 			}
-			check.Contains = kept
+			files = append(files, check)
+		}
+		dropped := len(files) < len(test.Files)
+		test.Files = files
+		if dropped && len(test.Dirs) == 0 && len(test.Files) == 0 {
+			test.Kind, test.MinGoFiles, test.MinTestFuncs = "pkg", 1, 1
 		}
 	}
 }

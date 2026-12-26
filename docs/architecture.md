@@ -44,7 +44,9 @@ After a maintainer adds `gossoon:approved`, the work command:
 1. Loads the frozen task and contract from the expected state SHA.
 2. Materializes tests cumulatively through the current step.
 3. Opens a fresh executor session for that step.
-4. Runs the model's file edits in the bounded workspace.
+4. Runs the model's file edits in the bounded workspace. If the first step's
+   tests only check folders and documentation, the controller creates them
+   itself and goes straight to the checks; the model runs only if they fail.
 5. Runs trusted checks in a verifier container with `--network=none`,
    `--read-only`, dropped capabilities, no credentials, and no new privileges.
 6. Feeds only bounded failure logs into the same step session, up to the

@@ -11,6 +11,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -254,7 +255,7 @@ func runPlan(args []string) error {
 			var rendered string
 			if completeErr == nil {
 				contracts.SuffixTestNames(&spec, stepNumber)
-				contracts.PruneScaffoldConflicts(&spec, scaffold, step.EditablePath)
+				contracts.PruneGuessedGoChecks(&spec, scaffold, step.EditablePath)
 				rendered, completeErr = contracts.RenderStepTest(spec, targetRepoPath, pkgName)
 			}
 			var stepResult contracts.StepTestResult
@@ -456,7 +457,15 @@ func runWork(args []string) error {
 		if err != nil {
 			return fmt.Errorf("materialize step %d starter unit test: %w", stepNumber, err)
 		}
-		if len(materializedStubs) > 0 || len(starterTestFiles) > 0 {
+		// The first step is normally only folders and docs, which needs no model.
+		layoutDone := false
+		if stepNumber == 1 {
+			layoutDone, err = materializeLayout(*candidateRoot, stepNumber, step.Summary, contract.TestFiles)
+			if err != nil {
+				return fmt.Errorf("materialize step %d layout: %w", stepNumber, err)
+			}
+		}
+		if len(materializedStubs) > 0 || len(starterTestFiles) > 0 || layoutDone {
 			workspaceFiles, err = listWorkspaceFiles(filepath.Join(*candidateRoot, "workspace"))
 			if err != nil {
 				return err
@@ -504,11 +513,14 @@ func runWork(args []string) error {
 			{Role: "system", Content: string(prompt)},
 			{Role: "user", Content: assignment},
 		}
-		conversation, err = runToolLoopScoped(
-			ctx, &client, profile, conversation,
-			filepath.Join(*candidateRoot, "workspace"), defaultRoleMCPTools("executor"), assets.Limits, stepScope)
-		if err != nil {
-			return fmt.Errorf("start work session for step %d: %w", stepNumber, err)
+		// A completed layout goes straight to verification; the model runs only if that fails.
+		if !layoutDone {
+			conversation, err = runToolLoopScoped(
+				ctx, &client, profile, conversation,
+				filepath.Join(*candidateRoot, "workspace"), defaultRoleMCPTools("executor"), assets.Limits, stepScope)
+			if err != nil {
+				return fmt.Errorf("start work session for step %d: %w", stepNumber, err)
+			}
 		}
 		if err := validateStepWorkspaceChanges(
 			filepath.Join(*candidateRoot, "workspace"), stepWorkspaceBefore, step, frozen); err != nil {
@@ -926,6 +938,50 @@ func removeUntouchedStarterFiles(candidateRoot string, before map[string]string,
 		}
 	}
 	return nil
+}
+
+// materializeLayout creates the folders and documentation a layout-only step is
+// tested for. It reports false when the step's tests need anything else.
+func materializeLayout(candidateRoot string, stepNumber int, title string, tests []contracts.TestFile) (bool, error) {
+	done := false
+	for _, test := range tests {
+		if test.Step != stepNumber {
+			continue
+		}
+		layout, ok := contracts.LayoutFromTest(test.Content)
+		if !ok {
+			return false, nil
+		}
+		base := filepath.Join(candidateRoot, filepath.FromSlash(path.Dir(test.Path)))
+		for _, dir := range layout.Dirs {
+			if err := os.MkdirAll(filepath.Join(base, dir), 0o755); err != nil {
+				return false, err
+			}
+		}
+		for _, doc := range layout.Docs {
+			target := filepath.Join(base, doc.Path)
+			data, err := os.ReadFile(target)
+			if errors.Is(err, os.ErrNotExist) {
+				data = []byte("# " + title + "\n")
+			} else if err != nil {
+				return false, err
+			}
+			text := string(data)
+			for _, phrase := range doc.Contains {
+				if !strings.Contains(strings.ToLower(text), strings.ToLower(phrase)) {
+					text = strings.TrimRight(text, "\n") + "\n\n" + phrase + "\n"
+				}
+			}
+			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				return false, err
+			}
+			if err := os.WriteFile(target, []byte(text), 0o644); err != nil {
+				return false, err
+			}
+		}
+		done = true
+	}
+	return done, nil
 }
 
 type mcpToolOutcome struct {

@@ -9,7 +9,9 @@ Choose the appropriate deterministic test `kind` for each test in `tests`
 1. `kind: "fs"` — for directory layout, file existence, or documentation
    (`README.md`) steps. Provide `dirs` (package-relative directory paths)
    and/or `files` (`{ "path": "...", "contains": ["..."] }`). Never include
-   `"workspace/"` or the package's own root prefix in paths.
+   `"workspace/"` or the package's own root prefix in paths. Checks on `.go`
+   files or source text that the scaffold does not contain are discarded; use
+   `"pkg"` for code.
 2. `kind: "cli"` — ONLY when `package_name` is `main` (for example under
    `cmd/<app>`), for CLI commands, `--help`, unknown flag validation, or exit
    status checks. Provide `cli_cases` with `name`, `args`, optional

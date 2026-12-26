@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -1478,5 +1479,54 @@ func TestExecutorOmitsEditFileAndWriteFileRejectsDuplicateDecls(t *testing.T) {
 	})
 	if _, _, err := normalizeMCPToolParams("write_file", nestedTestDirArgs, ws, []string{"tetris/game"}, nil, "", false, true); err == nil || !strings.Contains(err.Error(), `write it to "tetris/game/board_test.go" instead`) {
 		t.Fatalf("expected nested test/ directory *_test.go to be rejected, got err=%v", err)
+	}
+}
+
+func TestMaterializeLayoutSatisfiesLayoutOnlyStep(t *testing.T) {
+	testPath := "workspace/tetris/step_01_test.go"
+	source, err := contracts.RenderStepTest(contracts.StepTestSpec{SchemaVersion: 1, Summary: "layout", Tests: []contracts.TestCaseSpec{{
+		Name: "TestLayout", Kind: "fs", Dirs: []string{"core", "cmd/tetris"},
+		Files: []contracts.FileCheck{{Path: "README.md", Contains: []string{"Tetris game logic", "standard library only"}}},
+	}}}, testPath, "tetris")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	pkg := filepath.Join(root, "workspace", "tetris")
+	if err := os.MkdirAll(pkg, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{"go.mod": "module example.com/layout\n\ngo 1.24\n", testPath: source} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	done, err := materializeLayout(root, 1, "Create the layout", []contracts.TestFile{{Path: testPath, Content: source, Step: 1}})
+	if err != nil || !done {
+		t.Fatalf("done=%v err=%v", done, err)
+	}
+	cmd := exec.Command("go", "test", "./workspace/tetris")
+	cmd.Dir = root
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("layout does not satisfy its frozen test: %v\n%s", err, out)
+	}
+}
+
+func TestNormalizeWriteFileAddsWorkspaceImport(t *testing.T) {
+	ws := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(ws, "tetris", "core"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "tetris", "core", "game.go"), []byte("package core\n\nfunc NewGame() {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	args, err := json.Marshal(map[string]any{"path": "tetris/cmd/tetris/main.go", "content": "package main\n\nfunc main() { core.NewGame() }\n"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _, err := normalizeMCPToolParams("write_file", args, ws, []string{"tetris/cmd/tetris"}, nil, "", false, true)
+	if err != nil || !strings.Contains(string(got), `github.com/groovy-sky/gossoon/workspace/tetris/core`) {
+		t.Fatalf("expected workspace import, err=%v args=%s", err, got)
 	}
 }

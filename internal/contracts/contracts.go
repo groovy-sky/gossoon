@@ -18,6 +18,9 @@ import (
 
 const repoModulePath = "github.com/groovy-sky/gossoon"
 
+// WorkspaceImportPrefix is the import path of the generated code's root.
+const WorkspaceImportPrefix = repoModulePath + "/workspace"
+
 type Task struct {
 	TaskID         string   `json:"task_id"`
 	Requirements   []string `json:"requirements"`
