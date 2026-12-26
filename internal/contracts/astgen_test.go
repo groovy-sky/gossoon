@@ -3,6 +3,7 @@ package contracts
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -117,6 +118,62 @@ func TestBoardWrongArity(t *testing.T) {
 	}
 	if err := CompileCheckWorkspace(context.Background(), scaffoldRoot, workspaceRoot, "demo/core", true); err == nil || !strings.Contains(err.Error(), "not enough arguments") {
 		t.Fatalf("expected wrong-arity test to fail go test -c, got err=%v", err)
+	}
+}
+
+func TestMaterializeScaffoldRepairsSlipsButRejectsCompileErrors(t *testing.T) {
+	draft := Draft{
+		SchemaVersion: 1,
+		Steps: []DraftStep{
+			{Summary: "Demo", EditablePath: "workspace/demo", RequirementIDs: []string{"R1"}},
+		},
+	}
+	scaffold := Scaffold{SchemaVersion: 1, Files: []ScaffoldFile{
+		{Path: "workspace/demo/cmd/demo/main.go", Content: "package main\n\nimport \"fmt\"\n\nfunc main() {\n\tfmt.Println(\"Usage: demo [flags]\"\n\tcore.Run()\n}\n"},
+		{Path: "workspace/demo/core/core.go", Content: "package core\n\nfunc Run() {}\n"},
+	}}
+	if err := MaterializeAndValidateScaffold(context.Background(), &scaffold, draft, t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	if main := scaffold.Files[0].Content; !strings.Contains(main, `[flags]")`) || !strings.Contains(main, "workspace/demo/core") {
+		t.Fatalf("expected repaired paren and import:\n%s", main)
+	}
+
+	// A broken placeholder body is stubbed rather than sent back to the model. The
+	// stubs must not panic, and imports only the old body used must go.
+	badBody := Scaffold{SchemaVersion: 1, Files: []ScaffoldFile{
+		{Path: "workspace/demo/core/core.go", Content: "package core\n\ntype Game struct{ random interface{ Next() int } }\n\nvar shared = NewGame(nil)\n\nfunc NewGame(source interface{}) *Game {\n\treturn &Game{random: source}\n}\n\nfunc (g *Game) Move() {\n\tx++\n}\n\nfunc Pair() (a, b int, err error) {\n\treturn \"no\"\n}\n"},
+		{Path: "workspace/demo/render/render.go", Content: "package render\n\nimport (\n\tf \"fmt\"\n\n\t\"github.com/groovy-sky/gossoon/workspace/demo/core\"\n)\n\nfunc Draw() {\n\tf.Println(core.Missing)\n}\n"},
+	}}
+	root := t.TempDir()
+	if err := MaterializeAndValidateScaffold(context.Background(), &badBody, draft, root); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range badBody.Files {
+		if strings.Contains(file.Content, "panic") || strings.Contains(file.Content, "import") {
+			t.Fatalf("unexpected panic or leftover import:\n%s", file.Content)
+		}
+	}
+	// Package initialization calls NewGame, so this fails if a stub panics.
+	probe := "package core\n\nimport \"testing\"\n\nfunc TestProbe(t *testing.T) {\n\tif _, _, err := Pair(); err != nil || shared != nil {\n\t\tt.Fatal(\"want zero values\")\n\t}\n}\n"
+	for name, content := range map[string]string{"go.mod": "module demo\n\ngo 1.24\n", "demo/core/probe_test.go": probe} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command("go", "test", "./demo/core")
+	cmd.Dir = root
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("stubbed scaffold does not run: %v\n%s", err, out)
+	}
+
+	// A broken declaration still fails.
+	badSignature := Scaffold{SchemaVersion: 1, Files: []ScaffoldFile{
+		{Path: "workspace/demo/core/core.go", Content: "package core\n\nfunc Run(x Missing) {}\n"},
+	}}
+	err := MaterializeAndValidateScaffold(context.Background(), &badSignature, draft, t.TempDir())
+	if err == nil || !strings.Contains(err.Error(), "scaffold failed go build") {
+		t.Fatalf("expected compile error, got %v", err)
 	}
 }
 

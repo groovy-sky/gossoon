@@ -941,9 +941,10 @@ func removeUntouchedStarterFiles(candidateRoot string, before map[string]string,
 }
 
 // materializeLayout creates the folders and documentation a layout-only step is
-// tested for. It reports false when the step's tests need anything else.
+// tested for. It reports false when the step's tests need anything else, or when
+// nothing was missing, so that the model still runs and produces the change.
 func materializeLayout(candidateRoot string, stepNumber int, title string, tests []contracts.TestFile) (bool, error) {
-	done := false
+	changed := false
 	for _, test := range tests {
 		if test.Step != stepNumber {
 			continue
@@ -954,14 +955,19 @@ func materializeLayout(candidateRoot string, stepNumber int, title string, tests
 		}
 		base := filepath.Join(candidateRoot, filepath.FromSlash(path.Dir(test.Path)))
 		for _, dir := range layout.Dirs {
-			if err := os.MkdirAll(filepath.Join(base, dir), 0o755); err != nil {
+			full := filepath.Join(base, dir)
+			if _, err := os.Stat(full); errors.Is(err, os.ErrNotExist) {
+				changed = true
+			}
+			if err := os.MkdirAll(full, 0o755); err != nil {
 				return false, err
 			}
 		}
 		for _, doc := range layout.Docs {
 			target := filepath.Join(base, doc.Path)
 			data, err := os.ReadFile(target)
-			if errors.Is(err, os.ErrNotExist) {
+			missing := errors.Is(err, os.ErrNotExist)
+			if missing {
 				data = []byte("# " + title + "\n")
 			} else if err != nil {
 				return false, err
@@ -972,16 +978,19 @@ func materializeLayout(candidateRoot string, stepNumber int, title string, tests
 					text = strings.TrimRight(text, "\n") + "\n\n" + phrase + "\n"
 				}
 			}
+			if !missing && text == string(data) {
+				continue
+			}
 			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 				return false, err
 			}
 			if err := os.WriteFile(target, []byte(text), 0o644); err != nil {
 				return false, err
 			}
+			changed = true
 		}
-		done = true
 	}
-	return done, nil
+	return changed, nil
 }
 
 type mcpToolOutcome struct {

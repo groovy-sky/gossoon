@@ -223,3 +223,17 @@ func TestAddLocalImports(t *testing.T) {
 		t.Fatalf("unexpected import:\n%s", got)
 	}
 }
+
+func TestRepairMissingParens(t *testing.T) {
+	broken := "package main\n\nfunc help() {\n\tfmt.Println(\"Usage: tetris [flags]\"\n\tfmt.Println(len(\"x\")\n}\n"
+	want := "package main\n\nfunc help() {\n\tfmt.Println(\"Usage: tetris [flags]\")\n\tfmt.Println(len(\"x\"))\n}\n"
+	if got, ok := RepairMissingParens(broken); !ok || got != want {
+		t.Fatalf("ok=%v got:\n%s", ok, got)
+	}
+	// Valid code and errors a single ")" cannot fix are left to the caller.
+	for _, source := range []string{want, "package main\n\nfunc main() {\n\tprintln(1,\n\t\t2\n\t)\n}\n"} {
+		if got, ok := RepairMissingParens(source); ok {
+			t.Fatalf("unexpected repair of %q:\n%s", source, got)
+		}
+	}
+}

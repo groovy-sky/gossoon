@@ -82,6 +82,9 @@ func MaterializeAndValidateScaffold(ctx context.Context, scaffold *Scaffold, dra
 		}
 
 		content := file.Content
+		if repaired, ok := goquality.RepairMissingParens(content); ok {
+			content = repaired
+		}
 		fset := token.NewFileSet()
 		parsed, err := parser.ParseFile(fset, clean, content, parser.ParseComments)
 		if err != nil {
@@ -136,8 +139,34 @@ func MaterializeAndValidateScaffold(ctx context.Context, scaffold *Scaffold, dra
 		}
 	}
 
-	if err := CompileCheckWorkspace(ctx, scaffoldRoot, "", "", false); err != nil {
-		return fmt.Errorf("scaffold failed go build: %w", err)
+	// Imports of sibling packages can only be added once every file is written.
+	for i, file := range cleanedFiles {
+		rel := strings.TrimPrefix(file.Path, "workspace/")
+		content, ok := goquality.AddLocalImports(scaffoldRoot, rel, WorkspaceImportPrefix, file.Content)
+		if !ok {
+			continue
+		}
+		cleanedFiles[i].Content = content
+		if err := os.WriteFile(filepath.Join(scaffoldRoot, filepath.FromSlash(rel)), []byte(content), 0o600); err != nil {
+			return fmt.Errorf("write scaffold file %s: %w", file.Path, err)
+		}
+	}
+
+	err := CompileCheckWorkspace(ctx, scaffoldRoot, "", "", false)
+	// The model is shown the first error, whose line numbers match what it wrote.
+	firstErr := err
+	// The compiler stops after a few errors per package, so this can take rounds.
+	for round := 0; err != nil && round < 5 && stubFailingBodies(cleanedFiles, err.Error()); round++ {
+		for _, file := range cleanedFiles {
+			abs := filepath.Join(scaffoldRoot, filepath.FromSlash(strings.TrimPrefix(file.Path, "workspace/")))
+			if writeErr := os.WriteFile(abs, []byte(file.Content), 0o600); writeErr != nil {
+				return fmt.Errorf("write scaffold file %s: %w", file.Path, writeErr)
+			}
+		}
+		err = CompileCheckWorkspace(ctx, scaffoldRoot, "", "", false)
+	}
+	if err != nil {
+		return fmt.Errorf("scaffold failed go build: %w", firstErr)
 	}
 	scaffold.Files = cleanedFiles
 	return nil

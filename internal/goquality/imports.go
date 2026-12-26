@@ -48,18 +48,22 @@ func AddLocalImports(workspaceRoot, relPath, importPrefix, content string) (stri
 	dirs := map[string]map[string]bool{}
 	declared := map[string]bool{}
 	_ = filepath.WalkDir(filepath.Join(workspaceRoot, project), func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() || !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
+		if err != nil || d.IsDir() || !strings.HasSuffix(p, ".go") {
 			return nil
 		}
 		rel, err := filepath.Rel(workspaceRoot, p)
 		if err != nil {
 			return nil
 		}
+		dir := path.Dir(filepath.ToSlash(rel))
+		// Other packages' test files cannot be imported.
+		if dir != fileDir && strings.HasSuffix(p, "_test.go") {
+			return nil
+		}
 		parsed, err := parser.ParseFile(token.NewFileSet(), p, nil, 0)
 		if err != nil {
 			return nil
 		}
-		dir := path.Dir(filepath.ToSlash(rel))
 		if dir == fileDir {
 			// A package-level identifier in the same package is not an import.
 			for name := range parsed.Scope.Objects {

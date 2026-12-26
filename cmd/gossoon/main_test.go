@@ -1511,6 +1511,10 @@ func TestMaterializeLayoutSatisfiesLayoutOnlyStep(t *testing.T) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("layout does not satisfy its frozen test: %v\n%s", err, out)
 	}
+	// With nothing left to create, the model must run so the step still changes something.
+	if done, err := materializeLayout(root, 1, "Create the layout", []contracts.TestFile{{Path: testPath, Content: source, Step: 1}}); err != nil || done {
+		t.Fatalf("second run: done=%v err=%v", done, err)
+	}
 }
 
 func TestNormalizeWriteFileAddsWorkspaceImport(t *testing.T) {

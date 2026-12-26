@@ -586,6 +586,11 @@ func normalizeMCPToolParams(
 					}
 				}
 				content, _ := args["content"].(string)
+				if repaired, ok := goquality.RepairMissingParens(content); ok {
+					content = repaired
+					args["content"] = content
+					changed = true
+				}
 				fset := token.NewFileSet()
 				parsedFile, parseErr := parser.ParseFile(fset, clean, content, parser.ParseComments)
 				if parseErr != nil {
