@@ -18,8 +18,8 @@ Choose the appropriate deterministic test `kind` for each test in `tests`
 3. `kind: "pkg"` — DEFAULT for Go package implementation steps (core logic,
    data structures, rendering, rules, etc.). Instead of guessing unimplemented
    internal struct fields or constructor signatures, specify:
-   - `min_go_files`: minimum non-test `.go` implementation files in the package
-     (typically 1 or 2);
+   - `min_go_files`: minimum non-test `.go` implementation files in the step
+     directory, including its subdirectories (typically 1 or 2);
    - `min_test_funcs`: minimum real worker-written `Test*` functions with
      assertions in the package (typically 2 to 6);
    - `require_test_patterns`: short domain keywords (e.g. `"collision"`,

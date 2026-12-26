@@ -254,6 +254,7 @@ func runPlan(args []string) error {
 			var rendered string
 			if completeErr == nil {
 				contracts.SuffixTestNames(&spec, stepNumber)
+				contracts.PruneScaffoldConflicts(&spec, scaffold, step.EditablePath)
 				rendered, completeErr = contracts.RenderStepTest(spec, targetRepoPath, pkgName)
 			}
 			var stepResult contracts.StepTestResult
@@ -465,6 +466,8 @@ func runWork(args []string) error {
 		if err != nil {
 			return err
 		}
+		// Layout and CLI steps can pass without touching stubs that later steps implement.
+		requireStubEdits := stepRequiresUnitTests(stepNumber, contract.TestFiles)
 		buildAssignment := func(files []string) string {
 			text := fmt.Sprintf("%s\n\n## Approved Contract\n%s\n\n## Assignment\nstep: %d of %d\nsummary: %s\neditable_paths: %s\ntool_editable_paths: %s\nchecks: %s\nworkspace_files: %s",
 				taskText, contractText, stepNumber, len(contract.Steps), step.Summary,
@@ -475,7 +478,11 @@ func runWork(args []string) error {
 				for idx, p := range materializedStubs {
 					toolStubs[idx] = stripWorkspacePrefix(p)
 				}
-				text += "\n\n## Starter Scaffold Stubs For This Step\nEdit these pre-populated stub files in place with `coreutils_write_file` instead of creating duplicate files: " + strings.Join(toolStubs, ", ")
+				instruction := "These stub files already exist for later steps. Leave them unchanged unless a frozen test below needs a change, and do not redeclare their symbols in another file: "
+				if requireStubEdits {
+					instruction = "Edit these pre-populated stub files in place with `coreutils_write_file` instead of creating duplicate files: "
+				}
+				text += "\n\n## Starter Scaffold Stubs For This Step\n" + instruction + strings.Join(toolStubs, ", ")
 			}
 			if len(starterTestFiles) > 0 {
 				toolTests := make([]string, len(starterTestFiles))
@@ -533,7 +540,7 @@ func runWork(args []string) error {
 			if err != nil {
 				return err
 			}
-			if report.Passed && len(materializedStubs) > 0 {
+			if report.Passed && requireStubEdits && len(materializedStubs) > 0 {
 				untouched, stubErr := untouchedMaterializedStubs(
 					filepath.Join(*candidateRoot, "workspace"), stepWorkspaceBefore, materializedStubs)
 				if stubErr != nil {

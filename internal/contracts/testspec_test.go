@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -36,7 +37,7 @@ func TestRenderStepTestFSNormalizesPathsAndValidates(t *testing.T) {
 		`"game"`,
 		`"cmd/tetris"`,
 		`os.ReadFile("README.md")`,
-		`strings.Contains(string(data1), want)`,
+		`containsPhrase(string(data1), want)`,
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("rendered test missing %q:\n%s", want, got)
@@ -339,6 +340,80 @@ func TestBehavior(t *testing.T) {
 	}
 	if out, err := runGoTest(); err != nil {
 		t.Fatalf("expected valid implementation + unit tests to pass pkg contract test; err=%v output:\n%s", err, out)
+	}
+
+	// 4. The same code and tests in a subdirectory of the step directory also count.
+	if err := os.Mkdir(filepath.Join(pkgDir, "engine"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"core.go", "core_test.go"} {
+		if err := os.Rename(filepath.Join(pkgDir, name), filepath.Join(pkgDir, "engine", name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out, err := runGoTest(); err != nil {
+		t.Fatalf("expected implementation and tests in a subdirectory to count; err=%v output:\n%s", err, out)
+	}
+}
+
+func TestRenderedProseCheckIgnoresCaseAndWordOrder(t *testing.T) {
+	spec := StepTestSpec{
+		SchemaVersion: 1,
+		Summary:       "Verify README",
+		Tests: []TestCaseSpec{{
+			Name:  "TestLayout",
+			Kind:  "fs",
+			Files: []FileCheck{{Path: "README.md", Contains: []string{"Tetris game logic", "standard library only"}}},
+		}},
+	}
+	rendered, err := RenderStepTest(spec, "workspace/tetris/step_01_test.go", "tetris")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	write := func(name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("go.mod", "module example.com/prose\n\ngo 1.24\n")
+	write("step_01_test.go", rendered)
+	runGoTest := func() (string, error) {
+		cmd := exec.Command("go", "test", "-count=1", ".")
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+
+	// Wording a model produced for these two requirements.
+	write("README.md", "# Tetris Game Logic\n\nImplemented using only the Go standard library.\n")
+	if out, err := runGoTest(); err != nil {
+		t.Fatalf("expected paraphrased README to pass: %v\n%s", err, out)
+	}
+
+	write("README.md", "# Tetris Game Logic\n\nUses the standard library.\nOnly a demo.\n")
+	if out, err := runGoTest(); err == nil || !strings.Contains(out, `missing expected text "standard library only"`) {
+		t.Fatalf("expected words split across lines to fail: %v\n%s", err, out)
+	}
+}
+
+func TestPruneScaffoldConflicts(t *testing.T) {
+	scaffold := Scaffold{Files: []ScaffoldFile{
+		{Path: "workspace/tetris/core/board.go", Content: "package core\n\ntype Board struct{}\n"},
+		{Path: "workspace/tetris/core/game.go", Content: "package core\n\ntype Game struct{}\n"},
+	}}
+	spec := StepTestSpec{Tests: []TestCaseSpec{{Files: []FileCheck{{
+		Path:     "core/game.go",
+		Contains: []string{"type Board struct", "type Game struct", "func (b *Board) Render"},
+	}}}}}
+
+	PruneScaffoldConflicts(&spec, scaffold, "workspace/tetris")
+
+	got := spec.Tests[0].Files[0].Contains
+	want := []string{"type Game struct", "func (b *Board) Render"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("contains = %q, want %q", got, want)
 	}
 }
 

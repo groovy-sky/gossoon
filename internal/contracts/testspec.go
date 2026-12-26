@@ -169,6 +169,8 @@ func RenderStepTest(spec StepTestSpec, targetRepoPath, pkgName string) (string, 
 		b.WriteString("\t\"go/ast\"\n")
 		b.WriteString("\t\"go/parser\"\n")
 		b.WriteString("\t\"go/token\"\n")
+		b.WriteString("\t\"io/fs\"\n")
+		b.WriteString("\t\"path/filepath\"\n")
 	}
 	if needsOS {
 		b.WriteString("\t\"os\"\n")
@@ -222,10 +224,41 @@ func normalizeSpecPath(raw, pkgDir string) string {
 	return cleaned
 }
 
+// phraseMatcherSrc is inlined into generated tests that check prose (docs and CLI
+// output), where exact wording is not behavior: a phrase matches when a single
+// line contains all of its words, ignoring case.
+const phraseMatcherSrc = `	containsPhrase := func(text, phrase string) bool {
+		words := strings.Fields(strings.ToLower(phrase))
+		for _, line := range strings.Split(strings.ToLower(text), "\n") {
+			found := 0
+			for _, word := range words {
+				if strings.Contains(line, strings.TrimRight(word, ".,;:!")) {
+					found++
+				}
+			}
+			if found == len(words) {
+				return true
+			}
+		}
+		return false
+	}
+`
+
+func isProseFile(name string) bool {
+	ext := strings.ToLower(path.Ext(name))
+	return ext == ".md" || ext == ".txt"
+}
+
 func renderFSTest(tc TestCaseSpec, pkgDir string) (string, bool, error) {
 	var b strings.Builder
 	usesStrings := false
 	fmt.Fprintf(&b, "func %s(t *testing.T) {\n", tc.Name)
+	for _, f := range tc.Files {
+		if len(f.Contains) > 0 && isProseFile(f.Path) {
+			b.WriteString(phraseMatcherSrc)
+			break
+		}
+	}
 	if len(tc.Dirs) > 0 {
 		dirs := make([]string, 0, len(tc.Dirs))
 		for _, d := range tc.Dirs {
@@ -267,7 +300,11 @@ func renderFSTest(tc TestCaseSpec, pkgDir string) (string, bool, error) {
 			wants = append(wants, strconv.Quote(w))
 		}
 		fmt.Fprintf(&b, "\tfor _, want := range []string{%s} {\n", strings.Join(wants, ", "))
-		fmt.Fprintf(&b, "\t\tif !strings.Contains(string(%s), want) {\n", dataVar)
+		matcher := "strings.Contains"
+		if isProseFile(rel) {
+			matcher = "containsPhrase"
+		}
+		fmt.Fprintf(&b, "\t\tif !%s(string(%s), want) {\n", matcher, dataVar)
 		fmt.Fprintf(&b, "\t\t\tt.Errorf(\"%%q missing expected text %%q\", %s, want)\n", strconv.Quote(rel))
 		b.WriteString("\t\t}\n")
 		b.WriteString("\t}\n")
@@ -280,6 +317,12 @@ func renderCLITest(tc TestCaseSpec) (string, bool, error) {
 	var b strings.Builder
 	usesStrings := false
 	fmt.Fprintf(&b, "func %s(t *testing.T) {\n", tc.Name)
+	for _, c := range tc.CLICases {
+		if len(c.WantContains) > 0 {
+			b.WriteString(phraseMatcherSrc)
+			break
+		}
+	}
 	for i, c := range tc.CLICases {
 		if strings.TrimSpace(c.Name) == "" {
 			return "", false, fmt.Errorf("cli test %q case %d has an empty name", tc.Name, i+1)
@@ -308,7 +351,7 @@ func renderCLITest(tc TestCaseSpec) (string, bool, error) {
 				wants = append(wants, strconv.Quote(w))
 			}
 			fmt.Fprintf(&b, "\t\tfor _, want := range []string{%s} {\n", strings.Join(wants, ", "))
-			b.WriteString("\t\t\tif !strings.Contains(string(out), want) {\n")
+			b.WriteString("\t\t\tif !containsPhrase(string(out), want) {\n")
 			b.WriteString("\t\t\t\tt.Errorf(\"output missing %q; got %s\", want, out)\n")
 			b.WriteString("\t\t\t}\n")
 			b.WriteString("\t\t}\n")
@@ -339,7 +382,14 @@ func renderPkgTest(tc TestCaseSpec) (string, bool, error) {
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "func %s(t *testing.T) {\n", tc.Name)
-	b.WriteString("\tentries, err := os.ReadDir(\".\")\n")
+	// Subdirectories count too: the scaffold often places the package below the step directory.
+	b.WriteString("\tvar sources []string\n")
+	b.WriteString("\terr := filepath.WalkDir(\".\", func(file string, d fs.DirEntry, walkErr error) error {\n")
+	b.WriteString("\t\tif walkErr == nil && !d.IsDir() {\n")
+	b.WriteString("\t\t\tsources = append(sources, file)\n")
+	b.WriteString("\t\t}\n")
+	b.WriteString("\t\treturn walkErr\n")
+	b.WriteString("\t})\n")
 	b.WriteString("\tif err != nil {\n")
 	b.WriteString("\t\tt.Fatalf(\"read package directory: %v\", err)\n")
 	b.WriteString("\t}\n")
@@ -349,15 +399,15 @@ func renderPkgTest(tc TestCaseSpec) (string, bool, error) {
 	if usesStrconv {
 		b.WriteString("\tvar testNames []string\n")
 	}
-	b.WriteString("\tfor _, entry := range entries {\n")
-	b.WriteString("\t\tname := entry.Name()\n")
-	b.WriteString("\t\tif entry.IsDir() || !strings.HasSuffix(name, \".go\") {\n")
+	b.WriteString("\tfor _, source := range sources {\n")
+	b.WriteString("\t\tname := filepath.Base(source)\n")
+	b.WriteString("\t\tif !strings.HasSuffix(name, \".go\") {\n")
 	b.WriteString("\t\t\tcontinue\n")
 	b.WriteString("\t\t}\n")
 	b.WriteString("\t\tif strings.HasPrefix(name, \"step_\") && strings.HasSuffix(name, \"_test.go\") {\n")
 	b.WriteString("\t\t\tcontinue\n")
 	b.WriteString("\t\t}\n")
-	b.WriteString("\t\tparsed, parseErr := parser.ParseFile(fset, name, nil, 0)\n")
+	b.WriteString("\t\tparsed, parseErr := parser.ParseFile(fset, source, nil, 0)\n")
 	b.WriteString("\t\tif parseErr != nil {\n")
 	b.WriteString("\t\t\tt.Fatalf(\"parse %s: %v\", name, parseErr)\n")
 	b.WriteString("\t\t}\n")
