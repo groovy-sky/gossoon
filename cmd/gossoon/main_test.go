@@ -22,6 +22,12 @@ import (
 )
 
 func TestRunPlanWritesTestFileAndAssemblesContract(t *testing.T) {
+	t.Run("with scaffold", func(t *testing.T) { testRunPlan(t, "stop", 1) })
+	// A scaffold that runs on is neither retried nor fatal.
+	t.Run("truncated scaffold", func(t *testing.T) { testRunPlan(t, "length", 0) })
+}
+
+func testRunPlan(t *testing.T, scaffoldFinish string, wantScaffoldFiles int) {
 	repoRoot := filepath.Clean(filepath.Join("..", ".."))
 	dir := t.TempDir()
 	workspace := filepath.Join(dir, "workspace")
@@ -53,7 +59,7 @@ func TestRunPlanWritesTestFileAndAssemblesContract(t *testing.T) {
 			case 2:
 				_ = json.NewEncoder(w).Encode(modelResponse(`{"schema_version":1,"steps":[{"summary":"Implement greeting","editable_path":"workspace/greeter/","requirement_ids":["R1"]}]}`, "stop", nil))
 			case 3:
-				_ = json.NewEncoder(w).Encode(modelResponse(scaffoldJSON, "stop", nil))
+				_ = json.NewEncoder(w).Encode(modelResponse(scaffoldJSON, scaffoldFinish, nil))
 			case 4:
 				_ = json.NewEncoder(w).Encode(modelResponse(testSpecJSON, "stop", nil))
 			default:
@@ -90,13 +96,10 @@ func TestRunPlanWritesTestFileAndAssemblesContract(t *testing.T) {
 	if !strings.Contains(contract.TestFiles[0].Content, "func TestGreet_Step01(t *testing.T)") {
 		t.Fatalf("controller did not suffix and render the Go test content: %s", contract.TestFiles[0].Content)
 	}
-	if len(contract.ScaffoldFiles) != 1 || contract.ScaffoldFiles[0].Path != "workspace/greeter/greeter.go" {
-		t.Fatalf("contract did not preserve scaffold_files: %+v", contract.ScaffoldFiles)
+	if len(contract.ScaffoldFiles) != wantScaffoldFiles {
+		t.Fatalf("contract scaffold_files = %+v, want %d", contract.ScaffoldFiles, wantScaffoldFiles)
 	}
 	if _, err := os.Stat(filepath.Join(workspace, "greeter", "step_01_fixture_test.go")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Join(artifacts, "scaffold.json")); err != nil {
 		t.Fatal(err)
 	}
 	if calls != 4 {
@@ -934,6 +937,57 @@ func TestAppendFeedbackBoundsModelVisibleDiagnostics(t *testing.T) {
 	appendFeedback(&b, strings.Repeat("x", maxFeedbackBytes*2))
 	if b.Len() > maxFeedbackBytes {
 		t.Fatalf("feedback length = %d, max %d", b.Len(), maxFeedbackBytes)
+	}
+}
+
+func TestExecutorReplacesStubMethodsButKeepsStubTypes(t *testing.T) {
+	workspace := t.TempDir()
+	srv, err := mcpserver.New(workspace, mcpserver.DefaultLimits(), log.New(io.Discard, "", 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stubs := map[string]string{
+		"tetris/core/game.go":  "package core\n\ntype Game struct{ x int }\n",
+		"tetris/core/rules.go": "package core\n\n// MoveLeft is a stub.\nfunc (g *Game) MoveLeft() bool {\n\treturn true\n}\n\nfunc (g *Game) MoveRight() bool {\n\treturn true\n}\n",
+	}
+	read := func(name string) string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(workspace, filepath.FromSlash(name)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	if err := os.MkdirAll(filepath.Join(workspace, "tetris", "core"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range stubs {
+		if err := os.WriteFile(filepath.Join(workspace, filepath.FromSlash(name)), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	original := stubs["tetris/core/rules.go"]
+	executor := &localMCPExecutor{server: srv, workspaceDir: workspace, autoOverwrite: true, stubFiles: stubs}
+	write := func(name, content string) error {
+		args, _ := json.Marshal(map[string]any{"path": name, "content": content})
+		_, err := executor.ExecuteTool(context.Background(), "coreutils_write_file", string(args))
+		return err
+	}
+
+	// A redeclared type is still rejected, and the methods removed for that write come back.
+	err = write("tetris/core/board.go", "package core\n\ntype Game struct{}\n\nfunc (g *Game) MoveLeft() bool { return false }\n")
+	if err == nil || !strings.Contains(err.Error(), "already") && !strings.Contains(err.Error(), "redeclares") {
+		t.Fatalf("expected duplicate type rejection, got %v", err)
+	}
+	if got := read("tetris/core/rules.go"); got != original {
+		t.Fatalf("stub not restored:\n%s", got)
+	}
+
+	if err := write("tetris/core/game.go", "package core\n\ntype Game struct{ x int }\n\nfunc (g *Game) MoveLeft() bool { return g.x > 0 }\n"); err != nil {
+		t.Fatalf("write consolidating a stub method failed: %v", err)
+	}
+	if got := read("tetris/core/rules.go"); strings.Contains(got, "MoveLeft") || !strings.Contains(got, "MoveRight") {
+		t.Fatalf("expected only MoveLeft removed:\n%s", got)
 	}
 }
 

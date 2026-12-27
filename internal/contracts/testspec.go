@@ -229,6 +229,17 @@ func normalizeSpecPath(raw, pkgDir string) string {
 	if cleaned == "" {
 		return "."
 	}
+	// The test runs inside pkgDir, so "core" in tetris/core means ".", not core/core.
+	parts := strings.Split(pkgDir, "/")
+	for i := range parts {
+		suffix := strings.Join(parts[i:], "/")
+		if cleaned == suffix {
+			return "."
+		}
+		if rest, ok := strings.CutPrefix(cleaned, suffix+"/"); ok {
+			return rest
+		}
+	}
 	return cleaned
 }
 

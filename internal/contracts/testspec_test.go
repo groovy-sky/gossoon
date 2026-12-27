@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -447,6 +448,39 @@ func TestLayoutFromTestOnlyAcceptsFoldersAndDocs(t *testing.T) {
 		if _, ok := LayoutFromTest(render(path)); ok {
 			t.Fatalf("test checking %q must be left to the model", path)
 		}
+	}
+}
+
+func TestNormalizeSpecPathStripsPackageDirSuffix(t *testing.T) {
+	for _, tc := range []struct{ raw, pkgDir, want string }{
+		{"core", "tetris/core", "."},
+		{"core/board.go", "tetris/core", "board.go"},
+		{"cmd/tetris", "tetris/cmd/tetris", "."},
+		{"core", "tetris", "core"},
+		{"corelib", "tetris/core", "corelib"},
+	} {
+		if got := normalizeSpecPath(tc.raw, tc.pkgDir); got != tc.want {
+			t.Errorf("normalizeSpecPath(%q, %q) = %q, want %q", tc.raw, tc.pkgDir, got, tc.want)
+		}
+	}
+}
+
+func TestPruneOtherStepPaths(t *testing.T) {
+	draft := Draft{Steps: []DraftStep{
+		{EditablePath: "workspace/tetris/core"},
+		{EditablePath: "workspace/tetris/cmd/tetris"},
+	}}
+	spec := StepTestSpec{Tests: []TestCaseSpec{
+		{Name: "TestLayout", Kind: "fs", Dirs: []string{"core", "cmd", "cmd/tetris"},
+			Files: []FileCheck{{Path: "cmd/tetris/main.go"}, {Path: "board.go"}}},
+		{Name: "TestElsewhere", Kind: "fs", Dirs: []string{"workspace/tetris/cmd/tetris"}},
+	}}
+
+	PruneOtherStepPaths(&spec, draft, "workspace/tetris/core")
+
+	if len(spec.Tests) != 1 || !slices.Equal(spec.Tests[0].Dirs, []string{"core"}) ||
+		len(spec.Tests[0].Files) != 1 || spec.Tests[0].Files[0].Path != "board.go" {
+		t.Fatalf("tests = %+v", spec.Tests)
 	}
 }
 

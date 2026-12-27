@@ -206,8 +206,8 @@ func TestInferenceTimeoutsFitCPURunners(t *testing.T) {
 		if err := json.Unmarshal([]byte(read(t, filepath.Join(root, "profiles", role+".json"))), &profile); err != nil {
 			t.Fatal(err)
 		}
-		// Non-streaming CPU generation must be allowed to reach max_output_tokens at about 6 tokens/s.
-		if profile.TimeoutSeconds*6 < profile.MaxOutputTokens || profile.TimeoutSeconds > limits.InferenceTimeoutSeconds {
+		// Non-streaming CPU generation must be allowed to reach max_output_tokens at about 2 tokens/s.
+		if profile.TimeoutSeconds*2 < profile.MaxOutputTokens || profile.TimeoutSeconds > limits.InferenceTimeoutSeconds {
 			t.Errorf("%s timeout %ds does not fit %d output tokens within limit %ds", role, profile.TimeoutSeconds, profile.MaxOutputTokens, limits.InferenceTimeoutSeconds)
 		}
 		timeouts[role] = profile.TimeoutSeconds
@@ -602,7 +602,7 @@ func TestModelImagesUsePinnedSources(t *testing.T) {
 	root := repositoryRoot(t)
 	model := read(t, filepath.Join(root, "containers", "model.Dockerfile"))
 	for _, required := range []string{
-		`"--ctx-size"`, `"16384"`,
+		`"--ctx-size"`, `"32768"`, `"--cache-ram"`,
 		`"--flash-attn"`, `"on"`,
 		`"--cache-type-k"`, `"q8_0"`,
 		`"--cache-type-v"`, `"q8_0"`,

@@ -167,6 +167,52 @@ func FindDuplicateDecls(fset *token.FileSet, parsed *ast.File) []string {
 	return issues
 }
 
+// DropRedeclaredMethods removes from stub the methods that content also declares
+// in the same package. Types, functions and values are left alone, so they stay
+// in the file the scaffold put them in.
+func DropRedeclaredMethods(stubPath, stub, content string) (string, bool) {
+	fset := token.NewFileSet()
+	stubFile, err := parser.ParseFile(fset, stubPath, stub, parser.ParseComments)
+	if err != nil {
+		return stub, false
+	}
+	newFset := token.NewFileSet()
+	newFile, err := parser.ParseFile(newFset, "new.go", content, 0)
+	if err != nil || newFile.Name.Name != stubFile.Name.Name {
+		return stub, false
+	}
+	declared := map[string]bool{}
+	for _, decl := range extractTopLevelDecls(newFset, newFile) {
+		declared[decl.name] = true
+	}
+
+	out := stub
+	// Back to front, so earlier offsets stay valid.
+	for i := len(stubFile.Decls) - 1; i >= 0; i-- {
+		fn, ok := stubFile.Decls[i].(*ast.FuncDecl)
+		if !ok || fn.Recv == nil || len(fn.Recv.List) == 0 ||
+			!declared[receiverTypeName(fn.Recv.List[0].Type)+"."+fn.Name.Name] {
+			continue
+		}
+		start := fn.Pos()
+		if fn.Doc != nil {
+			start = fn.Doc.Pos()
+		}
+		out = out[:fset.Position(start).Offset] + out[fset.Position(fn.End()).Offset:]
+	}
+	if out == stub {
+		return stub, false
+	}
+	if cleaned, ok := NormalizeImports(stubPath, out); ok {
+		out = cleaned
+	}
+	formatted, err := format.Source([]byte(out))
+	if err != nil {
+		return stub, false
+	}
+	return string(formatted), true
+}
+
 // CheckPackageDuplicateDecls rejects Go source that redeclares a top-level
 // symbol within itself or conflicts with another .go file in the same package
 // directory.

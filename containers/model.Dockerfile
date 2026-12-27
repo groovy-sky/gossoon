@@ -60,7 +60,9 @@ args=(
   "--model" "/models/model.gguf"
   "--host" "0.0.0.0"
   "--port" "8080"
-  "--ctx-size" "16384"
+  "--ctx-size" "32768"
+  # llama.cpp defaults to an 8 GiB prompt cache, which does not fit beside the model on a 16 GB runner.
+  "--cache-ram" "1024"
   "--jinja"
   "--threads" "4"
   "--parallel" "1"

@@ -197,6 +197,7 @@ func TestMaterializeScaffoldRejectsTestFilesAndBadCmdPackage(t *testing.T) {
 		Files: []ScaffoldFile{
 			{Path: "workspace/demo/cmd/demo/main.go", Content: "package main\n\nfunc main() {}\n"},
 			{Path: "workspace/demo/cmd/demo/main_test.go", Content: "package main\n\nimport \"testing\"\n\nfunc TestIgnored(t *testing.T) {}\n"},
+			{Path: "workspace/demo/cmd/demo/test_main.go", Content: "package main\n\nimport \"testing\"\n\nfunc TestMisnamed(t *testing.T) {}\n"},
 		},
 	}
 	dir := t.TempDir()

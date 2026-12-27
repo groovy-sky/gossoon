@@ -332,6 +332,8 @@ type localMCPExecutor struct {
 	lastRejectErr       error
 	lastRejectedPath    string
 	lastRejectedContent string
+	// stubFiles maps untouched scaffold stubs (workspace-relative) to their content.
+	stubFiles map[string]string
 }
 
 func (e *localMCPExecutor) DiscoverTools(_ context.Context, prefix string, allowed []string) ([]any, error) {
@@ -409,10 +411,15 @@ func (e *localMCPExecutor) ExecuteTool(ctx context.Context, name, rawArgs string
 	if toolName == "go_test_func" {
 		return e.executeGoTestFunc(ctx, params)
 	}
+	restoreStubs := func() {}
+	if toolName == "write_file" {
+		restoreStubs = e.dropStubMethods(params)
+	}
 	normalizedParams, loggedPath, scopeErr := normalizeMCPToolParams(
 		toolName, params, e.workspaceDir, e.allowedWriteDirs, e.frozenPaths, e.suggestedFile, e.requireGoTest, e.autoOverwrite,
 	)
 	if scopeErr != nil {
+		restoreStubs()
 		e.lastRejectErr = scopeErr
 		e.lastRejectedPath = loggedPath
 		if toolName == "write_file" {
@@ -428,6 +435,7 @@ func (e *localMCPExecutor) ExecuteTool(ctx context.Context, name, rawArgs string
 	}
 	res := e.server.CallTool(ctx, toolName, normalizedParams)
 	if res.IsError {
+		restoreStubs()
 		fmt.Fprintf(os.Stderr, "gossoon: tool %s path=%q error=%s\n", toolName, loggedPath, strings.TrimSpace(res.Text()))
 	} else {
 		switch toolName {
@@ -461,6 +469,53 @@ func (e *localMCPExecutor) autoCleanGoFile(relPath string) {
 		return
 	}
 	_ = os.WriteFile(absPath, []byte(cleaned.Content), info.Mode().Perm())
+}
+
+// dropStubMethods removes from untouched scaffold stubs the methods that a write
+// to another file in the same package declares, so the model's version replaces
+// the placeholder. The returned function undoes this if the write is rejected.
+func (e *localMCPExecutor) dropStubMethods(params json.RawMessage) func() {
+	var args struct {
+		Path    string `json:"path"`
+		Content string `json:"content"`
+	}
+	if json.Unmarshal(params, &args) != nil || e.workspaceDir == "" {
+		return func() {}
+	}
+	target := path.Clean(stripWorkspacePrefix(strings.TrimSpace(args.Path)))
+	if !strings.HasSuffix(target, ".go") || strings.HasSuffix(target, "_test.go") {
+		return func() {}
+	}
+	if repaired, ok := goquality.RepairMissingParens(args.Content); ok {
+		args.Content = repaired
+	}
+	previous := map[string]string{}
+	for stub, original := range e.stubFiles {
+		if stub == target || path.Dir(stub) != path.Dir(target) {
+			continue
+		}
+		full := filepath.Join(e.workspaceDir, filepath.FromSlash(stub))
+		// A stub the model has edited is its own work now.
+		if data, err := os.ReadFile(full); err != nil || string(data) != original {
+			continue
+		}
+		pruned, ok := goquality.DropRedeclaredMethods(stub, original, args.Content)
+		if !ok || os.WriteFile(full, []byte(pruned), 0o600) != nil {
+			continue
+		}
+		previous[stub] = original
+		e.stubFiles[stub] = pruned
+		fmt.Fprintf(os.Stderr, "gossoon: removed stub method(s) from %q redeclared by %q\n", stub, target)
+	}
+	return func() {
+		for stub, original := range previous {
+			if err := os.WriteFile(filepath.Join(e.workspaceDir, filepath.FromSlash(stub)), []byte(original), 0o600); err != nil {
+				fmt.Fprintf(os.Stderr, "gossoon: restore stub %q: %v\n", stub, err)
+				continue
+			}
+			e.stubFiles[stub] = original
+		}
+	}
 }
 
 func normalizeMCPToolParams(

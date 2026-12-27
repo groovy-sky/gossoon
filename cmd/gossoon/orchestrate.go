@@ -188,8 +188,14 @@ func runPlan(args []string) error {
 		if ctx.Err() != nil {
 			return fmt.Errorf("scaffold session: %w", completeErr)
 		}
-		if attempt == assets.Limits.MaxAttemptsPerStep {
-			return fmt.Errorf("phase 1 scaffold failed after %d attempts: %w", attempt, completeErr)
+		// The scaffold only guides later phases, so planning can go on without it.
+		// An answer that ran on would cost as much again, so it is not retried.
+		ranOn := errors.Is(completeErr, context.DeadlineExceeded) || errors.Is(completeErr, inference.ErrCompletionTruncated)
+		if ranOn || attempt == assets.Limits.MaxAttemptsPerStep {
+			fmt.Fprintf(os.Stderr, "gossoon: continuing without a scaffold after attempt %d/%d: %v\n",
+				attempt, assets.Limits.MaxAttemptsPerStep, completeErr)
+			scaffold = contracts.Scaffold{SchemaVersion: 1}
+			break
 		}
 		fmt.Fprintf(os.Stderr, "gossoon: phase 1 scaffold attempt %d/%d failed: %v\n",
 			attempt, assets.Limits.MaxAttemptsPerStep, completeErr)
@@ -255,6 +261,7 @@ func runPlan(args []string) error {
 			var rendered string
 			if completeErr == nil {
 				contracts.SuffixTestNames(&spec, stepNumber)
+				contracts.PruneOtherStepPaths(&spec, draft, step.EditablePath)
 				contracts.PruneGuessedGoChecks(&spec, scaffold, step.EditablePath)
 				rendered, completeErr = contracts.RenderStepTest(spec, targetRepoPath, pkgName)
 			}
@@ -452,6 +459,14 @@ func runWork(args []string) error {
 		materializedStubs, err := materializeStepScaffold(*candidateRoot, contract.ScaffoldFiles, step, contract.Steps, frozen)
 		if err != nil {
 			return fmt.Errorf("materialize step %d scaffold: %w", stepNumber, err)
+		}
+		stepScope.stubFiles = make(map[string]string, len(materializedStubs))
+		for _, stub := range materializedStubs {
+			data, err := os.ReadFile(filepath.Join(*candidateRoot, filepath.FromSlash(stub)))
+			if err != nil {
+				return fmt.Errorf("read step %d stub %s: %w", stepNumber, stub, err)
+			}
+			stepScope.stubFiles[stripWorkspacePrefix(stub)] = string(data)
 		}
 		starterTestFiles, err := materializeStarterUnitTestFiles(*candidateRoot, step, stepNumber, contract.TestFiles, frozen)
 		if err != nil {
@@ -707,6 +722,7 @@ type mcpToolScope struct {
 	verifierImage    string
 	goCacheDir       string
 	checkTimeout     time.Duration
+	stubFiles        map[string]string
 }
 
 func retryProfile(base config.Profile, attempt int) config.Profile {
@@ -1031,6 +1047,7 @@ func runToolLoopScopedWithOutcome(ctx context.Context, client *inference.Client,
 		checkTimeout:     scope.checkTimeout,
 		allowedWriteDirs: scope.allowedWriteDirs,
 		frozenPaths:      scope.frozenPaths,
+		stubFiles:        scope.stubFiles,
 		suggestedFile:    scope.suggestedFile,
 		requireGoTest:    scope.requireGoTest,
 		autoOverwrite:    scope.autoOverwrite,

@@ -18,8 +18,9 @@ import (
 )
 
 var (
-	ErrInvalidModelOutput = errors.New("decode structured model result")
-	ErrToolCallTruncated  = errors.New("tool call response was truncated at max_tokens")
+	ErrInvalidModelOutput  = errors.New("decode structured model result")
+	ErrToolCallTruncated   = errors.New("tool call response was truncated at max_tokens")
+	ErrCompletionTruncated = errors.New("completion was truncated")
 )
 
 type TokenUsage struct {
@@ -262,7 +263,7 @@ func (c Client) completeMessages(ctx context.Context, profile config.Profile, me
 		FinishReason:     choice.FinishReason,
 	}
 	if choice.FinishReason == "length" {
-		return result, fmt.Errorf("completion was truncated")
+		return result, ErrCompletionTruncated
 	}
 	if choice.FinishReason != "stop" {
 		return result, fmt.Errorf("unexpected finish_reason %q", choice.FinishReason)
@@ -570,9 +571,6 @@ func (c Client) RunToolLoop(ctx context.Context, profile config.Profile, initial
 	messages := append([]Message(nil), initialMessages...)
 	totalCalls := 0
 	turnMaxTokens := profile.MaxOutputTokens
-	if turnMaxTokens > 2048 {
-		turnMaxTokens = 2048
-	}
 	if opts.MaxTurnTokens > 0 && opts.MaxTurnTokens < turnMaxTokens {
 		turnMaxTokens = opts.MaxTurnTokens
 	}

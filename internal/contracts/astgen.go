@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -92,6 +93,10 @@ func MaterializeAndValidateScaffold(ctx context.Context, scaffold *Scaffold, dra
 		}
 		if path.Base(path.Dir(path.Dir(clean))) == "cmd" && parsed.Name.Name != "main" {
 			return fmt.Errorf("scaffold file %q under cmd/ must declare \"package main\", got %q", clean, parsed.Name.Name)
+		}
+		// Test stubs under other names (test_game.go) would collide with the worker's tests.
+		if slices.ContainsFunc(parsed.Imports, func(imp *ast.ImportSpec) bool { return imp.Path.Value == `"testing"` }) {
+			continue
 		}
 		if err := validateImports(parsed); err != nil {
 			// Allow CleanupSource to fix missing/unused stdlib imports before failing.
@@ -369,6 +374,43 @@ func copyGoFiles(srcRoot, dstRoot string) error {
 		}
 		return os.WriteFile(dst, data, 0o600)
 	})
+}
+
+// PruneOtherStepPaths drops fs checks that name another step's directory from the
+// project root, such as cmd/tetris in a tetris/core step. The test runs inside
+// its own directory, and the worker cannot write to the other one.
+func PruneOtherStepPaths(spec *StepTestSpec, draft Draft, editablePath string) {
+	project := path.Dir(editablePath)
+	if spec == nil || project == "." || project == "workspace" {
+		return
+	}
+	pkgDir := strings.TrimPrefix(editablePath, "workspace/")
+	contains := func(dir, p string) bool { return p == dir || strings.HasPrefix(p, dir+"/") }
+	foreign := func(raw string) bool {
+		rel := normalizeSpecPath(raw, pkgDir)
+		for _, target := range []string{path.Join(editablePath, rel), path.Join(project, rel)} {
+			for _, step := range draft.Steps {
+				other := step.EditablePath
+				if !contains(other, editablePath) && !contains(editablePath, other) &&
+					(contains(other, target) || contains(target, other) && target != project) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	tests := spec.Tests[:0]
+	for _, tc := range spec.Tests {
+		if tc.Kind == "fs" {
+			tc.Dirs = slices.DeleteFunc(tc.Dirs, foreign)
+			tc.Files = slices.DeleteFunc(tc.Files, func(f FileCheck) bool { return foreign(f.Path) })
+			if len(tc.Dirs) == 0 && len(tc.Files) == 0 {
+				continue
+			}
+		}
+		tests = append(tests, tc)
+	}
+	spec.Tests = tests
 }
 
 // PruneGuessedGoChecks limits fs tests on Go files to what the scaffold already
