@@ -1,0 +1,14 @@
+{
+  "task_id": "issue-24",
+  "requirements": [
+    "Build a reverse Polish notation calculator entirely below workspace/rpn, with its CLI at go run ./workspace/rpn/cmd/rpn.",
+    "Use only the Go standard library and preserve the repository module and all existing protected files.",
+    "In package workspace/rpn/core, provide a Stack type with Push, Pop and Len methods, where Pop returns an error on an empty stack.",
+    "In package workspace/rpn/core, provide an Eval function for integer expressions using + - * and /, returning an error for division by zero, unknown tokens or malformed expressions.",
+    "The CLI takes the whole expression as one argument, so go run ./workspace/rpn/cmd/rpn \"3 4 +\" prints 7.",
+    "The CLI supports --help and exits with a non-zero status for unknown flags or invalid expressions.",
+    "Document usage with one example in workspace/rpn/README.md.",
+    "Add Go tests for stack underflow, each operator, division by zero and invalid tokens."
+  ],
+  "source_revision": "b7c0dc85f115b2beb1f8100928f5fe6afacc5672"
+}
