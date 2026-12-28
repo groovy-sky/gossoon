@@ -46,6 +46,20 @@ func TestRenderStepTestFSNormalizesPathsAndValidates(t *testing.T) {
 	}
 }
 
+func TestRenderStepTestCLIStripsShellQuotes(t *testing.T) {
+	got, err := RenderStepTest(StepTestSpec{SchemaVersion: 1, Summary: "eval", Tests: []TestCaseSpec{{
+		Name: "TestCLI", Kind: "cli",
+		CLICases: []CLICaseSpec{{Name: "eval", Args: []string{`"3 4 +"`, `'*'`, `say "hi"`, `"a" "b"`}}},
+	}}}, "workspace/rpn/cmd/rpn/step_03_test.go", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `exec.Command("go", "run", ".", "3 4 +", "*", "say \"hi\"", "\"a\" \"b\"")`
+	if !strings.Contains(got, want) {
+		t.Fatalf("rendered test missing %s:\n%s", want, got)
+	}
+}
+
 func TestRenderStepTestCLIEnforcesMainPackageAndOsExec(t *testing.T) {
 	spec := StepTestSpec{
 		SchemaVersion: 1,

@@ -354,31 +354,9 @@ func TestScaffoldOwnershipAndEditableGoOutline(t *testing.T) {
 	if len(mat2) != 1 || mat2[0] != "workspace/tetris/core/board.go" {
 		t.Fatalf("step 2 materialized = %v, want [workspace/tetris/core/board.go]", mat2)
 	}
-
-	// Write a frozen test file and verify formatEditableGoOutline includes board.go but skips the frozen test.
-	frozenPath := "workspace/tetris/core/step_02_test.go"
-	if err := os.WriteFile(filepath.Join(candidate, filepath.FromSlash(frozenPath)), []byte("package core\n\nimport \"testing\"\n\nfunc TestFrozen(t *testing.T) {}\n"), 0o444); err != nil {
-		t.Fatal(err)
-	}
-	outline := formatEditableGoOutline(candidate, step2, map[string]string{frozenPath: "frozen"})
-	for _, want := range []string{"tetris/core/board.go (package core)", "type Board struct", "func NewBoard"} {
-		if !strings.Contains(outline, want) {
-			t.Fatalf("outline missing %q:\n%s", want, outline)
-		}
-	}
-	if strings.Contains(outline, "TestFrozen") || strings.Contains(outline, "step_02_test.go") {
-		t.Fatalf("outline should exclude frozen acceptance test:\n%s", outline)
-	}
 }
 
 func TestLightweightTestsAndExecutorGuardrails(t *testing.T) {
-	// 1. Executor tool list omits redundant go_check and go_cleanup.
-	for _, tool := range defaultRoleMCPTools("executor") {
-		if tool == "go_check" || tool == "go_cleanup" {
-			t.Fatalf("executor tool list should omit redundant %q", tool)
-		}
-	}
-
 	// 2. go_test_func runs full package on *_StepNN or empty test_name, and mounts optional GOCACHE.
 	cacheDir := t.TempDir()
 	args, err := buildGoTestFuncDockerArgs("1000:1000", "candidate", "ghcr.io/groovy-sky/gossoon-verifier:latest", "tetris/core", "TestCore_Step02", cacheDir)
@@ -981,6 +959,14 @@ func TestExecutorKeepsDeclarationsFromEarlierSteps(t *testing.T) {
 	if !strings.Contains(tests, "func TestEval(") || !strings.Contains(tests, "func TestStack(") {
 		t.Errorf("core_test.go should hold both tests:\n%s", tests)
 	}
+
+	// Writing the same file again must not count as a fix.
+	same, _ := json.Marshal(map[string]any{"path": "rpn/core.go", "content": code})
+	_, err = executor.ExecuteTool(context.Background(), "coreutils_write_file", string(same))
+	if err == nil || !strings.Contains(err.Error(), "changed nothing") {
+		t.Fatalf("expected unchanged write to be rejected, got %v", err)
+	}
+	write("rpn/core.go", strings.Replace(code, "return 0 }", "return 1 }", 1))
 }
 
 func TestExecutorReplacesStubMethodsButKeepsStubTypes(t *testing.T) {
@@ -1523,20 +1509,7 @@ func TestStepTestFileName(t *testing.T) {
 	}
 }
 
-func TestExecutorOmitsEditFileAndWriteFileRejectsDuplicateDecls(t *testing.T) {
-	hasRM := false
-	for _, tool := range defaultRoleMCPTools("executor") {
-		if tool == "edit_file" {
-			t.Fatal("executor tool list should not expose edit_file")
-		}
-		if tool == "rm" {
-			hasRM = true
-		}
-	}
-	if !hasRM {
-		t.Fatal("executor tool list should expose rm")
-	}
-
+func TestWriteFileRejectsDuplicateDecls(t *testing.T) {
 	ws := t.TempDir()
 	pkgDir := filepath.Join(ws, "tetris", "game")
 	if err := os.MkdirAll(pkgDir, 0o755); err != nil {

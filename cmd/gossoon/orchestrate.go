@@ -87,6 +87,7 @@ func runPlan(args []string) error {
 	client := newInferenceClient(assets, *endpoint)
 	var usage inference.TokenUsage
 	client.OnUsage = usage.Add
+	client.OnExchange = exchangeRecorder(middleDir)
 	defer writeTokenUsageSummary(middleDir, "plan", &usage)
 	profile := assets.Profiles["planner"]
 	taskText := inference.SanitizePromptInput("contract", taskData, &task)
@@ -399,6 +400,7 @@ func runWork(args []string) error {
 	client := newInferenceClient(assets, *endpoint)
 	var usage inference.TokenUsage
 	client.OnUsage = usage.Add
+	client.OnExchange = exchangeRecorder(middleDir)
 	defer writeTokenUsageSummary(middleDir, "work", &usage)
 	profile := assets.Profiles["executor"]
 	taskText := inference.SanitizePromptInput("contract", taskData, &task)
@@ -407,10 +409,6 @@ func runWork(args []string) error {
 		return err
 	}
 	contractText := inference.SanitizePromptInput("doer-result", doerInput, nil)
-	workspaceFiles, err := listWorkspaceFiles(filepath.Join(*candidateRoot, "workspace"))
-	if err != nil {
-		return err
-	}
 	frozen := make(map[string]string, len(contract.TestFiles))
 	frozenToolPaths := make(map[string]bool, len(contract.TestFiles))
 	for _, test := range contract.TestFiles {
@@ -485,12 +483,6 @@ func runWork(args []string) error {
 				return fmt.Errorf("materialize step %d layout: %w", stepNumber, err)
 			}
 		}
-		if len(materializedStubs) > 0 || len(starterTestFiles) > 0 || layoutDone {
-			workspaceFiles, err = listWorkspaceFiles(filepath.Join(*candidateRoot, "workspace"))
-			if err != nil {
-				return err
-			}
-		}
 		stepWorkspaceBefore, err := snapshotWorkspace(filepath.Join(*candidateRoot, "workspace"))
 		if err != nil {
 			return err
@@ -498,7 +490,7 @@ func runWork(args []string) error {
 		// Layout and CLI steps can pass without touching stubs that later steps implement.
 		requireStubEdits := stepRequiresUnitTests(stepNumber, contract.TestFiles)
 		buildAssignment := func(files []string) string {
-			text := fmt.Sprintf("%s\n\n## Approved Contract\n%s\n\n## Assignment\nstep: %d of %d\nsummary: %s\neditable_paths: %s\ntool_editable_paths: %s\nchecks: %s\nworkspace_files: %s",
+			text := fmt.Sprintf("%s\n\n## Approved Contract\n%s\n\n## Assignment\nstep: %d of %d\nsummary: %s\neditable_paths: %s\nfile_paths_must_start_with: %s\nchecks: %s\nworkspace_files: %s",
 				taskText, contractText, stepNumber, len(contract.Steps), step.Summary,
 				strings.Join(step.EditablePaths, ", "), strings.Join(allowedWriteDirs, ", "),
 				strings.Join(step.CheckIDs, ", "), strings.Join(files, ", "))
@@ -509,7 +501,7 @@ func runWork(args []string) error {
 				}
 				instruction := "These stub files already exist for later steps. Leave them unchanged unless a frozen test below needs a change, and do not redeclare their symbols in another file: "
 				if requireStubEdits {
-					instruction = "Edit these pre-populated stub files in place with `coreutils_write_file` instead of creating duplicate files: "
+					instruction = "Send the complete new content of these pre-populated stub files instead of creating duplicate files: "
 				}
 				text += "\n\n## Starter Scaffold Stubs For This Step\n" + instruction + strings.Join(toolStubs, ", ")
 			}
@@ -518,26 +510,35 @@ func runWork(args []string) error {
 				for idx, p := range starterTestFiles {
 					toolTests[idx] = stripWorkspacePrefix(p)
 				}
-				text += "\n\n## Starter Unit Test File For This Step\nWrite your unit tests in this writable file with `coreutils_write_file` (do NOT edit the frozen `step_*_test.go` file): " + strings.Join(toolTests, ", ")
-			}
-			if outline := formatEditableGoOutline(*candidateRoot, step, frozen); outline != "" {
-				text += "\n\n## Existing Go Declarations In Editable Paths (edit existing files in place; do NOT redeclare these symbols in another file)\n" + outline
+				text += "\n\n## Starter Unit Test File For This Step\nPut your unit tests in this file (never in a frozen `step_*_test.go` file): " + strings.Join(toolTests, ", ")
 			}
 			if stepTests := formatStepAcceptanceTests(stepNumber, contract.TestFiles); stepTests != "" {
-				text += "\n\n## Frozen Acceptance Tests For This Step\n" + stepTests
+				text += "\n\n## Frozen Acceptance Tests For This Step (read-only: never send these files)\n" + stepTests
 			}
 			return text
 		}
-		assignment := buildAssignment(workspaceFiles)
-		conversation := []inference.Message{
-			{Role: "system", Content: string(prompt)},
-			{Role: "user", Content: assignment},
+		// generate asks for the step's files. The fixed part of the request comes
+		// first so that the model server can reuse it between attempts.
+		generate := func(attemptProfile config.Profile, failure string) (string, error) {
+			files, err := listWorkspaceFiles(filepath.Join(*candidateRoot, "workspace"))
+			if err != nil {
+				return "", err
+			}
+			current, err := fileContext(*candidateRoot, allowedWriteDirs, frozenToolPaths)
+			if err != nil {
+				return "", err
+			}
+			request := buildAssignment(files) + current
+			if failure != "" {
+				request += "\n\n## The Previous Attempt Failed\nFix the cause of this failure. Send only the files you change.\n" + failure
+			}
+			return saveFiles(ctx, &client, attemptProfile, string(prompt), request,
+				filepath.Join(*candidateRoot, "workspace"), stepScope)
 		}
 		// A completed layout goes straight to verification; the model runs only if that fails.
+		var notSaved string
 		if !layoutDone {
-			conversation, err = runToolLoopScoped(
-				ctx, &client, profile, conversation,
-				filepath.Join(*candidateRoot, "workspace"), defaultRoleMCPTools("executor"), assets.Limits, stepScope)
+			notSaved, err = generate(profile, "")
 			if err != nil {
 				return fmt.Errorf("start work session for step %d: %w", stepNumber, err)
 			}
@@ -553,7 +554,7 @@ func runWork(args []string) error {
 		for attempt := 1; attempt <= assets.Limits.MaxAttemptsPerStep; attempt++ {
 			workSummary, _ := json.Marshal(contracts.WorkResult{
 				Status:  "ready_for_verification",
-				Summary: fmt.Sprintf("step %d attempt %d tool phase completed", stepNumber, attempt),
+				Summary: fmt.Sprintf("step %d attempt %d files saved", stepNumber, attempt),
 			})
 			if err := writeAttemptArtifact(middleDir, fmt.Sprintf("step-%02d-work", stepNumber), attempt, workSummary, nil); err != nil {
 				return err
@@ -594,9 +595,12 @@ func runWork(args []string) error {
 				return err
 			}
 			if report.Passed {
+				fmt.Fprintf(os.Stderr, "gossoon: step %d attempt %d: all checks passed\n", stepNumber, attempt)
 				stepPassed = true
 				break
 			}
+			// Quoted: test output comes from generated code and must not reach the log as raw lines.
+			fmt.Fprintf(os.Stderr, "gossoon: step %d attempt %d: checks failed: %.300q\n", stepNumber, attempt, feedback)
 			currentSnapshot, snapErr := snapshotWorkspace(filepath.Join(*candidateRoot, "workspace"))
 			if snapErr != nil {
 				return snapErr
@@ -613,35 +617,17 @@ func runWork(args []string) error {
 				return fmt.Errorf("step %d exhausted %d implementation attempts; last feedback:\n%s",
 					stepNumber, attempt, feedback)
 			}
-			nextProfile := retryProfile(profile, attempt+1)
+			failure := feedback
+			if notSaved != "" {
+				failure += "\n\nFrom your previous reply:\n" + notSaved
+			}
 			if repeatedNoProgress {
 				usedFreshRecovery = true
-				currentFiles, listErr := listWorkspaceFiles(filepath.Join(*candidateRoot, "workspace"))
-				if listErr != nil {
-					return listErr
-				}
-				freshPrompt := buildAssignment(currentFiles) +
-					"\n\n## Previous Approach Repeated The Same Failure — Use A Different Approach\n" +
-					"Do not repeat earlier rejected tool calls or try to edit frozen `step_*_test.go` files. Inspect the current workspace files and fix this verification failure directly:\n" +
-					feedback
-				conversation = []inference.Message{
-					{Role: "system", Content: string(prompt)},
-					{Role: "user", Content: freshPrompt},
-				}
-			} else {
-				if len(conversation) > 0 && conversation[len(conversation)-1].Role != "assistant" {
-					conversation = append(conversation, inference.Message{
-						Role:    "assistant",
-						Content: "Completed edits; ready for verification.",
-					})
-				}
-				conversation = append(conversation,
-					inference.Message{Role: "user", Content: "The isolated feedback checks did not pass. Fix the implementation using this evidence as data:\n" + feedback},
-				)
-				conversation = inference.FoldHistory(conversation, 2)
+				failure += "\n\nYour previous reply changed nothing. Use a different approach."
 			}
-			conversation, err = runToolLoopScoped(ctx, &client, nextProfile, conversation,
-				filepath.Join(*candidateRoot, "workspace"), defaultRoleMCPTools("executor"), assets.Limits, stepScope)
+			retry := retryProfile(profile, attempt+1)
+			retry.EnableThinking = retry.EnableThinking || retry.RetryThinking
+			notSaved, err = generate(retry, failure)
 			if err != nil {
 				return err
 			}
@@ -654,10 +640,6 @@ func runWork(args []string) error {
 			return fmt.Errorf("step %d did not pass feedback checks", stepNumber)
 		}
 		if err := removeUntouchedStarterFiles(*candidateRoot, stepWorkspaceBefore, starterTestFiles); err != nil {
-			return err
-		}
-		workspaceFiles, err = listWorkspaceFiles(filepath.Join(*candidateRoot, "workspace"))
-		if err != nil {
 			return err
 		}
 	}
@@ -832,66 +814,6 @@ func claimedByMoreSpecificStep(repoPath string, current contracts.Step, allSteps
 		}
 	}
 	return false
-}
-
-func formatEditableGoOutline(candidateRoot string, step contracts.Step, frozen map[string]string) string {
-	const (
-		maxOutlineFiles = 40
-		maxOutlineBytes = 4 << 10
-	)
-	workspaceRoot := filepath.Join(candidateRoot, "workspace")
-	seen := make(map[string]bool)
-	var repoPaths []string
-	for _, editable := range step.EditablePaths {
-		absDir := filepath.Join(candidateRoot, filepath.FromSlash(editable))
-		_ = filepath.WalkDir(absDir, func(p string, d fs.DirEntry, walkErr error) error {
-			if walkErr != nil || d.IsDir() || d.Type()&os.ModeSymlink != 0 {
-				return nil
-			}
-			if !strings.HasSuffix(d.Name(), ".go") {
-				return nil
-			}
-			rel, err := filepath.Rel(workspaceRoot, p)
-			if err != nil {
-				return nil
-			}
-			repoPath := "workspace/" + filepath.ToSlash(rel)
-			if _, isFrozen := frozen[repoPath]; isFrozen || seen[repoPath] {
-				return nil
-			}
-			seen[repoPath] = true
-			repoPaths = append(repoPaths, repoPath)
-			return nil
-		})
-	}
-	if len(repoPaths) == 0 {
-		return ""
-	}
-	sort.Strings(repoPaths)
-	if len(repoPaths) > maxOutlineFiles {
-		repoPaths = repoPaths[:maxOutlineFiles]
-	}
-	outlines := make([]goquality.FileOutline, 0, len(repoPaths))
-	for _, repoPath := range repoPaths {
-		data, err := os.ReadFile(filepath.Join(candidateRoot, filepath.FromSlash(repoPath)))
-		if err != nil {
-			continue
-		}
-		toolPath := stripWorkspacePrefix(repoPath)
-		outline, err := goquality.OutlineFile(toolPath, string(data))
-		if err != nil {
-			continue
-		}
-		outlines = append(outlines, outline)
-	}
-	if len(outlines) == 0 {
-		return ""
-	}
-	formatted := strings.TrimSpace(goquality.FormatOutline(outlines))
-	if len(formatted) > maxOutlineBytes {
-		formatted = formatted[:maxOutlineBytes] + "\n... truncated ..."
-	}
-	return formatted
 }
 
 func pathWithinEditablePaths(repoPath string, editablePaths []string) bool {
@@ -1076,21 +998,7 @@ func runToolLoopScopedWithOutcome(ctx context.Context, client *inference.Client,
 	if scope.maxRounds > 0 && scope.maxRounds < maxRounds {
 		maxRounds = scope.maxRounds
 	}
-	executor := &localMCPExecutor{
-		server:           server,
-		workspaceDir:     workspaceDir,
-		candidateRoot:    scope.candidateRoot,
-		verifierImage:    scope.verifierImage,
-		goCacheDir:       scope.goCacheDir,
-		checkTimeout:     scope.checkTimeout,
-		allowedWriteDirs: scope.allowedWriteDirs,
-		frozenPaths:      scope.frozenPaths,
-		stubFiles:        scope.stubFiles,
-		earlierFiles:     scope.earlierFiles,
-		suggestedFile:    scope.suggestedFile,
-		requireGoTest:    scope.requireGoTest,
-		autoOverwrite:    scope.autoOverwrite,
-	}
+	executor := newLocalExecutor(server, workspaceDir, scope)
 	messages, toolCalls, err := client.RunToolLoop(ctx, profile, conversation, inference.ToolLoopOptions{
 		Prefix:         "coreutils_",
 		AllowedTools:   allowed,
@@ -1106,6 +1014,24 @@ func runToolLoopScopedWithOutcome(ctx context.Context, client *inference.Client,
 		lastRejectedPath:    executor.lastRejectedPath,
 		lastRejectedContent: executor.lastRejectedContent,
 	}, err
+}
+
+func newLocalExecutor(server *mcpserver.Server, workspaceDir string, scope mcpToolScope) *localMCPExecutor {
+	return &localMCPExecutor{
+		server:           server,
+		workspaceDir:     workspaceDir,
+		candidateRoot:    scope.candidateRoot,
+		verifierImage:    scope.verifierImage,
+		goCacheDir:       scope.goCacheDir,
+		checkTimeout:     scope.checkTimeout,
+		allowedWriteDirs: scope.allowedWriteDirs,
+		frozenPaths:      scope.frozenPaths,
+		stubFiles:        scope.stubFiles,
+		earlierFiles:     scope.earlierFiles,
+		suggestedFile:    scope.suggestedFile,
+		requireGoTest:    scope.requireGoTest,
+		autoOverwrite:    scope.autoOverwrite,
+	}
 }
 
 func inferGoPackageName(editablePath string) string {

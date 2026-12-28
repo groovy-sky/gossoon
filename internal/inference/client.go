@@ -44,6 +44,20 @@ type Client struct {
 	MaxOutput    int
 	SafetyTokens int
 	OnUsage      func(TokenUsage)
+	OnExchange   func(Exchange)
+}
+
+// Exchange is one chat completion request and its raw reply, for run logs.
+type Exchange struct {
+	Request, Response []byte
+	Duration          time.Duration
+	Err               error
+}
+
+func (c Client) report(request, response []byte, started time.Time, err error) {
+	if c.OnExchange != nil {
+		c.OnExchange(Exchange{Request: request, Response: response, Duration: time.Since(started), Err: err})
+	}
 }
 
 func (c Client) recordUsage(promptTokens, completionTokens, totalTokens int) {
@@ -229,12 +243,15 @@ func (c Client) completeMessages(ctx context.Context, profile config.Profile, me
 		return StructuredResult{}, fmt.Errorf("create inference request: %w", err)
 	}
 	httpRequest.Header.Set("Content-Type", "application/json")
+	started := time.Now()
 	response, err := httpClient.Do(httpRequest)
 	if err != nil {
+		c.report(body, nil, started, err)
 		return StructuredResult{}, fmt.Errorf("call inference server: %w", err)
 	}
 	defer response.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(response.Body, int64(c.MaxOutput+1)))
+	c.report(body, data, started, err)
 	if err != nil {
 		return StructuredResult{}, fmt.Errorf("read inference response: %w", err)
 	}
@@ -638,8 +655,10 @@ func (c Client) RunToolLoop(ctx context.Context, profile config.Profile, initial
 			return nil, totalCalls, fmt.Errorf("create tool-loop request: %w", err)
 		}
 		httpRequest.Header.Set("Content-Type", "application/json")
+		started := time.Now()
 		response, err := httpClient.Do(httpRequest)
 		if err != nil {
+			c.report(body, nil, started, err)
 			if isClientTimeout(ctx, err) {
 				if timeouts++; timeouts == 1 {
 					turnMaxTokens = halvedTurnMaxTokens(turnMaxTokens)
@@ -652,6 +671,7 @@ func (c Client) RunToolLoop(ctx context.Context, profile config.Profile, initial
 		}
 		data, readErr := io.ReadAll(io.LimitReader(response.Body, int64(c.MaxOutput+1)))
 		response.Body.Close()
+		c.report(body, data, started, readErr)
 		if readErr != nil {
 			if isClientTimeout(ctx, readErr) {
 				if timeouts++; timeouts == 1 {

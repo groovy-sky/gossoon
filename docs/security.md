@@ -19,10 +19,12 @@ earlier job.
 
 ## Model filesystem boundary
 
-The model receives an in-process MCP server rooted at the candidate
+Model file access goes through an in-process MCP server rooted at the candidate
 `workspace/`. It has no direct repository or host path access. The server
 rejects absolute paths, traversal, symlinks, oversized reads/writes, and
-unsupported tool arguments.
+unsupported tool arguments. The implementation step gives the model no tools:
+the controller reads file paths from its reply and writes them through the same
+server and checks.
 
 The planner test session can write only through the bounded server, and the
 controller accepts only the one test file it names under the assigned step.

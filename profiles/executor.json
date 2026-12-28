@@ -9,5 +9,6 @@
   "max_output_tokens": 2048,
   "context_tokens": 16384,
   "enable_thinking": false,
+  "retry_thinking": true,
   "timeout_seconds": 1500
 }

@@ -435,7 +435,7 @@ case "$*" in
     printf '%s\n' '{"sha":"1234567890abcdef1234567890abcdef12345678","gguf":{"chat_template":"test template"}}'
     ;;
   *"/tree/"*)
-    printf '%s\n' '[{"path":"Qwen3-14B-Q4_K_M.gguf","lfs":{"oid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","size":123456}}]'
+    printf '%s\n' '[{"path":"Qwen3.5-9B-Q4_K_M.gguf","lfs":{"oid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","size":123456}}]'
     ;;
   *"--head"*)
     printf 'HTTP/2 200\r\nContent-Length: 123456\r\n'
@@ -446,39 +446,60 @@ case "$*" in
     ;;
 esac
 `)
-	outputPath := filepath.Join(t.TempDir(), "output")
-	cmd := exec.Command("bash", "-e", "-c", match[1])
-	cmd.Dir = root
-	cmd.Env = append(os.Environ(),
-		"PATH="+bin+":"+os.Getenv("PATH"),
-		"LOCK=models/qwen.lock.json",
-		"RUNTIME=ghcr.io/groovy-sky/gossoon-runtime:latest",
-		"MODEL=qwen",
-		"GITHUB_OUTPUT="+outputPath,
-	)
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("resolver failed: %v: %s", err, output)
+	// A lock with a draft model keeps that path covered; the Qwen lock has none.
+	draftLock := `{"schema_version":1,"gguf_repository":"Qwen/Qwen3-14B-GGUF","gguf_revision":"latest",` +
+		`"filename":"Qwen3.5-9B-Q4_K_M.gguf","chat_template_revision":"latest",` +
+		`"draft_gguf_repository":"Qwen/Qwen3-0.6B-GGUF","draft_filename":"Qwen3-0.6B-Q8_0.gguf"}`
+	draftRoot := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(draftRoot, "models"), 0o700); err != nil {
+		t.Fatal(err)
 	}
-	got := read(t, outputPath)
-	for _, want := range []string{
+	if err := os.WriteFile(filepath.Join(draftRoot, "models", "qwen.lock.json"), []byte(draftLock), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	resolved := []string{
 		"revision=1234567890abcdef1234567890abcdef12345678",
 		"revision_short=1234567890ab",
-		"filename=Qwen3-14B-Q4_K_M.gguf",
+		"filename=Qwen3.5-9B-Q4_K_M.gguf",
 		"model_sha256=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 		"model_size=123456",
-		"draft_repository=Qwen/Qwen3-0.6B-GGUF",
-		"draft_revision=fedcba0987654321fedcba0987654321fedcba09",
-		"draft_filename=Qwen3-0.6B-Q8_0.gguf",
-		"draft_sha256=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-		"draft_size=654321",
-	} {
-		if !strings.Contains(got, want+"\n") {
-			t.Errorf("resolver output missing %q:\n%s", want, got)
-		}
 	}
-	if !regexp.MustCompile(`(?m)^chat_template_sha256=[0-9a-f]{64}$`).MatchString(got) {
-		t.Errorf("resolver output has no template hash:\n%s", got)
+	for _, tc := range []struct {
+		dir   string
+		draft []string
+	}{
+		{root, []string{"draft_repository=", "draft_filename=", "draft_sha256="}},
+		{draftRoot, []string{
+			"draft_repository=Qwen/Qwen3-0.6B-GGUF",
+			"draft_revision=fedcba0987654321fedcba0987654321fedcba09",
+			"draft_filename=Qwen3-0.6B-Q8_0.gguf",
+			"draft_sha256=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+			"draft_size=654321",
+		}},
+	} {
+		outputPath := filepath.Join(t.TempDir(), "output")
+		cmd := exec.Command("bash", "-e", "-c", match[1])
+		cmd.Dir = tc.dir
+		cmd.Env = append(os.Environ(),
+			"PATH="+bin+":"+os.Getenv("PATH"),
+			"LOCK=models/qwen.lock.json",
+			"RUNTIME=ghcr.io/groovy-sky/gossoon-runtime:latest",
+			"MODEL=qwen",
+			"GITHUB_OUTPUT="+outputPath,
+		)
+		output, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("resolver failed: %v: %s", err, output)
+		}
+		got := read(t, outputPath)
+		for _, want := range append(tc.draft, resolved...) {
+			if !strings.Contains(got, want+"\n") {
+				t.Errorf("resolver output missing %q:\n%s", want, got)
+			}
+		}
+		if !regexp.MustCompile(`(?m)^chat_template_sha256=[0-9a-f]{64}$`).MatchString(got) {
+			t.Errorf("resolver output has no template hash:\n%s", got)
+		}
 	}
 }
 

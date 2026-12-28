@@ -89,6 +89,13 @@ There is no automatic label handoff between agent steps.
 Failed model attempts are uploaded in `proposal-debug`, including each raw
 draft/test/work result and feedback evidence.
 
+## What the model did
+
+Every request and reply is saved in the `proposal` artifact
+(`proposal-debug` when the run fails) under `runs/<guid>/model/` as
+`NNN-prompt.txt` and `NNN-reply.txt`. The `infer` log prints one line per reply
+with its token counts, duration, and finish reason.
+
 ## Diagnosing slow runs
 
 The `infer` job prints a `resources` line every minute and saves them in

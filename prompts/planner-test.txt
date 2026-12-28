@@ -16,7 +16,8 @@ Choose the appropriate deterministic test `kind` for each test in `tests`
    `cmd/<app>`), for CLI commands, `--help`, unknown flag validation, or exit
    status checks. Provide `cli_cases` with `name`, `args`, optional
    `want_nonzero_exit` (boolean), and optional `want_contains` substrings.
-   Never include interactive commands that wait for TTY input.
+   Never include interactive commands that wait for TTY input. `args` go to the
+   program without a shell, so never wrap them in shell quotes.
 3. `kind: "pkg"` — DEFAULT for Go package implementation steps (core logic,
    data structures, rendering, rules, etc.). Instead of guessing unimplemented
    internal struct fields or constructor signatures, specify:

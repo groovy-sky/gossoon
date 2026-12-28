@@ -1,0 +1,130 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/groovy-sky/gossoon/internal/config"
+	"github.com/groovy-sky/gossoon/internal/inference"
+)
+
+func TestParseFileBlocks(t *testing.T) {
+	reply := strings.Join([]string{
+		"Here are the files.",
+		"### rpn/core/core.go", "```go", "package core", "```",
+		"**`core_test.go`**:", "", "```", "package core", "```",
+		"```go", "// File: rpn/core/eval.go", "package core", "```",
+		"```go rpn/core/stack.go", "package core", "```",
+		"### rpn/README.md", "~~~~", "Run it:", "```bash", "go run .", "```", "~~~~",
+		"### rpn/dirs/.gitkeep", "```", "```",
+		// Ignored: a fragment, a command, and a block without a path.
+		"The bug in core.go is here:", "```go", "return 0", "```",
+		"Then test core_test.go:", "```bash", "go test ./...", "```",
+		"```go", "package core", "```",
+	}, "\n")
+	got, cut := parseFileBlocks(reply)
+	want := []fileBlock{
+		{"rpn/core/core.go", "package core\n"},
+		{"core_test.go", "package core\n"},
+		{"rpn/core/eval.go", "// File: rpn/core/eval.go\npackage core\n"},
+		{"rpn/core/stack.go", "package core\n"},
+		{"rpn/README.md", "Run it:\n```bash\ngo run .\n```\n"},
+		{"rpn/dirs/.gitkeep", ""},
+	}
+	if cut || !reflect.DeepEqual(got, want) {
+		t.Fatalf("cut=%v got %q", cut, got)
+	}
+	if got, cut := parseFileBlocks("### a.go\n```go\npackage a\n"); !cut || got != nil {
+		t.Fatalf("unterminated block: cut=%v got %q", cut, got)
+	}
+}
+
+func TestSaveFilesWritesBlocksAndRecordsReply(t *testing.T) {
+	reply := "### core.go\n```go\npackage core\n\nfunc Eval() int {\n\treturn 1\n}\n```\n" +
+		"### rpn/core/step_test.go\n```go\npackage core\n```\n"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/apply-template":
+			_ = json.NewEncoder(w).Encode(map[string]any{"prompt": "p"})
+		case "/tokenize":
+			_ = json.NewEncoder(w).Encode(map[string]any{"tokens": []int{1}})
+		default:
+			_ = json.NewEncoder(w).Encode(modelResponse(reply, "stop", nil))
+		}
+	}))
+	defer server.Close()
+
+	dir := t.TempDir()
+	workspace := filepath.Join(dir, "workspace")
+	if err := os.MkdirAll(filepath.Join(workspace, "rpn", "core"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	client := inference.Client{Endpoint: server.URL, MaxInput: 1 << 20, MaxOutput: 1 << 20, OnExchange: exchangeRecorder(dir)}
+	profile := config.Profile{MaxOutputTokens: 100, ContextTokens: 4096, TimeoutSeconds: 5}
+	notes, err := saveFiles(context.Background(), &client, profile, "system", "request", workspace, mcpToolScope{
+		allowedWriteDirs: []string{"rpn/core"}, frozenPaths: map[string]bool{"rpn/core/step_test.go": true}, autoOverwrite: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(notes, "rpn/core/step_test.go was not saved") {
+		t.Fatalf("notes should report the frozen test: %q", notes)
+	}
+	if data, err := os.ReadFile(filepath.Join(workspace, "rpn", "core", "core.go")); err != nil || !strings.Contains(string(data), "return 1") {
+		t.Fatalf("core.go not saved: %v %q", err, data)
+	}
+	recorded, err := os.ReadFile(filepath.Join(dir, "model", "001-reply.txt"))
+	if err != nil || string(recorded) != reply {
+		t.Fatalf("reply not recorded: %v %q", err, recorded)
+	}
+}
+
+func TestSaveFilesThinkingGetsMoreRoomAndIgnoresDrafts(t *testing.T) {
+	reply := "```go core.go\npackage draft\n```\n</think>\n```go core.go\npackage core\n```\n"
+	var sent struct {
+		MaxTokens int             `json:"max_tokens"`
+		Kwargs    map[string]bool `json:"chat_template_kwargs"`
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/apply-template":
+			_ = json.NewEncoder(w).Encode(map[string]any{"prompt": "p"})
+		case "/tokenize":
+			_ = json.NewEncoder(w).Encode(map[string]any{"tokens": []int{1}})
+		default:
+			_ = json.NewDecoder(r.Body).Decode(&sent)
+			_ = json.NewEncoder(w).Encode(modelResponse(reply, "stop", nil))
+		}
+	}))
+	defer server.Close()
+
+	workspace := t.TempDir()
+	client := inference.Client{Endpoint: server.URL, MaxInput: 1 << 20, MaxOutput: 1 << 20}
+	for _, tc := range []struct{ context, wantTokens int }{
+		{4096, 200},
+		{200, 100}, // no room to double the output, so no thinking
+	} {
+		profile := config.Profile{MaxOutputTokens: 100, ContextTokens: tc.context, TimeoutSeconds: 5, EnableThinking: true}
+		if _, err := saveFiles(context.Background(), &client, profile, "system", "request", workspace, mcpToolScope{
+			allowedWriteDirs: []string{"core"}, autoOverwrite: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if sent.MaxTokens != tc.wantTokens || sent.Kwargs["enable_thinking"] != (tc.wantTokens == 200) {
+			t.Fatalf("context %d: max_tokens=%d kwargs=%v", tc.context, sent.MaxTokens, sent.Kwargs)
+		}
+		if data, err := os.ReadFile(filepath.Join(workspace, "core", "core.go")); err != nil || string(data) != "package core\n" {
+			t.Fatalf("core.go = %q err=%v", data, err)
+		}
+		if err := os.Remove(filepath.Join(workspace, "core", "core.go")); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

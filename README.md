@@ -5,11 +5,10 @@ Go controller owns planning state, contract assembly, proposal boundaries, and
 persistence. The model writes files in a bounded workspace; it does not embed
 source code or acceptance-test files in a contract response.
 
-One model, Qwen3-14B, is used for two roles. Planner and implementation
-work always run in fresh conversations. `plan` first creates a small JSON draft,
-then opens one isolated test-writing session per step. `work` opens one
-implementation session per step and feeds networkless verifier output back into
-that step's session.
+One model, Qwen3.5-9B, is used for two roles. `plan` creates a small JSON draft,
+a compiling Go scaffold, and one test specification per step. `work` sends one
+request per attempt for each step and feeds networkless verifier output into the
+next one. Thinking is off, except on retries after a failed attempt.
 
 ## Commands
 
@@ -44,8 +43,9 @@ branch remains authoritative.
 ## Trust boundary
 
 - `workspace/` is the only model-editable tree.
-- Model sessions return small JSON records and write source or tests through
-  the bounded `coreutils_*` MCP server.
+- Planning sessions return small JSON records. Implementation replies are whole
+  files in code blocks, which the controller saves through the bounded
+  `coreutils_*` MCP server; the model is given no tools.
 - Step IDs, test IDs, check IDs, requirement mappings, and contract assembly
   are controller-owned.
 - In-job checks are disposable feedback in `--network=none` verifier

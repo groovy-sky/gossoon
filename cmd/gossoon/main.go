@@ -297,17 +297,6 @@ func runValidateContract(args []string) error {
 	return err
 }
 
-func defaultRoleMCPTools(role string) []string {
-	switch role {
-	case "planner":
-		return []string{"ls", "find", "cat", "grep", "go_outline", "write_file"}
-	case "executor":
-		return []string{"ls", "find", "cat", "grep", "mkdir", "mv", "rm", "write_file", "go_outline"}
-	default:
-		return []string{"ls", "find", "cat", "grep"}
-	}
-}
-
 type cachedTestRun struct {
 	mutationSeq int
 	passed      bool
@@ -414,13 +403,18 @@ func (e *localMCPExecutor) ExecuteTool(ctx context.Context, name, rawArgs string
 		return e.executeGoTestFunc(ctx, params)
 	}
 	restoreStubs := func() {}
+	prunedStubs := false
 	if toolName == "write_file" {
 		params = e.keepEarlierDecls(params)
-		restoreStubs = e.dropStubMethods(params)
+		restoreStubs, prunedStubs = e.dropStubMethods(params)
 	}
 	normalizedParams, loggedPath, scopeErr := normalizeMCPToolParams(
 		toolName, params, e.workspaceDir, e.allowedWriteDirs, e.frozenPaths, e.suggestedFile, e.requireGoTest, e.autoOverwrite,
 	)
+	// Pruning a stub is a change even when the written file stays the same.
+	if scopeErr == nil && toolName == "write_file" && !prunedStubs {
+		scopeErr = e.rejectUnchangedWrite(normalizedParams)
+	}
 	if scopeErr != nil {
 		restoreStubs()
 		e.lastRejectErr = scopeErr
@@ -519,20 +513,44 @@ func (e *localMCPExecutor) keepEarlierDecls(params json.RawMessage) json.RawMess
 	return encoded
 }
 
+// rejectUnchangedWrite reports a write that would leave the file as it is.
+// Reporting success let the model repeat one file until its attempts ran out.
+func (e *localMCPExecutor) rejectUnchangedWrite(params json.RawMessage) error {
+	var args struct {
+		Path    string `json:"path"`
+		Content string `json:"content"`
+		Append  bool   `json:"append"`
+	}
+	if e.requireGoTest || e.workspaceDir == "" || json.Unmarshal(params, &args) != nil || args.Append {
+		return nil
+	}
+	target := path.Clean(stripWorkspacePrefix(strings.TrimSpace(args.Path)))
+	if !filepath.IsLocal(target) {
+		return nil
+	}
+	current, err := os.ReadFile(filepath.Join(e.workspaceDir, filepath.FromSlash(target)))
+	if err != nil || string(current) != args.Content {
+		return nil
+	}
+	return fmt.Errorf("write_file changed nothing: the content is identical to the current %q. "+
+		"Writing it again cannot fix a failing check; change the code that causes the failure", target)
+}
+
 // dropStubMethods removes from untouched scaffold stubs the methods that a write
 // to another file in the same package declares, so the model's version replaces
-// the placeholder. The returned function undoes this if the write is rejected.
-func (e *localMCPExecutor) dropStubMethods(params json.RawMessage) func() {
+// the placeholder. It reports whether it changed a stub, and returns a function
+// that undoes this if the write is rejected.
+func (e *localMCPExecutor) dropStubMethods(params json.RawMessage) (func(), bool) {
 	var args struct {
 		Path    string `json:"path"`
 		Content string `json:"content"`
 	}
 	if json.Unmarshal(params, &args) != nil || e.workspaceDir == "" {
-		return func() {}
+		return func() {}, false
 	}
 	target := path.Clean(stripWorkspacePrefix(strings.TrimSpace(args.Path)))
 	if !strings.HasSuffix(target, ".go") || strings.HasSuffix(target, "_test.go") {
-		return func() {}
+		return func() {}, false
 	}
 	if repaired, ok := goquality.RepairMissingParens(args.Content); ok {
 		args.Content = repaired
@@ -563,7 +581,7 @@ func (e *localMCPExecutor) dropStubMethods(params json.RawMessage) func() {
 			}
 			e.stubFiles[stub] = original
 		}
-	}
+	}, len(previous) > 0
 }
 
 func normalizeMCPToolParams(

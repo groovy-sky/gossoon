@@ -60,7 +60,9 @@ type Profile struct {
 	MaxOutputTokens int     `json:"max_output_tokens"`
 	ContextTokens   int     `json:"context_tokens"`
 	EnableThinking  bool    `json:"enable_thinking"`
-	TimeoutSeconds  int     `json:"timeout_seconds"`
+	// RetryThinking turns thinking on once a step's first attempt has failed.
+	RetryThinking  bool `json:"retry_thinking,omitempty"`
+	TimeoutSeconds int  `json:"timeout_seconds"`
 }
 
 func (p ToolPolicy) Enabled(name string) bool {

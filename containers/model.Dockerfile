@@ -72,6 +72,9 @@ args=(
   "--batch-size" "1024"
   "--ubatch-size" "512"
   "--cache-reuse" "256"
+  # Caps thinking, which only retries turn on, so a CPU run cannot ramble.
+  "--reasoning-budget" "2048"
+  "--reasoning-budget-message" "I have thought enough. I will answer now."
   "--mcp-servers-config" "/etc/gossoon/mcp-servers.json"
   "--allow-unauthenticated-tools"
 )

@@ -332,6 +332,15 @@ func renderFSTest(tc TestCaseSpec, pkgDir string) (string, bool, error) {
 	return b.String(), usesStrings, nil
 }
 
+// unquoteShellArg removes quotes wrapping a whole argument. The test runs the
+// program without a shell, so they would become part of the value.
+func unquoteShellArg(arg string) string {
+	if len(arg) >= 2 && (arg[0] == '"' || arg[0] == '\'') && strings.IndexByte(arg[1:], arg[0]) == len(arg)-2 {
+		return arg[1 : len(arg)-1]
+	}
+	return arg
+}
+
 func renderCLITest(tc TestCaseSpec) (string, bool, error) {
 	var b strings.Builder
 	usesStrings := false
@@ -349,7 +358,7 @@ func renderCLITest(tc TestCaseSpec) (string, bool, error) {
 		cmdArgs := make([]string, 0, len(c.Args)+2)
 		cmdArgs = append(cmdArgs, strconv.Quote("run"), strconv.Quote("."))
 		for _, arg := range c.Args {
-			cmdArgs = append(cmdArgs, strconv.Quote(arg))
+			cmdArgs = append(cmdArgs, strconv.Quote(unquoteShellArg(arg)))
 		}
 		fmt.Fprintf(&b, "\tt.Run(%s, func(t *testing.T) {\n", strconv.Quote(c.Name))
 		fmt.Fprintf(&b, "\t\tcmd := exec.Command(\"go\", %s)\n", strings.Join(cmdArgs, ", "))
