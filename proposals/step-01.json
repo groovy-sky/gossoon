@@ -1,0 +1,31 @@
+{
+  "status": "ready_for_verification",
+  "summary": "implemented approved contract step 1 of 5",
+  "edits": [
+    {
+      "base_revision": "0be951f308e65da476a33a8411985bbd1ceb6f7b",
+      "file_path": "workspace/rpn/core/core.go",
+      "replacements": [
+        {
+          "old": "",
+          "new": "package core\n\nimport (\n\t\"errors\"\n)\n\ntype Stack struct {\n\titems []int\n}\n\nfunc (s *Stack) Push(item int) {\n\ts.items = append(s.items, item)\n}\n\nfunc (s *Stack) Pop() (int, error) {\n\tif len(s.items) == 0 {\n\t\treturn 0, errors.New(\"stack is empty\")\n\t}\n\titem := s.items[len(s.items)-1]\n\ts.items = s.items[:len(s.items)-1]\n\treturn item, nil\n}\n\nfunc (s *Stack) Len() int {\n\treturn len(s.items)\n}\n"
+        }
+      ]
+    },
+    {
+      "base_revision": "0be951f308e65da476a33a8411985bbd1ceb6f7b",
+      "file_path": "workspace/rpn/core/core_test.go",
+      "replacements": [
+        {
+          "old": "",
+          "new": "package core\n\nimport (\n\t\"testing\"\n)\n\nfunc TestStackPushPop(t *testing.T) {\n\tstack := \u0026Stack{}\n\n\tstack.Push(10)\n\tstack.Push(20)\n\n\tvalue, err := stack.Pop()\n\tif err != nil {\n\t\tt.Errorf(\"expected no error, got %v\", err)\n\t}\n\tif value != 20 {\n\t\tt.Errorf(\"expected 20, got %d\", value)\n\t}\n\n\tvalue, err = stack.Pop()\n\tif err != nil {\n\t\tt.Errorf(\"expected no error, got %v\", err)\n\t}\n\tif value != 10 {\n\t\tt.Errorf(\"expected 10, got %d\", value)\n\t}\n\n\t_, err = stack.Pop()\n\tif err == nil {\n\t\tt.Error(\"expected error on empty stack, got none\")\n\t}\n}\n\nfunc TestStackLen(t *testing.T) {\n\tstack := \u0026Stack{}\n\n\tstack.Push(10)\n\tif stack.Len() != 1 {\n\t\tt.Errorf(\"expected length 1, got %d\", stack.Len())\n\t}\n\n\tstack.Push(20)\n\tif stack.Len() != 2 {\n\t\tt.Errorf(\"expected length 2, got %d\", stack.Len())\n\t}\n\n\tstack.Pop()\n\tif stack.Len() != 1 {\n\t\tt.Errorf(\"expected length 1, got %d\", stack.Len())\n\t}\n}\n"
+        }
+      ]
+    }
+  ],
+  "check_ids": [
+    "go-test",
+    "go-vet",
+    "module-tidy-check"
+  ]
+}
