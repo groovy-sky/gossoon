@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "steps": [
+    {
+      "summary": "Create the core package with Stack type and methods.",
+      "editable_path": "workspace/rpn/core",
+      "requirement_ids": [
+        "R1",
+        "R2",
+        "R3"
+      ]
+    },
+    {
+      "summary": "Implement Eval function for reverse Polish notation expressions.",
+      "editable_path": "workspace/rpn/core",
+      "requirement_ids": [
+        "R1",
+        "R2",
+        "R4"
+      ]
+    },
+    {
+      "summary": "Create CLI application with flag parsing and expression evaluation.",
+      "editable_path": "workspace/rpn/cmd/rpn",
+      "requirement_ids": [
+        "R1",
+        "R2",
+        "R5",
+        "R6"
+      ]
+    },
+    {
+      "summary": "Write Go tests for stack underflow, operators, division by zero, and invalid tokens.",
+      "editable_path": "workspace/rpn/core",
+      "requirement_ids": [
+        "R1",
+        "R2",
+        "R8"
+      ]
+    },
+    {
+      "summary": "Document usage with one example in README.md.",
+      "editable_path": "workspace/rpn",
+      "requirement_ids": [
+        "R7"
+      ]
+    }
+  ]
+}
