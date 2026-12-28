@@ -89,6 +89,19 @@ There is no automatic label handoff between agent steps.
 Failed model attempts are uploaded in `proposal-debug`, including each raw
 draft/test/work result and feedback evidence.
 
+## Diagnosing slow runs
+
+The `infer` job prints a `resources` line every minute and saves them in
+`resource-usage.log`, next to `model-server.log`, in the `proposal` artifact
+(`proposal-debug` when the run fails). Compare a slow run with a fast one:
+
+- `mem_avail_mb` near zero, rising `major_faults`, `psi_mem` or `psi_io`: the
+  model no longer fits in memory and is being re-read from disk.
+- `steal_pct` above zero, or a different `cpu` in the first line: the runner
+  itself is slower.
+- `model_cpu` well below 100% per thread while `psi_cpu` is high: other
+  processes, such as Go builds, are competing for cores.
+
 ## Local validation
 
 ```sh

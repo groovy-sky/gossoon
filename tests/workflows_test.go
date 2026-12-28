@@ -14,7 +14,9 @@ import (
 	"regexp"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/groovy-sky/gossoon/internal/mcpproto"
 	"github.com/groovy-sky/gossoon/internal/mcpserver"
@@ -155,6 +157,46 @@ exit "${FAKE_CURL_EXIT:-0}"
 	for _, required := range []string{"exited before becoming healthy", "model startup diagnostic"} {
 		if !strings.Contains(output, required) {
 			t.Errorf("exit output missing %q: %s", required, output)
+		}
+	}
+}
+
+func TestResourceLoggerScript(t *testing.T) {
+	root := repositoryRoot(t)
+	bin := t.TempDir()
+	writeExecutable(t, filepath.Join(bin, "docker"), `#!/usr/bin/env bash
+case "$1" in
+  logs)
+    printf 'prompt processing, n_tokens = 1024, progress = 0.28, t = 116.68 s / 8.78 tokens per second\n'
+    printf 'n_gen =    100, tg =   1.57 t/s, tg_3s =   1.59 t/s\n'
+    ;;
+  stats) printf '9.5GiB / 15.6GiB 398.00%%\n' ;;
+esac
+`)
+	out := filepath.Join(t.TempDir(), "artifacts", "resource-usage.log")
+	cmd := exec.Command("bash", filepath.Join(root, "scripts", "log-resources.sh"), "model-container", out, "0.1")
+	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	var data []byte
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		data, _ = os.ReadFile(out)
+		if bytes.Count(data, []byte("\n")) >= 2 {
+			break
+		}
+	}
+	// The workflow stops the logger with TERM; it must exit cleanly.
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("logger exit: %v", err)
+	}
+	for _, want := range []string{"mem_total_mb=", "mem_avail_mb=", "major_faults=", "steal_pct=",
+		"model_mem=9.5GiB model_cpu=398.00%", "read_tps=8.78 write_tps=1.57"} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("resource log missing %q:\n%s", want, data)
 		}
 	}
 }
@@ -602,7 +644,7 @@ func TestModelImagesUsePinnedSources(t *testing.T) {
 	root := repositoryRoot(t)
 	model := read(t, filepath.Join(root, "containers", "model.Dockerfile"))
 	for _, required := range []string{
-		`"--ctx-size"`, `"32768"`, `"--cache-ram"`,
+		`"--ctx-size"`, `"16384"`, `"--cache-ram"`,
 		`"--flash-attn"`, `"on"`,
 		`"--cache-type-k"`, `"q8_0"`,
 		`"--cache-type-v"`, `"q8_0"`,

@@ -940,6 +940,49 @@ func TestAppendFeedbackBoundsModelVisibleDiagnostics(t *testing.T) {
 	}
 }
 
+func TestExecutorKeepsDeclarationsFromEarlierSteps(t *testing.T) {
+	workspace := t.TempDir()
+	srv, err := mcpserver.New(workspace, mcpserver.DefaultLimits(), log.New(io.Discard, "", 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(workspace, "rpn"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	earlier := map[string]string{
+		"rpn/core.go":      "package rpn\n\nimport \"errors\"\n\n// Stack holds operands.\ntype Stack struct{ items []int }\n\n// Pop takes the top item.\nfunc (s *Stack) Pop() (int, error) {\n\treturn 0, errors.New(\"empty\")\n}\n\nfunc helper() {}\n",
+		"rpn/core_test.go": "package rpn\n\nimport \"testing\"\n\nfunc TestStack(t *testing.T) { t.Log(Stack{}) }\n",
+	}
+	executor := &localMCPExecutor{server: srv, workspaceDir: workspace, autoOverwrite: true, earlierFiles: earlier}
+	write := func(name, content string) string {
+		t.Helper()
+		args, _ := json.Marshal(map[string]any{"path": name, "content": content})
+		if _, err := executor.ExecuteTool(context.Background(), "coreutils_write_file", string(args)); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(filepath.Join(workspace, filepath.FromSlash(name)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+
+	// Each rewrite drops what the previous step built.
+	code := write("rpn/core.go", "package rpn\n\nfunc Eval() int { return 0 }\n")
+	for _, want := range []string{"func Eval()", "type Stack struct", "func (s *Stack) Pop()", `"errors"`} {
+		if !strings.Contains(code, want) {
+			t.Errorf("core.go missing %q:\n%s", want, code)
+		}
+	}
+	if strings.Contains(code, "helper") {
+		t.Errorf("unexported helper should stay removed:\n%s", code)
+	}
+	tests := write("rpn/core_test.go", "package rpn\n\nimport \"testing\"\n\nfunc TestEval(t *testing.T) { t.Log(Eval()) }\n")
+	if !strings.Contains(tests, "func TestEval(") || !strings.Contains(tests, "func TestStack(") {
+		t.Errorf("core_test.go should hold both tests:\n%s", tests)
+	}
+}
+
 func TestExecutorReplacesStubMethodsButKeepsStubTypes(t *testing.T) {
 	workspace := t.TempDir()
 	srv, err := mcpserver.New(workspace, mcpserver.DefaultLimits(), log.New(io.Discard, "", 0))

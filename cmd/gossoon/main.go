@@ -334,6 +334,8 @@ type localMCPExecutor struct {
 	lastRejectedContent string
 	// stubFiles maps untouched scaffold stubs (workspace-relative) to their content.
 	stubFiles map[string]string
+	// earlierFiles maps files built by previous steps to their content at step start.
+	earlierFiles map[string]string
 }
 
 func (e *localMCPExecutor) DiscoverTools(_ context.Context, prefix string, allowed []string) ([]any, error) {
@@ -413,6 +415,7 @@ func (e *localMCPExecutor) ExecuteTool(ctx context.Context, name, rawArgs string
 	}
 	restoreStubs := func() {}
 	if toolName == "write_file" {
+		params = e.keepEarlierDecls(params)
 		restoreStubs = e.dropStubMethods(params)
 	}
 	normalizedParams, loggedPath, scopeErr := normalizeMCPToolParams(
@@ -469,6 +472,51 @@ func (e *localMCPExecutor) autoCleanGoFile(relPath string) {
 		return
 	}
 	_ = os.WriteFile(absPath, []byte(cleaned.Content), info.Mode().Perm())
+}
+
+// keepEarlierDecls adds back exported declarations and tests from previous steps
+// that a whole-file write left out.
+func (e *localMCPExecutor) keepEarlierDecls(params json.RawMessage) json.RawMessage {
+	var args map[string]any
+	if json.Unmarshal(params, &args) != nil {
+		return params
+	}
+	rawPath, _ := args["path"].(string)
+	content, _ := args["content"].(string)
+	target := path.Clean(stripWorkspacePrefix(strings.TrimSpace(rawPath)))
+	original, ok := e.earlierFiles[target]
+	if !ok {
+		return params
+	}
+	if repaired, ok := goquality.RepairMissingParens(content); ok {
+		content = repaired
+	}
+	// A declaration moved to a sibling file is not lost.
+	var elsewhere []string
+	dir := filepath.Join(e.workspaceDir, filepath.FromSlash(path.Dir(target)))
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return params
+	}
+	for _, entry := range entries {
+		if entry.Name() == path.Base(target) || !strings.HasSuffix(entry.Name(), ".go") {
+			continue
+		}
+		if data, err := os.ReadFile(filepath.Join(dir, entry.Name())); err == nil {
+			elsewhere = append(elsewhere, goquality.DeclNames(string(data))...)
+		}
+	}
+	merged, restored := goquality.RestoreDroppedDecls(original, content, elsewhere)
+	if len(restored) == 0 {
+		return params
+	}
+	args["content"] = merged
+	encoded, err := json.Marshal(args)
+	if err != nil {
+		return params
+	}
+	fmt.Fprintf(os.Stderr, "gossoon: kept %s from earlier steps in %q\n", strings.Join(restored, ", "), target)
+	return encoded
 }
 
 // dropStubMethods removes from untouched scaffold stubs the methods that a write

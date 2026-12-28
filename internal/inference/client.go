@@ -571,6 +571,9 @@ func (c Client) RunToolLoop(ctx context.Context, profile config.Profile, initial
 	messages := append([]Message(nil), initialMessages...)
 	totalCalls := 0
 	turnMaxTokens := profile.MaxOutputTokens
+	if turnMaxTokens > 2048 {
+		turnMaxTokens = 2048
+	}
 	if opts.MaxTurnTokens > 0 && opts.MaxTurnTokens < turnMaxTokens {
 		turnMaxTokens = opts.MaxTurnTokens
 	}

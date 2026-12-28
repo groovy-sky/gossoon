@@ -167,6 +167,80 @@ func FindDuplicateDecls(fset *token.FileSet, parsed *ast.File) []string {
 	return issues
 }
 
+// DeclNames lists the top-level declarations in content, with methods as
+// "Type.Method". Unparseable content has none.
+func DeclNames(content string) []string {
+	fset := token.NewFileSet()
+	parsed, err := parser.ParseFile(fset, "decls.go", content, 0)
+	if err != nil {
+		return nil
+	}
+	var names []string
+	for _, decl := range extractTopLevelDecls(fset, parsed) {
+		names = append(names, decl.name)
+	}
+	return names
+}
+
+// RestoreDroppedDecls appends to content the exported declarations and tests of
+// original that neither content nor elsewhere (the rest of the package) declare.
+// It returns the names it put back.
+func RestoreDroppedDecls(original, content string, elsewhere []string) (string, []string) {
+	fset := token.NewFileSet()
+	parsed, err := parser.ParseFile(fset, "original.go", original, parser.ParseComments)
+	newFile, newErr := parser.ParseFile(token.NewFileSet(), "new.go", content, 0)
+	if err != nil || newErr != nil || parsed.Name.Name != newFile.Name.Name {
+		return content, nil
+	}
+	declared := map[string]bool{}
+	for _, name := range append(DeclNames(content), elsewhere...) {
+		declared[name] = true
+	}
+
+	out := content
+	var restored []string
+	for _, decl := range parsed.Decls {
+		var names []string
+		var doc *ast.CommentGroup
+		switch d := decl.(type) {
+		case *ast.FuncDecl:
+			doc = d.Doc
+		case *ast.GenDecl:
+			doc = d.Doc
+		}
+		exported := false
+		for _, site := range extractTopLevelDecls(fset, &ast.File{Decls: []ast.Decl{decl}}) {
+			if declared[site.name] {
+				names = nil
+				break
+			}
+			names = append(names, site.name)
+			// Test functions are exported too.
+			exported = exported || ast.IsExported(site.name[strings.LastIndex(site.name, ".")+1:])
+		}
+		if len(names) == 0 || !exported {
+			continue
+		}
+		start := decl.Pos()
+		if doc != nil {
+			start = doc.Pos()
+		}
+		out = strings.TrimRight(out, "\n") + "\n\n" + original[fset.Position(start).Offset:fset.Position(decl.End()).Offset] + "\n"
+		restored = append(restored, names...)
+	}
+	if len(restored) == 0 {
+		return content, nil
+	}
+	if cleaned, ok := NormalizeImports("restored.go", out); ok {
+		out = cleaned
+	}
+	formatted, err := format.Source([]byte(out))
+	if err != nil {
+		return content, nil
+	}
+	return string(formatted), restored
+}
+
 // DropRedeclaredMethods removes from stub the methods that content also declares
 // in the same package. Types, functions and values are left alone, so they stay
 // in the file the scaffold put them in.

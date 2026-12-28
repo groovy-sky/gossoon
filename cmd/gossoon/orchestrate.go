@@ -456,6 +456,11 @@ func runWork(args []string) error {
 			goCacheDir:       goCacheDir,
 			checkTimeout:     time.Duration(assets.Limits.CheckTimeoutSeconds) * time.Second,
 		}
+		// Read before stubs and starter files are added: these are earlier steps' work.
+		stepScope.earlierFiles, err = readEarlierGoFiles(*candidateRoot, step.EditablePaths, frozen)
+		if err != nil {
+			return fmt.Errorf("read step %d existing files: %w", stepNumber, err)
+		}
 		materializedStubs, err := materializeStepScaffold(*candidateRoot, contract.ScaffoldFiles, step, contract.Steps, frozen)
 		if err != nil {
 			return fmt.Errorf("materialize step %d scaffold: %w", stepNumber, err)
@@ -723,6 +728,39 @@ type mcpToolScope struct {
 	goCacheDir       string
 	checkTimeout     time.Duration
 	stubFiles        map[string]string
+	earlierFiles     map[string]string
+}
+
+// readEarlierGoFiles returns the non-frozen Go files already in the editable
+// directories, keyed by workspace-relative path.
+func readEarlierGoFiles(candidateRoot string, editablePaths []string, frozen map[string]string) (map[string]string, error) {
+	files := map[string]string{}
+	for _, editable := range editablePaths {
+		err := filepath.WalkDir(filepath.Join(candidateRoot, filepath.FromSlash(editable)),
+			func(p string, d fs.DirEntry, walkErr error) error {
+				if walkErr != nil || d.IsDir() || !d.Type().IsRegular() || !strings.HasSuffix(p, ".go") {
+					return walkErr
+				}
+				rel, err := filepath.Rel(candidateRoot, p)
+				if err != nil {
+					return err
+				}
+				repoPath := filepath.ToSlash(rel)
+				if _, isFrozen := frozen[repoPath]; isFrozen {
+					return nil
+				}
+				data, err := os.ReadFile(p)
+				if err != nil {
+					return err
+				}
+				files[stripWorkspacePrefix(repoPath)] = string(data)
+				return nil
+			})
+		if err != nil {
+			return nil, err
+		}
+	}
+	return files, nil
 }
 
 func retryProfile(base config.Profile, attempt int) config.Profile {
@@ -1048,6 +1086,7 @@ func runToolLoopScopedWithOutcome(ctx context.Context, client *inference.Client,
 		allowedWriteDirs: scope.allowedWriteDirs,
 		frozenPaths:      scope.frozenPaths,
 		stubFiles:        scope.stubFiles,
+		earlierFiles:     scope.earlierFiles,
 		suggestedFile:    scope.suggestedFile,
 		requireGoTest:    scope.requireGoTest,
 		autoOverwrite:    scope.autoOverwrite,
