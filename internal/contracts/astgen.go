@@ -74,6 +74,11 @@ func MaterializeAndValidateScaffold(ctx context.Context, scaffold *Scaffold, dra
 		if strings.HasSuffix(clean, "_test.go") {
 			continue
 		}
+		// Models also list documentation here under a .go name. It has no package
+		// clause, and the scaffold only needs code.
+		if !strings.HasPrefix(file.Content, "package ") && !strings.Contains(file.Content, "\npackage ") {
+			continue
+		}
 		if seen[clean] {
 			return fmt.Errorf("duplicate scaffold file %q", clean)
 		}

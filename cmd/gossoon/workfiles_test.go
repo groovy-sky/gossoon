@@ -86,6 +86,38 @@ func TestSaveFilesWritesBlocksAndRecordsReply(t *testing.T) {
 	}
 }
 
+func TestCombineCopies(t *testing.T) {
+	workspace := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(workspace, "a"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, "a", "b.go"), []byte("package a\n\nvar ErrElsewhere = 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	full := fileBlock{"a/a.go", "package a\n\nfunc Eval() error { return ErrZero }\n\nfunc split() {}\n"}
+	fragment := fileBlock{"a/a.go", "package a\n\nvar ErrElsewhere error\n"}
+	more := fileBlock{"a/a.go", "package a\n\nvar ErrZero error\n"}
+	other := fileBlock{"a/README.md", "# a\n"}
+
+	got, repeated := combineCopies(workspace, []fileBlock{full, other, more})
+	if len(got) != 2 || got[1] != other || !reflect.DeepEqual(repeated, []string{"a/a.go"}) {
+		t.Fatalf("unexpected files: %q %q", got, repeated)
+	}
+	for _, want := range []string{"func Eval()", "func split()", "var ErrZero error"} {
+		if !strings.Contains(got[0].content, want) {
+			t.Fatalf("missing %q:\n%s", want, got[0].content)
+		}
+	}
+	// A declaration that another file of the package has is not copied back.
+	if got, _ := combineCopies(workspace, []fileBlock{full, fragment}); strings.Contains(got[0].content, "ErrElsewhere") {
+		t.Fatalf("duplicated a sibling declaration:\n%s", got[0].content)
+	}
+	revised := fileBlock{"a/a.go", "package a\n\nfunc Eval() error { return nil }\n\nfunc split() {}\n"}
+	if got, _ := combineCopies(workspace, []fileBlock{full, revised}); !reflect.DeepEqual(got, []fileBlock{revised}) {
+		t.Fatalf("a revision must win: %q", got)
+	}
+}
+
 func TestSaveFilesThinkingGetsMoreRoomAndIgnoresDrafts(t *testing.T) {
 	reply := "```go core.go\npackage draft\n```\n</think>\n```go core.go\npackage core\n```\n"
 	var sent struct {

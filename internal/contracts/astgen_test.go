@@ -131,9 +131,14 @@ func TestMaterializeScaffoldRepairsSlipsButRejectsCompileErrors(t *testing.T) {
 	scaffold := Scaffold{SchemaVersion: 1, Files: []ScaffoldFile{
 		{Path: "workspace/demo/cmd/demo/main.go", Content: "package main\n\nimport \"fmt\"\n\nfunc main() {\n\tfmt.Println(\"Usage: demo [flags]\"\n\tcore.Run()\n}\n"},
 		{Path: "workspace/demo/core/core.go", Content: "package core\n\nfunc Run() {}\n"},
+		// Documentation listed as code is dropped, not treated as a syntax error.
+		{Path: "workspace/demo/README.md/content.md.go", Content: "# Demo\n"},
 	}}
 	if err := MaterializeAndValidateScaffold(context.Background(), &scaffold, draft, t.TempDir()); err != nil {
 		t.Fatal(err)
+	}
+	if len(scaffold.Files) != 2 {
+		t.Fatalf("scaffold files = %d, want the two Go files", len(scaffold.Files))
 	}
 	if main := scaffold.Files[0].Content; !strings.Contains(main, `[flags]")`) || !strings.Contains(main, "workspace/demo/core") {
 		t.Fatalf("expected repaired paren and import:\n%s", main)

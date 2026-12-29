@@ -13,6 +13,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -182,6 +183,62 @@ func fileContext(candidateRoot string, editableDirs []string, frozen map[string]
 	return "\n\n## Current Files\n" + b.String(), nil
 }
 
+// combineCopies keeps one block for each path. A model that loses track sends a
+// file again, often as a fragment, which must not replace the complete file. The
+// copy declaring the most names wins (of equal copies, the later one), and gets
+// back the exported declarations that only the other copies have and that no
+// other file of the package declares.
+func combineCopies(workspaceDir string, files []fileBlock) (kept []fileBlock, repeated []string) {
+	declared := func(content string) int {
+		names := map[string]bool{}
+		for _, name := range goquality.DeclNames(content) {
+			names[name] = true
+		}
+		return len(names)
+	}
+	index := map[string]int{}
+	others := map[string][]string{}
+	for _, file := range files {
+		at, seen := index[file.path]
+		if !seen {
+			index[file.path] = len(kept)
+			kept = append(kept, file)
+			continue
+		}
+		if !slices.Contains(repeated, file.path) {
+			repeated = append(repeated, file.path)
+		}
+		if declared(file.content) >= declared(kept[at].content) {
+			kept[at], file = file, kept[at]
+		}
+		others[file.path] = append(others[file.path], file.content)
+	}
+	for _, name := range repeated {
+		dir := path.Dir(name)
+		siblings := map[string]string{}
+		onDisk, _ := filepath.Glob(filepath.Join(workspaceDir, filepath.FromSlash(dir), "*.go"))
+		for _, match := range onDisk {
+			if data, err := os.ReadFile(match); err == nil {
+				siblings[path.Join(dir, filepath.Base(match))] = string(data)
+			}
+		}
+		for _, file := range kept {
+			if path.Dir(file.path) == dir {
+				siblings[file.path] = file.content
+			}
+		}
+		delete(siblings, name)
+		var elsewhere []string
+		for _, content := range siblings {
+			elsewhere = append(elsewhere, goquality.DeclNames(content)...)
+		}
+		for _, other := range others[name] {
+			kept[index[name]].content, _ = goquality.RestoreDroppedDecls(other, kept[index[name]].content, elsewhere)
+		}
+	}
+	return kept, repeated
+}
+
 // isInferenceTimeoutError reports whether a model request ran out of time.
 func isInferenceTimeoutError(err error) bool {
 	var netErr net.Error
@@ -241,12 +298,21 @@ func saveFiles(ctx context.Context, client *inference.Client, profile config.Pro
 		return "", err
 	}
 	executor := newLocalExecutor(server, workspaceDir, scope)
-	for _, file := range files {
+	for i, file := range files {
 		target := stripWorkspacePrefix(strings.TrimPrefix(file.path, "./"))
 		// A bare file name means the step's only editable directory.
 		if !strings.Contains(target, "/") && len(scope.allowedWriteDirs) == 1 {
 			target = path.Join(scope.allowedWriteDirs[0], target)
 		}
+		files[i].path = target
+	}
+	files, repeated := combineCopies(workspaceDir, files)
+	for _, target := range repeated {
+		fmt.Fprintf(os.Stderr, "gossoon: reply repeated %q; combined its copies\n", target)
+		notes = append(notes, fmt.Sprintf("%s was sent more than once, so its copies were combined. Send each file once.", target))
+	}
+	for _, file := range files {
+		target := file.path
 		args, err := json.Marshal(map[string]any{"path": target, "content": file.content, "overwrite": true})
 		if err != nil {
 			return "", err

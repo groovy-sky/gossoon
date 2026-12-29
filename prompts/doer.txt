@@ -11,8 +11,9 @@ package core
 
 Send only the files you change, and keep any explanation outside the blocks to a
 sentence. A file you send replaces the old one entirely, so never leave parts
-out or write "unchanged". For a Markdown file, use `~~~~` as the outer fence. To
-create an empty directory, send an empty block for `<dir>/.gitkeep`.
+out or write "unchanged", and send each file only once. For a Markdown file, use
+`~~~~` as the outer fence. To create an empty directory, send an empty block for
+`<dir>/.gitkeep`.
 
 Only write files beneath the assigned step's editable path. Never send frozen
 `step_*_test.go` files. Use only the Go standard library. Match the exact

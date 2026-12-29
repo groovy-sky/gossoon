@@ -217,6 +217,11 @@ func TestAddLocalImports(t *testing.T) {
 	if !changed || !strings.Contains(got, `import "example.com/ws/tetris/core"`) {
 		t.Fatalf("expected core import, changed=%v:\n%s", changed, got)
 	}
+	// A sibling path without the module prefix is completed; others are left alone.
+	got, changed = add("package main\n\nimport (\n\t\"fmt\"\n\t\"tetris/core\"\n\t\"other/render\"\n)\n\nfunc main() {\n\tfmt.Println()\n\tcore.NewGame()\n\trender.Draw()\n}\n")
+	if !changed || !strings.Contains(got, `"example.com/ws/tetris/core"`) || !strings.Contains(got, `"other/render"`) {
+		t.Fatalf("expected completed core path, changed=%v:\n%s", changed, got)
+	}
 	// Another project's package, a sibling variable and a local variable are not imports.
 	source := "package main\n\nfunc main() {\n\trender.Draw()\n\t_ = settings.Name\n\tcore := struct{ X int }{}\n\t_ = core.X\n}\n"
 	if got, changed := add(source); changed {
