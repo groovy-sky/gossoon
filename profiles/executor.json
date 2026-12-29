@@ -6,9 +6,9 @@
   "top_k": 20,
   "min_p": 0.0,
   "repeat_penalty": 1.1,
-  "max_output_tokens": 2048,
+  "max_output_tokens": 4096,
   "context_tokens": 16384,
   "enable_thinking": false,
   "retry_thinking": true,
-  "timeout_seconds": 1500
+  "timeout_seconds": 2100
 }
