@@ -42,7 +42,7 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: gossoon <validate|start|plan|work|task-guid|task-from-issue|resolve-issue|transition|validate-contract|apply-proposal|materialize-acceptance|hash-tree|verify|validate-evidence|persist-initial|persist-work|list-checks>")
+		return errors.New("usage: gossoon <validate|start|plan|work|eval|task-guid|task-from-issue|resolve-issue|transition|validate-contract|apply-proposal|materialize-acceptance|hash-tree|verify|validate-evidence|persist-initial|persist-work|list-checks>")
 	}
 	switch args[0] {
 	case "validate":
@@ -53,6 +53,8 @@ func run(args []string) error {
 		return runPlan(args[1:])
 	case "work":
 		return runWork(args[1:])
+	case "eval":
+		return runEval(args[1:])
 	case "task-guid":
 		return runTaskGUID(args[1:])
 	case "task-from-issue":
@@ -317,6 +319,7 @@ type localMCPExecutor struct {
 	requireGoTest       bool
 	autoOverwrite       bool
 	mutationSeq         int
+	repairs             int
 	lastTestRuns        map[string]cachedTestRun
 	lastRejectErr       error
 	lastRejectedPath    string
@@ -404,11 +407,19 @@ func (e *localMCPExecutor) ExecuteTool(ctx context.Context, name, rawArgs string
 	}
 	restoreStubs := func() {}
 	prunedStubs := false
+	preRepairs := 0
 	if toolName == "write_file" {
+		before := params
 		params = e.keepEarlierDecls(params)
+		if !bytes.Equal(before, params) {
+			preRepairs++
+		}
 		restoreStubs, prunedStubs = e.dropStubMethods(params)
+		if prunedStubs {
+			preRepairs++
+		}
 	}
-	normalizedParams, loggedPath, scopeErr := normalizeMCPToolParams(
+	normalizedParams, loggedPath, normRepairs, scopeErr := normalizeMCPToolParamsWithRepairs(
 		toolName, params, e.workspaceDir, e.allowedWriteDirs, e.frozenPaths, e.suggestedFile, e.requireGoTest, e.autoOverwrite,
 	)
 	// Pruning a stub is a change even when the written file stays the same.
@@ -435,6 +446,7 @@ func (e *localMCPExecutor) ExecuteTool(ctx context.Context, name, rawArgs string
 		restoreStubs()
 		fmt.Fprintf(os.Stderr, "gossoon: tool %s path=%q error=%s\n", toolName, loggedPath, strings.TrimSpace(res.Text()))
 	} else {
+		e.repairs += preRepairs + normRepairs
 		switch toolName {
 		case "write_file", "edit_file", "mv", "cp", "rm", "touch", "mkdir", "go_cleanup":
 			e.mutationSeq++
@@ -589,11 +601,23 @@ func normalizeMCPToolParams(
 	allowedWriteDirs []string, frozenPaths map[string]bool,
 	suggestedFile string, requireGoTest, autoOverwrite bool,
 ) (json.RawMessage, string, error) {
+	encoded, loggedPath, _, err := normalizeMCPToolParamsWithRepairs(
+		toolName, raw, workspaceDir, allowedWriteDirs, frozenPaths, suggestedFile, requireGoTest, autoOverwrite,
+	)
+	return encoded, loggedPath, err
+}
+
+func normalizeMCPToolParamsWithRepairs(
+	toolName string, raw json.RawMessage, workspaceDir string,
+	allowedWriteDirs []string, frozenPaths map[string]bool,
+	suggestedFile string, requireGoTest, autoOverwrite bool,
+) (json.RawMessage, string, int, error) {
 	var args map[string]any
 	if err := json.Unmarshal(raw, &args); err != nil || args == nil {
-		return raw, "", nil
+		return raw, "", 0, nil
 	}
 	changed := false
+	repairs := 0
 	loggedPath := ""
 	for _, key := range []string{"path", "source", "destination"} {
 		val, ok := args[key].(string)
@@ -632,29 +656,29 @@ func normalizeMCPToolParams(
 	case "mkdir":
 		if target, ok := args["path"].(string); ok {
 			if err := checkMutatingPath(target, false); err != nil {
-				return raw, loggedPath, err
+				return raw, loggedPath, 0, err
 			}
 			if looksLikeFilePath(target) {
-				return raw, loggedPath, fmt.Errorf("mkdir path %q looks like a file path, not a directory; use coreutils_write_file to create files (parent directories are created automatically)", target)
+				return raw, loggedPath, 0, fmt.Errorf("mkdir path %q looks like a file path, not a directory; use coreutils_write_file to create files (parent directories are created automatically)", target)
 			}
 		}
 	case "touch", "rm", "edit_file", "go_cleanup":
 		if target, ok := args["path"].(string); ok {
 			if err := checkMutatingPath(target, true); err != nil {
-				return raw, loggedPath, err
+				return raw, loggedPath, 0, err
 			}
 		}
 	case "cp":
 		if target, ok := args["destination"].(string); ok {
 			if err := checkMutatingPath(target, true); err != nil {
-				return raw, loggedPath, err
+				return raw, loggedPath, 0, err
 			}
 		}
 	case "mv":
 		for _, key := range []string{"source", "destination"} {
 			if target, ok := args[key].(string); ok {
 				if err := checkMutatingPath(target, true); err != nil {
-					return raw, loggedPath, err
+					return raw, loggedPath, 0, err
 				}
 			}
 		}
@@ -668,7 +692,7 @@ func normalizeMCPToolParams(
 		}
 		if target, ok := args["path"].(string); ok && target != "" {
 			if err := checkMutatingPath(target, true); err != nil {
-				return raw, loggedPath, err
+				return raw, loggedPath, 0, err
 			}
 			clean := filepath.ToSlash(filepath.Clean(target))
 			if requireGoTest {
@@ -677,25 +701,28 @@ func normalizeMCPToolParams(
 					if suggestedFile != "" {
 						hint = fmt.Sprintf("; write the Go acceptance test to %q instead (for documentation or non-code steps, read and verify the target file with os.ReadFile)", suggestedFile)
 					}
-					return raw, loggedPath, fmt.Errorf("planner test path %q must end with _test.go%s", target, hint)
+					return raw, loggedPath, 0, fmt.Errorf("planner test path %q must end with _test.go%s", target, hint)
 				}
 				content, _ := args["content"].(string)
 				if cleaned, cleanErr := goquality.CleanupSource(clean, content); cleanErr == nil && cleaned.Changed {
 					content = cleaned.Content
 					args["content"] = content
 					changed = true
+					repairs++
 				} else if normalized, ok := contracts.NormalizeGoTestImports(clean, content); ok {
 					content = normalized
 					args["content"] = content
 					changed = true
+					repairs++
 				}
 				if normalizedPaths, ok := contracts.NormalizeGoTestPaths(clean, content); ok {
 					content = normalizedPaths
 					args["content"] = content
 					changed = true
+					repairs++
 				}
 				if err := contracts.ValidateGoTest(clean, content); err != nil {
-					return raw, loggedPath, formatGoTestRejection(target, err)
+					return raw, loggedPath, 0, formatGoTestRejection(target, err)
 				}
 			} else if strings.HasSuffix(clean, ".go") {
 				if strings.HasSuffix(clean, "_test.go") {
@@ -703,7 +730,7 @@ func normalizeMCPToolParams(
 					if parentDir == "test" || parentDir == "tests" {
 						pkgParent := path.Dir(path.Dir(clean))
 						suggested := path.Join(pkgParent, path.Base(clean))
-						return raw, loggedPath, fmt.Errorf("Go test file %q must live directly in the package directory (not in a %q subdirectory); write it to %q instead", target, parentDir, suggested)
+						return raw, loggedPath, 0, fmt.Errorf("Go test file %q must live directly in the package directory (not in a %q subdirectory); write it to %q instead", target, parentDir, suggested)
 					}
 				}
 				content, _ := args["content"].(string)
@@ -711,17 +738,18 @@ func normalizeMCPToolParams(
 					content = repaired
 					args["content"] = content
 					changed = true
+					repairs++
 				}
 				fset := token.NewFileSet()
 				parsedFile, parseErr := parser.ParseFile(fset, clean, content, parser.ParseComments)
 				if parseErr != nil {
-					return raw, loggedPath, fmt.Errorf("invalid Go source in %q: %w", target, parseErr)
+					return raw, loggedPath, 0, fmt.Errorf("invalid Go source in %q: %w", target, parseErr)
 				}
 				if !strings.HasSuffix(clean, "_test.go") {
 					for _, imp := range parsedFile.Imports {
 						if strings.Trim(imp.Path.Value, `"`) == "testing" {
 							suggested := strings.TrimSuffix(clean, ".go") + "_test.go"
-							return raw, loggedPath, fmt.Errorf("non-test Go file %q imports \"testing\"; unit tests must live in a *_test.go file (for example %q)", target, suggested)
+							return raw, loggedPath, 0, fmt.Errorf("non-test Go file %q imports \"testing\"; unit tests must live in a *_test.go file (for example %q)", target, suggested)
 						}
 					}
 				}
@@ -730,12 +758,13 @@ func normalizeMCPToolParams(
 					pkgDir = filepath.Join(workspaceDir, filepath.Dir(filepath.FromSlash(clean)))
 				}
 				if dupErr := goquality.CheckPackageDuplicateDecls(clean, content, pkgDir); dupErr != nil {
-					return raw, loggedPath, fmt.Errorf("duplicate Go declaration in %q: %w", target, dupErr)
+					return raw, loggedPath, 0, fmt.Errorf("duplicate Go declaration in %q: %w", target, dupErr)
 				}
 				if cleaned, cleanErr := goquality.CleanupSource(clean, content); cleanErr == nil && cleaned.Changed {
 					content = cleaned.Content
 					args["content"] = content
 					changed = true
+					repairs++
 				} else if formatted, fmtErr := format.Source([]byte(content)); fmtErr == nil && string(formatted) != content {
 					content = string(formatted)
 					args["content"] = content
@@ -745,6 +774,7 @@ func normalizeMCPToolParams(
 					if imported, ok := goquality.AddLocalImports(workspaceDir, clean, contracts.WorkspaceImportPrefix, content); ok {
 						args["content"] = imported
 						changed = true
+						repairs++
 					}
 				}
 			}
@@ -773,13 +803,13 @@ func normalizeMCPToolParams(
 		}
 	}
 	if !changed {
-		return raw, loggedPath, nil
+		return raw, loggedPath, repairs, nil
 	}
 	encoded, err := json.Marshal(args)
 	if err != nil {
-		return raw, loggedPath, nil
+		return raw, loggedPath, repairs, nil
 	}
-	return encoded, loggedPath, nil
+	return encoded, loggedPath, repairs, nil
 }
 
 func suggestedUnitTestPath(frozenCleanPath string) string {

@@ -1,0 +1,88 @@
+name: Evaluate models
+
+on:
+  workflow_dispatch:
+    inputs:
+      configs:
+        description: "JSON list of config IDs"
+        default: '["q35-9b-q4-base"]'
+      shards:
+        description: "JSON list of comma-separated task groups"
+        default: '["stack,roman,wordcount,semver"]'
+      samples:
+        default: "3"
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  eval:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        config: ${{ fromJSON(inputs.configs) }}
+        shard: ${{ fromJSON(inputs.shards) }}
+    env:
+      CONFIG: ${{ matrix.config }}
+      TASKS: ${{ matrix.shard }}
+      SAMPLES: ${{ inputs.samples }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@4dc6199c7b1a012772edbd06daecab0f50c9053c
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Start the model
+        run: |
+          [[ "$CONFIG" =~ ^[a-z0-9-]+$ ]]
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android
+          file="eval/configs/$CONFIG.json"
+          model=$(jq -er .model "$file")
+          short=$(jq -er --arg m "$model" '.[$m].revision[:12]' eval/models.json)
+          mapfile -t args < <(jq -r '.server_args[]? // empty' "$file")
+          docker run -d --name model --network=host \
+            "ghcr.io/$GITHUB_REPOSITORY_OWNER/gossoon-eval-model:$model-$short" "${args[@]}"
+          bash scripts/wait-for-model.sh model
+      - name: Evaluate
+        timeout-minutes: 330
+        run: |
+          go run ./cmd/gossoon eval --config "eval/configs/$CONFIG.json" \
+            --tasks "$TASKS" --samples "$SAMPLES" \
+            --verifier-image "ghcr.io/$GITHUB_REPOSITORY_OWNER/gossoon-verifier:latest" \
+            --out results/results.jsonl
+      - name: Stop model container
+        if: always()
+        run: docker rm -f model >/dev/null 2>&1 || true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: eval-${{ matrix.config }}-${{ strategy.job-index }}
+          path: results/
+
+  report:
+    needs: eval
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@4dc6199c7b1a012772edbd06daecab0f50c9053c
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          pattern: eval-*
+          path: results
+      - run: go run ./cmd/gossoon eval report results >> "$GITHUB_STEP_SUMMARY"

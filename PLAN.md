@@ -1,290 +1,365 @@
-# Implementation Plan: Go Code File Comparison MVP
+# Plan: comparing LLMs on Go code with GitHub Actions
 
-## 1. Objective
+## 1. Goal
 
-Build a dependency-free Go CLI that compares two UTF-8 code files and reports exact byte equality, Levenshtein edit distance, and normalized textual similarity.
+Answer one question with data: **which model and settings solve the most Go tasks
+on a free GitHub runner (4 vCPU, 16 GB, no GPU, 6 h per job)?**
 
-**Non-goal:** proving correctness, semantic equivalence, or plagiarism. A high similarity score is not a probability of equivalent behavior.
+Single runs are not enough. The same model has produced correct code in one run
+and broken code in the next.
 
-## 2. MVP Scope
+Everything is built, run and reported by GitHub Actions. No local machine is
+needed: workflows are started from the Actions tab.
 
-- Accept two file paths.
-- Preserve formatting, comments, punctuation, and capitalization.
-- Reject invalid UTF-8.
-- Report exact byte equality separately from textual similarity.
-- Compute rune-based Levenshtein distance.
-- Emit stable, indented JSON.
-- Support a configurable similarity threshold.
-- Bound file size and computational work.
-- Never execute the input code or modify either file.
+## 2. Rules that protect the agent
 
-Out of scope: AST comparison, comment removal, automatic whitespace normalization, directory comparison, line diffs, semantic analysis, and RapidFuzz API/score compatibility.
+- Evaluation images are never tagged `latest`, and `vars.GOSSOON_QWEN_IMAGE` is
+  not changed.
+- Image builds and evaluations run on `workflow_dispatch` only. No new workflow
+  uses secrets beyond `GITHUB_TOKEN`.
+- Generated code runs only in a container with no network, a read-only source
+  mount, and memory and time limits.
+- Pushing harness code to `main` rebuilds the controller and blocks issues that
+  are in progress. Finish or close them first.
 
-## 3. CLI Contract
+## 3. Layout
 
-```bash
-codecompare [flags] file_a file_b
-codecompare -threshold 95 original.go modified.go
+```text
+eval/
+  models.json              # per model: repository, revision, filename, sha256,
+                           # size, chat_template_sha256
+  configs/<id>.json        # image + server flags + request settings
+  tasks/<id>/
+    task.md                # what the model sees: signatures and a few examples
+    start/                 # files that already exist
+    examples_test.go       # visible examples, used for retry feedback
+    hidden_test.go         # scoring only, never shown to the model
+    solution/              # reference answer, used to validate the task
+cmd/gossoon/eval.go        # "gossoon eval" and "gossoon eval report"
+.github/workflows/eval-validate.yml
+.github/workflows/eval-images.yml
+.github/workflows/eval.yml
 ```
 
-Flags must precede file paths when using the standard Go flag parser.
+## 4. Tasks
 
-| Flag | Default | Purpose |
-|---|---:|---|
-| `-threshold` | `90` | Similarity threshold, inclusive, from 0 to 100 |
-| `-max-cells` | `25000000` | Maximum rune-pair comparisons |
-| `-max-bytes` | `2097152` | Maximum bytes per input file |
+Start with 12 standard-library tasks:
 
-The defaults are starting safety limits, not performance guarantees. Benchmark before changing them.
+| Level | Tasks |
+|---|---|
+| Easy | stack, Roman numerals, word count, semver compare |
+| Medium | RPN evaluator, interval merge, LRU cache, bank account errors, matrix rotate |
+| Multi-file | CLI with flags, log filter, rate limiter with injected clock |
 
-### Output
+`hidden_test.go` is a table test of behavior: normal cases, edge cases and
+errors. It does not check test names or file counts.
+
+A task is accepted only if its tests **pass** on `solution/` and **fail** on
+`start/`. `eval-validate.yml` checks this without a model.
+
+Retry feedback comes from compile errors, `go vet` and the visible examples
+only. Feeding back hidden test failures would reveal the answers.
+
+## 5. What the evaluation job runs
+
+`go run ./cmd/gossoon eval`, the same way `agent.yml` runs the agent. For each
+task and sample it does this:
+
+1. Copy `start/` to a temporary workspace.
+2. Ask the model and save the reply with the existing `saveFiles` code, so the
+   score reflects the model as the agent would use it.
+3. Run `go test -json` and `go vet` in the verifier image.
+4. Retry with feedback up to `max_attempts`.
+5. Run the hidden tests once on the final code.
+
+One JSON line per sample: config, task, sample, seed, attempts, compiled, vet
+clean, hidden cases passed and total, output tokens, seconds, finish reason,
+controller repairs, image digest, CPU model. Keep every prompt and reply as an
+artifact. Each line is written as soon as its sample ends, so a stopped job keeps
+its finished results.
+
+Code change needed: send `seed` in the inference request (not sent today).
+
+## 6. Models
+
+All are GGUF files small enough for the runner.
+
+| ID | Repository / quantization | File size | Why |
+|---|---|---:|---|
+| q35-9b-q4 | unsloth/Qwen3.5-9B-GGUF Q4_K_M | 5.7 GB | baseline (current) |
+| q35-9b-q6 | same, Q6_K | 7.5 GB | does less compression help? |
+| q35-4b-q8 | unsloth/Qwen3.5-4B-GGUF Q8_0 | 4.5 GB | faster, so more attempts |
+| q25c-7b-q4 | Qwen/Qwen2.5-Coder-7B-Instruct-GGUF Q4_K_M | 4.7 GB | code-specific, no thinking mode |
+| q3-14b-q4 | unsloth/Qwen3-14B-GGUF Q4_K_M | 9.0 GB | larger, slow reference |
+| g4-12b-q4 | unsloth/gemma-4-12b-it-GGUF Q4_K_M | 7.1 GB | optional non-Qwen check |
+
+Not included: Qwen3.6 27B and 35B (16.8 GB or more) and Qwen4 (not supported by
+the pinned llama.cpp).
+
+## 7. Settings
+
+Change one setting at a time from the baseline.
+
+| Setting | Baseline | Also try | Where |
+|---|---|---|---|
+| Thinking | on retries | off, always | request |
+| Thinking budget | 2048 | 1024, 4096 | server flag |
+| Temperature | 0.3 | 0.0, 0.7 | request |
+| Repeat penalty | 1.1 | 1.0 | request |
+| Max attempts | 3 | 5 | harness |
+
+Example config:
 
 ```json
 {
-  "file_a": "original.go",
-  "file_b": "modified.go",
-  "exact_match": false,
-  "edit_distance": 1,
-  "similarity": 99.5,
-  "threshold": 95,
-  "meets_threshold": true
+  "id": "q35-9b-q4-budget4096",
+  "model": "q35-9b-q4",
+  "server_args": ["--reasoning-budget", "4096"],
+  "profile": {
+    "temperature": 0.3, "top_p": 0.9, "top_k": 20, "repeat_penalty": 1.1,
+    "max_output_tokens": 2048, "context_tokens": 16384,
+    "enable_thinking": false, "retry_thinking": true, "timeout_seconds": 1500
+  },
+  "max_attempts": 3
 }
 ```
 
-This example is illustrative; the actual score depends on input lengths.
+## 8. Workflow: validate tasks (`eval-validate.yml`)
 
-- Keep JSON keys stable.
-- Emit one JSON object to stdout on success.
-- Emit errors to stderr with no partial result.
-- Preserve full numeric precision in JSON.
-- `meets_threshold` means textual similarity only.
+Each `start/` and `solution/` has its own `go.mod`.
 
-### Exit codes
-
-- `0`: comparison completed, even if below threshold.
-- `1`: file, encoding, resource-limit, or computation error.
-- `2`: invalid arguments or flag values.
-- Help exits successfully.
-
-A below-threshold result is not a verification failure. A future CI-specific flag may add separate exit behavior.
-
-## 4. Project Layout
-
-```text
-codecompare/
-├── go.mod
-├── main.go
-├── internal/
-│   ├── cli/
-│   │   ├── cli.go
-│   │   └── cli_test.go
-│   └── compare/
-│       ├── compare.go
-│       ├── compare_test.go
-│       ├── input.go
-│       └── input_test.go
-├── testdata/
-├── README.md
-└── PLAN.md
+```yaml
+name: Validate eval tasks
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: ["eval/**"]
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-go@4dc6199c7b1a012772edbd06daecab0f50c9053c
+        with:
+          go-version-file: go.mod
+      - name: Tests must fail on start and pass on solution
+        run: |
+          for task in eval/tasks/*/; do
+            for kind in start solution; do
+              dir=$(mktemp -d)
+              cp -r "$task$kind/." "$task"*_test.go "$dir"
+              if (cd "$dir" && go test ./...); then got=pass; else got=fail; fi
+              want=fail
+              if [ "$kind" = solution ]; then want=pass; fi
+              if [ "$got" != "$want" ]; then
+                echo "::error::$task $kind: tests $got, expected $want"
+                exit 1
+              fi
+            done
+          done
 ```
 
-Use only the standard library. Keep CLI parsing separate from comparison logic so tests do not need to call `os.Exit`.
+## 9. Workflow: publish model images (`eval-images.yml`)
 
-## 5. Comparison Design
+One image per model file, built from the existing `containers/model.Dockerfile`.
+Settings are passed at `docker run`, so they need no rebuild. Revisions are
+pinned because the production lock follows `latest`, which would make results
+impossible to compare.
 
-### Input handling
-
-1. Parse and validate flags and exactly two paths.
-2. Require regular files; exclude directories and special devices.
-3. Read each input using a bounded read of at most `max-bytes + 1`.
-4. Reject oversized input even if file metadata underreported its size.
-5. Validate UTF-8 before conversion to runes.
-6. Preserve all bytes; do not normalize line endings or Unicode.
-
-A file can change while being read. The MVP compares the bytes actually read; it does not guarantee an atomic snapshot across both files.
-
-### Exact equality
-
-Compare the original byte slices. If identical, return distance `0` and similarity `100` without running dynamic programming.
-
-File size and UTF-8 checks still apply to identical files.
-
-### Edit distance
-
-Implement Levenshtein distance over Unicode code points:
-
-- Insertion cost: `1`.
-- Deletion cost: `1`.
-- Substitution cost: `0` for equal runes, otherwise `1`.
-- No special transposition operation.
-- Use a single dynamic-programming row.
-- Put the shorter sequence on the row dimension.
-
-Working memory is O(min(n, m)); time is O(n × m). Input buffers and rune slices additionally require O(n + m) storage.
-
-Fast-path empty inputs. Optionally trim common prefixes and suffixes before dynamic programming, while retaining original lengths for scoring.
-
-### Work limit
-
-Before allocating the DP row, verify the effective rune-pair count fits `max-cells`.
-
-Use division rather than multiplying lengths to avoid overflow:
-
-```text
-if m > 0 and n > maxCells / m: reject
+```yaml
+name: Build eval images
+on:
+  workflow_dispatch:
+    inputs:
+      models:
+        description: "JSON list of model IDs from eval/models.json"
+        default: '["q35-9b-q4"]'
+permissions:
+  contents: read
+  packages: write
+env:
+  # Pin one runtime digest for the whole study.
+  RUNTIME_IMAGE: ghcr.io/groovy-sky/gossoon-runtime@sha256:<digest>
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        model: ${{ fromJSON(inputs.models) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Free disk and read the pinned model
+        id: pin
+        env:
+          ID: ${{ matrix.model }}
+        run: |
+          [[ "$ID" =~ ^[a-z0-9-]+$ ]]
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android
+          jq -r --arg id "$ID" '.[$id] // error("unknown model")
+            | to_entries[] | "\(.key)=\(.value)"' eval/models.json >> "$GITHUB_OUTPUT"
+          jq -r --arg id "$ID" '"short=" + .[$id].revision[:12]' eval/models.json >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        id: build
+        with:
+          context: .
+          file: containers/model.Dockerfile
+          push: true
+          tags: ghcr.io/${{ github.repository_owner }}/gossoon-eval-model:${{ matrix.model }}-${{ steps.pin.outputs.short }}
+          build-args: |
+            RUNTIME_IMAGE=${{ env.RUNTIME_IMAGE }}
+            MODEL_REPOSITORY=${{ steps.pin.outputs.repository }}
+            MODEL_REVISION=${{ steps.pin.outputs.revision }}
+            MODEL_FILENAME=${{ steps.pin.outputs.filename }}
+            MODEL_SHA256=${{ steps.pin.outputs.sha256 }}
+            MODEL_SIZE=${{ steps.pin.outputs.size }}
+            CHAT_TEMPLATE_SHA256=${{ steps.pin.outputs.chat_template_sha256 }}
+            MODEL_NAME=${{ matrix.model }}
+            MODEL_LOCK=eval/models.json
+      - name: Acceptance
+        env:
+          IMAGE: ghcr.io/${{ github.repository_owner }}/gossoon-eval-model@${{ steps.build.outputs.digest }}
+        run: |
+          docker run -d --name model --network=host "$IMAGE"
+          bash scripts/wait-for-model.sh model
+          curl -fsS http://127.0.0.1:8080/v1/chat/completions \
+            -H 'Content-Type: application/json' \
+            -d '{"messages":[{"role":"user","content":"Reply OK"}],"max_tokens":16}' |
+            jq -e '.choices[0].message' >/dev/null
 ```
 
-The work limit is an operation-count bound, not a wall-clock timeout.
+## 10. Workflow: evaluate (`eval.yml`)
 
-### Similarity
-
-```text
-similarity = 100 × (1 − distance / max(originalRuneLengths))
+```yaml
+name: Evaluate models
+on:
+  workflow_dispatch:
+    inputs:
+      configs:
+        description: "JSON list of config IDs"
+        default: '["q35-9b-q4-base"]'
+      shards:
+        description: "JSON list of comma-separated task groups"
+        default: '["stack,roman,wordcount,semver"]'
+      samples:
+        default: "3"
+permissions:
+  contents: read
+  packages: read
+jobs:
+  eval:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        config: ${{ fromJSON(inputs.configs) }}
+        shard: ${{ fromJSON(inputs.shards) }}
+    env:
+      CONFIG: ${{ matrix.config }}
+      TASKS: ${{ matrix.shard }}
+      SAMPLES: ${{ inputs.samples }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-go@4dc6199c7b1a012772edbd06daecab0f50c9053c
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Start the model
+        run: |
+          [[ "$CONFIG" =~ ^[a-z0-9-]+$ ]]
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android
+          file="eval/configs/$CONFIG.json"
+          model=$(jq -er .model "$file")
+          short=$(jq -er --arg m "$model" '.[$m].revision[:12]' eval/models.json)
+          mapfile -t args < <(jq -r '.server_args[]' "$file")
+          docker run -d --name model --network=host \
+            "ghcr.io/$GITHUB_REPOSITORY_OWNER/gossoon-eval-model:$model-$short" "${args[@]}"
+          bash scripts/wait-for-model.sh model
+      - name: Evaluate
+        timeout-minutes: 330
+        run: |
+          go run ./cmd/gossoon eval --config "eval/configs/$CONFIG.json" \
+            --tasks "$TASKS" --samples "$SAMPLES" \
+            --verifier-image "ghcr.io/$GITHUB_REPOSITORY_OWNER/gossoon-verifier:latest" \
+            --out results/results.jsonl
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: eval-${{ matrix.config }}-${{ strategy.job-index }}
+          path: results/
+  report:
+    needs: eval
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-go@4dc6199c7b1a012772edbd06daecab0f50c9053c
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          pattern: eval-*
+          path: results
+      - run: go run ./cmd/gossoon eval report results >> "$GITHUB_STEP_SUMMARY"
 ```
 
-- Both empty: `100`.
-- One empty: `0`.
-- Equal inputs: `100`.
-- Threshold comparison: `similarity >= threshold`.
+The step timeout is shorter than the job timeout, so results are still uploaded.
+Estimate, from about 5 tokens/s measured with the 9B Q4 model: 3 to 11 minutes
+per reply. A 12-sample job should take 2 to 4 hours. Slower models need smaller
+shards.
 
-This is an explicitly defined normalized Levenshtein score, not a promise to reproduce RapidFuzz's `fuzz.ratio`.
+## 11. Reading results
 
-## 6. Implementation Milestones
+| Metric | Meaning |
+|---|---|
+| pass@1 | all hidden cases pass on the first attempt |
+| pass@N | all pass within the attempt limit (main score) |
+| compile rate | final code builds |
+| case rate | hidden cases passed, gives partial credit |
+| minutes per solved task | total time divided by tasks solved |
 
-### Milestone 1 — Scaffold and contract
+With 36 samples, a 50% pass rate is uncertain by about 16 points either way.
+Treat smaller differences as noise.
 
-- [ ] Initialize Go module.
-- [ ] Establish the supported Go version in `go.mod` and CI.
-- [ ] Create comparison and CLI packages.
-- [ ] Define result struct and CLI defaults.
-- [ ] Document exit codes and JSON fields.
+1. **Screen:** every config, 6 tasks, 1 sample. Drop only clear failures.
+2. **Compare:** best 3 configs, 12 tasks, 3 samples.
+3. **Confirm:** winner against baseline, 5 samples.
 
-**Done when:** the project builds and help describes the contract.
+Switch production only if the winner is at least 15 points better on pass@N and
+a full step still fits the job limit. Change `models/qwen.lock.json` or
+`profiles/executor.json` in a separate commit.
 
-### Milestone 2 — Safe input loading
+## 12. Order of work
 
-- [ ] Implement regular-file validation.
-- [ ] Implement bounded reads.
-- [ ] Validate UTF-8.
-- [ ] Return contextual errors containing the affected path.
-- [ ] Test empty, oversized, invalid, missing, and directory inputs.
+| Step | Work | Done when |
+|---|---|---|
+| 1 | Three tasks and `eval-validate.yml` | workflow passes |
+| 2 | `eval-images.yml` | baseline and one other image published |
+| 3 | `gossoon eval`, report and `eval.yml` | one task produces a table |
+| 4 | Check assumptions below | each confirmed or config dropped |
+| 5 | Remaining tasks, then the three stages | a decision with numbers |
 
-**Done when:** invalid inputs fail predictably without partial JSON.
+A workflow with `workflow_dispatch` can be started only after its file is on
+`main`.
 
-### Milestone 3 — Comparison engine
+Check in step 4, from the logs of short `eval.yml` runs:
 
-- [ ] Implement byte-equality fast path.
-- [ ] Implement rune-based Levenshtein distance.
-- [ ] Implement empty-input fast paths.
-- [ ] Enforce the work limit with overflow-safe arithmetic.
-- [ ] Compute normalized similarity and threshold result.
-- [ ] Optionally trim common prefixes/suffixes with dedicated tests.
-
-**Done when:** known distances and edge cases pass unit tests.
-
-### Milestone 4 — CLI integration
-
-- [ ] Use a dedicated `flag.FlagSet`.
-- [ ] Reject nonfinite thresholds, out-of-range values, and nonpositive limits.
-- [ ] Require exactly two positional paths.
-- [ ] Serialize one indented JSON result.
-- [ ] Map usage errors and runtime errors to documented exit codes.
-- [ ] Keep `main` thin and CLI execution testable.
-
-**Done when:** end-to-end tests cover successful and unsuccessful invocations.
-
-### Milestone 5 — Validation and release
-
-- [ ] Add fuzz tests and benchmarks.
-- [ ] Run formatting, tests, race checks, and vet.
-- [ ] Document installation, examples, limitations, and resource limits.
-- [ ] Build the CLI and smoke-test against fixture files.
-- [ ] Publish only after all acceptance criteria pass.
-
-## 7. Testing Plan
-
-### Algorithm cases
-
-| Inputs | Expected distance |
-|---|---:|
-| empty / empty | 0 |
-| `abc` / empty | 3 |
-| `abc` / `abc` | 0 |
-| `abc` / `ab` | 1 |
-| `abc` / `axc` | 1 |
-| `kitten` / `sitting` | 3 |
-| `猫` / `犬` | 1 |
-
-Also test:
-
-- Unicode and combining marks without normalization.
-- CRLF versus LF differences.
-- Whitespace-only and comment-only changes.
-- Operator changes such as `>` versus `<`.
-- Threshold equality and threshold boundaries.
-- Equal files bypassing the computational limit.
-- Work limits immediately below, at, and above the allowed count.
-
-### Properties and fuzzing
-
-For bounded valid UTF-8 strings:
-
-- `distance(a, a) == 0`.
-- `distance(a, b) == distance(b, a)`.
-- `abs(len(a)-len(b)) <= distance(a,b) <= max(len(a),len(b))`, using rune lengths.
-- Similarity stays in `[0, 100]`.
-- Results match a simple full-matrix reference implementation.
-
-Limit fuzz-input length to avoid quadratic test workloads.
-
-### CLI and file tests
-
-- Valid JSON and expected field types.
-- Below-threshold results still exit `0`.
-- Missing or extra arguments.
-- Invalid numeric flags, including NaN and infinity.
-- Missing paths, directories, oversized inputs, and invalid UTF-8.
-- Help output and exit status.
-- No stdout JSON on error.
-- Inputs remain unchanged after comparison.
-
-### Benchmarks
-
-Measure runtime and allocations for:
-
-- Identical files.
-- Short strings with small edits.
-- Completely different strings.
-- Unicode strings.
-- Inputs near the computational limit.
-- Files with long shared prefixes and suffixes if trimming is implemented.
-
-Record environment and input sizes. Do not claim RapidFuzz-level performance without direct benchmarks.
-
-## 8. Quality Commands
-
-```bash
-gofmt -w .
-go test ./...
-go test -race ./...
-go vet ./...
-go test ./internal/compare -bench=. -benchmem
-go build -o codecompare .
-./codecompare -threshold 95 testdata/original.go testdata/modified.go
-```
-
-Add a bounded fuzzing command once the fuzz target is named.
-
-## 9. Acceptance Criteria
-
-- [ ] Builds without third-party dependencies.
-- [ ] Produces the documented JSON schema.
-- [ ] Reports exact equality independently of similarity.
-- [ ] Computes correct rune-based distances for tested cases.
-- [ ] Preserves source text without unsafe normalization.
-- [ ] Rejects invalid UTF-8 and oversized inputs.
-- [ ] Enforces overflow-safe computational limits.
-- [ ] Never executes or modifies input code.
-- [ ] Uses documented stdout, stderr, and exit-code behavior.
-- [ ] Tests, race checks, and vet pass.
-- [ ] Documentation clearly distinguishes textual similarity from verification.
+- A later llama.cpp flag overrides the earlier one in `start-model.sh`.
+- The pinned llama.cpp loads each model and its chat template.
+- `enable_thinking` has an effect on each model that should support it.

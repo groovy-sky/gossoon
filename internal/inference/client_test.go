@@ -479,4 +479,53 @@ func TestRunToolLoopSwitchesApproachOnSecondRepeatAndBreaksOnThird(t *testing.T)
 	}
 }
 
+func TestCompleteTextMessagesSendsSeedWhenSet(t *testing.T) {
+	var seen []map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/apply-template":
+			_ = json.NewEncoder(w).Encode(map[string]any{"prompt": "rendered"})
+		case "/tokenize":
+			_ = json.NewEncoder(w).Encode(map[string]any{"tokens": []int{1, 2}})
+		case "/v1/chat/completions":
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("decode request: %v", err)
+			}
+			seen = append(seen, body)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []any{map[string]any{
+					"message":       map[string]any{"role": "assistant", "content": "ok"},
+					"finish_reason": "stop",
+				}},
+				"usage": map[string]any{"prompt_tokens": 2, "completion_tokens": 1, "total_tokens": 3},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	client := Client{Endpoint: server.URL, MaxInput: 10000, MaxOutput: 10000, SafetyTokens: 64}
+	profile := config.Profile{MaxOutputTokens: 100, ContextTokens: 1000, TimeoutSeconds: 5, RepeatPenalty: 1}
+	if _, err := client.CompleteTextMessages(context.Background(), profile, []Message{{Role: "user", Content: "hi"}}); err != nil {
+		t.Fatalf("without seed: %v", err)
+	}
+	seed := 42
+	profile.Seed = &seed
+	if _, err := client.CompleteTextMessages(context.Background(), profile, []Message{{Role: "user", Content: "hi"}}); err != nil {
+		t.Fatalf("with seed: %v", err)
+	}
+	if len(seen) != 2 {
+		t.Fatalf("got %d requests, want 2", len(seen))
+	}
+	if _, ok := seen[0]["seed"]; ok {
+		t.Fatalf("expected seed to be omitted when nil, got %v", seen[0]["seed"])
+	}
+	if got, ok := seen[1]["seed"].(float64); !ok || int(got) != 42 {
+		t.Fatalf("expected seed=42, got %#v", seen[1]["seed"])
+	}
+}
+
+
 

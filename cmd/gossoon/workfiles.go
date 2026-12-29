@@ -245,11 +245,24 @@ func isInferenceTimeoutError(err error) bool {
 	return errors.Is(err, context.DeadlineExceeded) || errors.As(err, &netErr) && netErr.Timeout()
 }
 
+type saveFilesResult struct {
+	notes            string
+	completionTokens int
+	finishReason     string
+	repairs          int
+}
+
 // saveFiles asks the model for whole files and saves them through the same
 // checks as the write tool. It returns what the model should be told about
 // files that were not saved; a slow or cut-off reply is reported the same way.
 func saveFiles(ctx context.Context, client *inference.Client, profile config.Profile,
 	systemPrompt, request, workspaceDir string, scope mcpToolScope) (string, error) {
+	res, err := saveFilesWithStats(ctx, client, profile, systemPrompt, request, workspaceDir, scope)
+	return res.notes, err
+}
+
+func saveFilesWithStats(ctx context.Context, client *inference.Client, profile config.Profile,
+	systemPrompt, request, workspaceDir string, scope mcpToolScope) (saveFilesResult, error) {
 	// A reply carries whole files, which takes longer than one tool call.
 	profile.TimeoutSeconds *= 2
 	messages := []inference.Message{
@@ -260,7 +273,7 @@ func saveFiles(ctx context.Context, client *inference.Client, profile config.Pro
 		// Thinking uses output tokens and time on top of the files themselves.
 		promptTokens, err := client.CountChatTokens(ctx, messages)
 		if err != nil {
-			return "", err
+			return saveFilesResult{}, err
 		}
 		if promptTokens+2*profile.MaxOutputTokens <= profile.ContextTokens-client.SafetyTokens {
 			profile.MaxOutputTokens *= 2
@@ -271,16 +284,23 @@ func saveFiles(ctx context.Context, client *inference.Client, profile config.Pro
 		}
 	}
 	reply, err := client.CompleteTextMessages(ctx, profile, messages)
+	res := saveFilesResult{
+		completionTokens: reply.CompletionTokens,
+		finishReason:     reply.FinishReason,
+	}
 	switch {
 	case ctx.Err() == nil && isInferenceTimeoutError(err):
-		return "Your reply took too long and was lost. Send only the files you need to change.", nil
+		res.notes = "Your reply took too long and was lost. Send only the files you need to change."
+		res.finishReason = "timeout"
+		return res, nil
 	case err != nil && !errors.Is(err, inference.ErrCompletionTruncated):
-		return "", err
+		return res, err
 	}
 	answer := string(reply.Raw)
 	// Code drafted while thinking must not be saved if the server leaves it inline.
 	if end := strings.LastIndex(answer, "</think>"); end >= 0 {
 		answer = answer[end+len("</think>"):]
+		res.repairs++
 	}
 	files, cut := parseFileBlocks(answer)
 	var notes []string
@@ -291,11 +311,12 @@ func saveFiles(ctx context.Context, client *inference.Client, profile config.Pro
 		fmt.Fprintln(os.Stderr, "gossoon: reply contained no labelled file blocks")
 		notes = append(notes, "No file was found in your reply. Put the path on its own line, such as `### dir/file.go`, "+
 			"directly above a code block holding the complete file.")
-		return strings.Join(notes, "\n"), nil
+		res.notes = strings.Join(notes, "\n")
+		return res, nil
 	}
 	server, err := mcpserver.New(workspaceDir, mcpserver.DefaultLimits(), log.New(io.Discard, "", 0))
 	if err != nil {
-		return "", err
+		return res, err
 	}
 	executor := newLocalExecutor(server, workspaceDir, scope)
 	for i, file := range files {
@@ -307,6 +328,7 @@ func saveFiles(ctx context.Context, client *inference.Client, profile config.Pro
 		files[i].path = target
 	}
 	files, repeated := combineCopies(workspaceDir, files)
+	res.repairs += len(repeated)
 	for _, target := range repeated {
 		fmt.Fprintf(os.Stderr, "gossoon: reply repeated %q; combined its copies\n", target)
 		notes = append(notes, fmt.Sprintf("%s was sent more than once, so its copies were combined. Send each file once.", target))
@@ -315,7 +337,7 @@ func saveFiles(ctx context.Context, client *inference.Client, profile config.Pro
 		target := file.path
 		args, err := json.Marshal(map[string]any{"path": target, "content": file.content, "overwrite": true})
 		if err != nil {
-			return "", err
+			return res, err
 		}
 		output, err := executor.ExecuteTool(ctx, "coreutils_write_file", string(args))
 		var result struct {
@@ -329,5 +351,7 @@ func saveFiles(ctx context.Context, client *inference.Client, profile config.Pro
 			notes = append(notes, fmt.Sprintf("%s was not saved: %v", target, err))
 		}
 	}
-	return strings.Join(notes, "\n"), nil
+	res.repairs += executor.repairs
+	res.notes = strings.Join(notes, "\n")
+	return res, nil
 }

@@ -1,0 +1,43 @@
+name: Validate eval tasks
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: ["eval/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@4dc6199c7b1a012772edbd06daecab0f50c9053c
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Validate eval models and configs
+        run: go test -race -run TestEvalModelsAndConfigsValid ./cmd/gossoon
+      - name: Tests must fail on start and pass on solution
+        run: |
+          for task in eval/tasks/*/; do
+            for kind in start solution; do
+              dir=$(mktemp -d)
+              cp -r "$task$kind/." "$task"*_test.go "$dir"
+              if (cd "$dir" && go test -race -count=1 ./...); then got=pass; else got=fail; fi
+              want=fail
+              if [ "$kind" = solution ]; then want=pass; fi
+              if [ "$got" != "$want" ]; then
+                echo "::error::$task $kind: tests $got, expected $want"
+                rm -rf "$dir"
+                exit 1
+              fi
+              if [ "$kind" = solution ]; then
+                (cd "$dir" && go vet ./...)
+              fi
+              rm -rf "$dir"
+            done
+          done

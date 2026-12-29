@@ -62,6 +62,7 @@ type Profile struct {
 	EnableThinking  bool    `json:"enable_thinking"`
 	// RetryThinking turns thinking on once a step's first attempt has failed.
 	RetryThinking  bool `json:"retry_thinking,omitempty"`
+	Seed           *int `json:"seed,omitempty"`
 	TimeoutSeconds int  `json:"timeout_seconds"`
 }
 

@@ -1,0 +1,17 @@
+{
+  "id": "q35-9b-q4-att5",
+  "model": "q35-9b-q4",
+  "server_args": [],
+  "profile": {
+    "temperature": 0.3,
+    "top_p": 0.9,
+    "top_k": 20,
+    "repeat_penalty": 1.1,
+    "max_output_tokens": 2048,
+    "context_tokens": 16384,
+    "enable_thinking": false,
+    "retry_thinking": true,
+    "timeout_seconds": 1500
+  },
+  "max_attempts": 5
+}

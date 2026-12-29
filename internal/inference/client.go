@@ -121,6 +121,7 @@ type Request struct {
 	MinP               float64        `json:"min_p"`
 	RepeatPenalty      float64        `json:"repeat_penalty"`
 	MaxTokens          int            `json:"max_tokens"`
+	Seed               *int           `json:"seed,omitempty"`
 	Stream             bool           `json:"stream"`
 	ChatTemplateKwargs map[string]any `json:"chat_template_kwargs,omitempty"`
 	ResponseFormat     any            `json:"response_format,omitempty"`
@@ -206,6 +207,7 @@ func (c Client) completeMessages(ctx context.Context, profile config.Profile, me
 		MinP:           profile.MinP,
 		RepeatPenalty:  profile.RepeatPenalty,
 		MaxTokens:      profile.MaxOutputTokens,
+		Seed:           profile.Seed,
 		Stream:         false,
 		ResponseFormat: responseFormat,
 		ChatTemplateKwargs: map[string]any{
@@ -635,6 +637,7 @@ func (c Client) RunToolLoop(ctx context.Context, profile config.Profile, initial
 			MinP:          profile.MinP,
 			RepeatPenalty: profile.RepeatPenalty,
 			MaxTokens:     turnMaxTokens,
+			Seed:          profile.Seed,
 			Stream:        false,
 			ChatTemplateKwargs: map[string]any{
 				"enable_thinking": profile.EnableThinking,
