@@ -210,6 +210,13 @@ func TestExecuteEvalRetryThinkingSeedAndHiddenIsolation(t *testing.T) {
 		t.Fatalf("unexpected stats: %+v", got)
 	}
 
+	if len(got.AttemptLog) != 2 || got.AttemptLog[0].ExamplesPassed || !got.AttemptLog[1].ExamplesPassed {
+		t.Fatalf("attempt log = %+v, want a failed then a passed attempt", got.AttemptLog)
+	}
+	if _, err := os.Stat(filepath.Join(outDir, "transcripts", "stack", "sample-01", "final", "stack.go")); err != nil {
+		t.Errorf("final code not kept: %v", err)
+	}
+
 	// Verify transcripts were saved as artifacts.
 	for _, name := range []string{"001-prompt.txt", "001-reply.txt", "002-prompt.txt", "002-reply.txt"} {
 		p := filepath.Join(outDir, "transcripts", "stack", "sample-01", "model", name)
@@ -228,7 +235,8 @@ func TestRunEvalReport(t *testing.T) {
 	lines := []evalSampleResult{
 		{Config: "cfg-a", Task: "stack", Sample: 1, Attempts: 1, Compiled: true, VetClean: true, HiddenPassed: 6, HiddenTotal: 6, OutputTokens: 100, Seconds: 60, ControllerRepairs: 1},
 		{Config: "cfg-a", Task: "roman", Sample: 1, Attempts: 2, Compiled: true, VetClean: true, HiddenPassed: 10, HiddenTotal: 10, OutputTokens: 300, Seconds: 180, ControllerRepairs: 2},
-		{Config: "cfg-a", Task: "rpn", Sample: 1, Attempts: 3, Compiled: false, VetClean: false, HiddenPassed: 0, HiddenTotal: 4, OutputTokens: 200, Seconds: 120, ControllerRepairs: 0},
+		{Config: "cfg-a", Task: "rpn", Sample: 1, Attempts: 3, Compiled: false, VetClean: false, HiddenPassed: 0, HiddenTotal: 4, OutputTokens: 200, Seconds: 120, ControllerRepairs: 0,
+			AttemptLog: []evalAttempt{{FinishReason: "length"}, {FinishReason: "stop"}, {FinishReason: "timeout"}}},
 	}
 	var buf bytes.Buffer
 	for _, l := range lines {
@@ -246,7 +254,7 @@ func TestRunEvalReport(t *testing.T) {
 	}
 	report := out.String()
 	for _, want := range []string{
-		"| cfg-a | 3 | 33.3% | 66.7% | 66.7% | 66.7% | 80.0% | 3.00 | 200 | 3 |",
+		"| cfg-a | 3 | 33.3% | 66.7% | 66.7% | 66.7% | 80.0% | 3.00 | 200 | 3 | 2 |",
 		"### Per-Task pass@N",
 		"| cfg-a | 1/1 | 0/1 | 1/1 |",
 	} {

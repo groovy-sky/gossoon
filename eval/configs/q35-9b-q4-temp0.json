@@ -7,7 +7,7 @@
     "top_p": 0.9,
     "top_k": 20,
     "repeat_penalty": 1.1,
-    "max_output_tokens": 2048,
+    "max_output_tokens": 4096,
     "context_tokens": 16384,
     "enable_thinking": false,
     "retry_thinking": true,

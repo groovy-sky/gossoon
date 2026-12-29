@@ -81,6 +81,16 @@ type evalSampleResult struct {
 	ImageDigest       string  `json:"image_digest"`
 	CPUModel          string  `json:"cpu_model"`
 	Error             string  `json:"error,omitempty"`
+
+	AttemptLog  []evalAttempt `json:"attempt_log"`
+	FailedCases []string      `json:"failed_cases,omitempty"`
+}
+
+type evalAttempt struct {
+	FinishReason   string `json:"finish_reason"`
+	OutputTokens   int    `json:"output_tokens"`
+	ExamplesPassed bool   `json:"examples_passed"`
+	VetClean       bool   `json:"vet_clean"`
 }
 
 type evalCheckOutcome struct {
@@ -89,6 +99,7 @@ type evalCheckOutcome struct {
 	Total    int
 	AllPass  bool
 	Output   string
+	Failed   []string
 }
 
 type evalVerifier interface {
@@ -298,6 +309,10 @@ func runEvalSample(ctx context.Context, opts evalRunOptions, taskID, taskDir str
 		saveRes, err := saveFilesWithStats(ctx, &client, attemptProfile, evalSystemPrompt, req, wsDir, scope)
 		res.OutputTokens += saveRes.completionTokens
 		res.ControllerRepairs += saveRes.repairs
+		res.AttemptLog = append(res.AttemptLog, evalAttempt{
+			FinishReason: saveRes.finishReason,
+			OutputTokens: saveRes.completionTokens,
+		})
 		if saveRes.finishReason != "" {
 			res.FinishReason = saveRes.finishReason
 		}
@@ -316,10 +331,17 @@ func runEvalSample(ctx context.Context, opts evalRunOptions, taskID, taskDir str
 			res.Error = fmt.Sprintf("attempt %d verifier vet: %v", attempt, vetErr)
 			break
 		}
+		last := &res.AttemptLog[len(res.AttemptLog)-1]
+		last.ExamplesPassed, last.VetClean = vis.AllPass, vetClean
 		if vis.AllPass && vetClean {
 			break
 		}
 		feedback = formatEvalFeedback(vis, vetClean, vetOut, saveRes.notes)
+	}
+
+	// Keep the final code with the transcripts, so a failure can be diagnosed.
+	if err := copyDirContents(wsDir, filepath.Join(transcriptDir, "final")); err != nil {
+		fmt.Fprintf(os.Stderr, "gossoon eval: keep final code: %v\n", err)
 	}
 
 	// Score once on hidden tests using a clean copy of the final code without examples_test.go.
@@ -356,10 +378,10 @@ func runEvalSample(ctx context.Context, opts evalRunOptions, taskID, taskDir str
 		}
 	} else {
 		res.Compiled = hidden.Compiled
+		// HiddenTotal stays as measured on the solution: a panic stops the
+		// remaining cases from running, and they must still count as failed.
 		res.HiddenPassed = hidden.Passed
-		if hidden.Total > 0 {
-			res.HiddenTotal = hidden.Total
-		}
+		res.FailedCases = hidden.Failed
 	}
 	if res.Compiled {
 		vetClean, _, err := opts.verifier.RunGoVet(ctx, scoreDir)
@@ -665,12 +687,14 @@ func parseGoTestJSON(data []byte) evalCheckOutcome {
 	sort.Strings(leafNames)
 
 	passed, total := 0, 0
+	var failed []string
 	var failDetails strings.Builder
 	for _, name := range leafNames {
 		total++
 		if statuses[name] == "pass" {
 			passed++
 		} else {
+			failed = append(failed, name)
 			for _, line := range outputs[name] {
 				failDetails.WriteString(line)
 			}
@@ -698,6 +722,7 @@ func parseGoTestJSON(data []byte) evalCheckOutcome {
 		Total:    total,
 		AllPass:  compiled && !pkgFailed && total > 0 && passed == total,
 		Output:   strings.TrimSpace(failDetails.String()),
+		Failed:   failed,
 	}
 }
 
@@ -821,6 +846,7 @@ func runEvalReport(args []string, w io.Writer) error {
 		totalSeconds float64
 		totalTokens  int
 		repairs      int
+		lostReplies  int
 		byTaskPass   map[string]int
 		byTaskTotal  map[string]int
 	}
@@ -857,6 +883,11 @@ func runEvalReport(args []string, w io.Writer) error {
 		a.totalSeconds += r.Seconds
 		a.totalTokens += r.OutputTokens
 		a.repairs += r.ControllerRepairs
+		for _, attempt := range r.AttemptLog {
+			if attempt.FinishReason == "length" || attempt.FinishReason == "timeout" {
+				a.lostReplies++
+			}
+		}
 	}
 
 	var configs []string
@@ -880,8 +911,8 @@ func runEvalReport(args []string, w io.Writer) error {
 
 	fmt.Fprintln(w, "## Evaluation Summary")
 	fmt.Fprintln(w)
-	fmt.Fprintln(w, "| Config | Samples | pass@1 | pass@N | Compile | Vet | Case rate | Min/solved | Avg tokens | Repairs |")
-	fmt.Fprintln(w, "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+	fmt.Fprintln(w, "| Config | Samples | pass@1 | pass@N | Compile | Vet | Case rate | Min/solved | Avg tokens | Repairs | Cut off |")
+	fmt.Fprintln(w, "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
 	for _, id := range configs {
 		a := byConfig[id]
 		minPerSolved := "-"
@@ -892,7 +923,7 @@ func runEvalReport(args []string, w io.Writer) error {
 		if a.samples > 0 {
 			avgTokens = a.totalTokens / a.samples
 		}
-		fmt.Fprintf(w, "| %s | %d | %s | %s | %s | %s | %s | %s | %d | %d |\n",
+		fmt.Fprintf(w, "| %s | %d | %s | %s | %s | %s | %s | %s | %d | %d | %d |\n",
 			id,
 			a.samples,
 			pct(a.pass1, a.samples),
@@ -903,6 +934,7 @@ func runEvalReport(args []string, w io.Writer) error {
 			minPerSolved,
 			avgTokens,
 			a.repairs,
+			a.lostReplies,
 		)
 	}
 
