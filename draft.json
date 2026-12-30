@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "steps": [
+    {
+      "summary": "Initialize workspace/rpn/core with Stack type and Eval function using only standard library.",
+      "editable_path": "workspace/rpn/core",
+      "requirement_ids": [
+        "R1",
+        "R2",
+        "R3",
+        "R4"
+      ]
+    },
+    {
+      "summary": "Create CLI command in cmd/rpn with argument parsing, --help support, and error handling.",
+      "editable_path": "workspace/rpn/cmd/rpn",
+      "requirement_ids": [
+        "R1",
+        "R5",
+        "R6"
+      ]
+    },
+    {
+      "summary": "Add README.md documentation with usage example in workspace/rpn directory.",
+      "editable_path": "workspace/rpn",
+      "requirement_ids": [
+        "R7"
+      ]
+    },
+    {
+      "summary": "Implement comprehensive Go tests for stack underflow, operators, division by zero, and invalid tokens.",
+      "editable_path": "workspace/rpn/core",
+      "requirement_ids": [
+        "R8"
+      ]
+    }
+  ]
+}
