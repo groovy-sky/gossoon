@@ -46,5 +46,13 @@
     "sha256": "0a270ec9fe6b34f4a0d33992b6135117b484ebc4766ab76b51d4ae8c457e4c42",
     "size": 7121861440,
     "chat_template_sha256": "845f1ee48e39fc942fe190da9df6a1c5db229e17a96ea08966ad1c9274e73d1b"
+  },
+  "q35-9b-mtp": {
+    "repository": "unsloth/Qwen3.5-9B-MTP-GGUF",
+    "revision": "9716a636ee4bddc3fed678220b7a33dd2a4160ae",
+    "filename": "Qwen3.5-9B-Q4_K_M.gguf",
+    "sha256": "e8dd94817e95d6c0939102049d068418269978377b13616c4726235e232841fe",
+    "size": 5868826976,
+    "chat_template_sha256": "8452ca85cb1e0ff04304c02f417a53305d5ba17f6eb9d5693343ad8355f985a8"
   }
 }

@@ -31,7 +31,8 @@ eval/
   configs/<id>.json        # image + server flags + request settings
   tasks/<id>/
     task.md                # what the model sees: signatures and a few examples
-    start/                 # files that already exist
+    start/                 # files that already exist: stubs with signatures
+    hints/                 # start/ plus behavior comments on each function
     examples_test.go       # visible examples, used for retry feedback
     hidden_test.go         # scoring only, never shown to the model
     solution/              # reference answer, used to validate the task
@@ -39,6 +40,7 @@ cmd/gossoon/eval.go        # "gossoon eval" and "gossoon eval report"
 .github/workflows/eval-validate.yml
 .github/workflows/eval-images.yml
 .github/workflows/eval.yml
+.github/workflows/eval-speed.yml
 ```
 
 ## 4. Tasks
@@ -92,6 +94,7 @@ All are GGUF files small enough for the runner.
 | q25c-7b-q4 | Qwen/Qwen2.5-Coder-7B-Instruct-GGUF Q4_K_M | 4.7 GB | code-specific, no thinking mode |
 | q3-14b-q4 | unsloth/Qwen3-14B-GGUF Q4_K_M | 9.0 GB | larger, slow reference |
 | g4-12b-q4 | unsloth/gemma-4-12b-it-GGUF Q4_K_M | 7.1 GB | optional non-Qwen check |
+| q35-9b-mtp | unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M | 5.9 GB | MTP drafting heads built in |
 
 Not included: Qwen3.6 27B and 35B (16.8 GB or more) and Qwen4 (not supported by
 the pinned llama.cpp).
@@ -124,9 +127,160 @@ Example config:
 }
 ```
 
-## 8. Workflow: validate tasks (`eval-validate.yml`)
+## 8. Experiments
 
-Each `start/` and `solution/` has its own `go.mod`.
+### 8.1 With and without MTP
+
+Add to `eval/models.json` and build it with `eval-images.yml`:
+
+```json
+"q35-9b-mtp": {
+  "repository": "unsloth/Qwen3.5-9B-MTP-GGUF",
+  "revision": "9716a636ee4bddc3fed678220b7a33dd2a4160ae",
+  "filename": "Qwen3.5-9B-Q4_K_M.gguf",
+  "sha256": "e8dd94817e95d6c0939102049d068418269978377b13616c4726235e232841fe",
+  "size": 5868826976,
+  "chat_template_sha256": "8452ca85cb1e0ff04304c02f417a53305d5ba17f6eb9d5693343ad8355f985a8"
+}
+```
+
+Compare setups with the **same model file**, because it differs from the baseline
+file. Runners have different CPUs, so all setups run one after another in one
+job. Each task is measured twice: writing new code and rewriting a file.
+
+```yaml
+name: Benchmark speculative decoding
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        default: "q35-9b-mtp"
+      tasks:
+        default: "roman semver wordcount"
+permissions:
+  contents: read
+  packages: read
+jobs:
+  bench:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      MODEL: ${{ inputs.model }}
+      TASKS: ${{ inputs.tasks }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Same prompts, four server setups
+        run: |
+          [[ "$MODEL" =~ ^[a-z0-9-]+$ && "$TASKS" =~ ^[a-z0-9\ ]+$ ]]
+          short=$(jq -er --arg m "$MODEL" '.[$m].revision[:12]' eval/models.json)
+          image="ghcr.io/$GITHUB_REPOSITORY_OWNER/gossoon-eval-model:$MODEL-$short"
+          mkdir -p results
+          {
+            echo "CPU: $(lscpu | sed -n 's/^Model name: *//p')"
+            echo
+            echo "| Setup | Task | Kind | Tokens | Tokens/s | Drafted | Accepted |"
+            echo "|---|---|---|---:|---:|---:|---:|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          for setup in none draft-mtp ngram-mod draft-mtp,ngram-mod; do
+            docker run -d --name model --network=host "$image" \
+              --spec-type "$setup" --spec-draft-n-max 6
+            bash scripts/wait-for-model.sh model
+            for task in $TASKS; do
+              for kind in new rewrite; do
+                prompt=$(cat "eval/tasks/$task/task.md")
+                if [ "$kind" = rewrite ]; then
+                  prompt+=$'\n\nAdd a doc comment to every function and send the whole file:\n'
+                  prompt+=$(cat "eval/tasks/$task/solution/"*.go)
+                fi
+                jq -n --arg p "$prompt" '{messages: [{role: "user", content: $p}],
+                    temperature: 0.3, seed: 1, max_tokens: 1024,
+                    chat_template_kwargs: {enable_thinking: false}}' |
+                  curl -fsS http://127.0.0.1:8080/v1/chat/completions \
+                    -H 'Content-Type: application/json' --data-binary @- > reply.json
+                jq -r --arg s "$setup" --arg t "$task" --arg k "$kind" '.timings
+                  | "| \($s) | \($t) | \($k) | \(.predicted_n) | \(.predicted_per_second * 100 | round / 100) | \(.draft_n // 0) | \(.draft_n_accepted // 0) |"' \
+                  reply.json >> "$GITHUB_STEP_SUMMARY"
+                cp reply.json "results/$setup-$task-$kind.json"
+              done
+            done
+            docker logs model > "results/server-$setup.log" 2>&1
+            docker rm -f model
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: speed-${{ inputs.model }}
+          path: results/
+```
+
+Keep a setup only if it is at least 20% faster on **new code**, which is most of
+what the agent writes. Then run `eval.yml` with it once to confirm that pass@N has
+not dropped. If the server fails to start with `draft-mtp`, the pinned llama.cpp
+cannot use this file.
+
+### 8.2 Which pipeline steps help
+
+The current eval already skips planning, gives the model stubs and asks for no
+tests. These variants change one thing at a time to show what each is worth.
+
+| Variant | Planning | Workspace at start | Model writes |
+|---|---|---|---|
+| `bare` | none | `go.mod` only | code |
+| `planned` | model writes stubs first | `go.mod` only | stubs, then code |
+| `stubs` (current baseline) | none | `start/` | code |
+| `hints` | none | `hints/` | code |
+| `tests` | none | `start/` | code and its own tests |
+
+| Compare | Answers |
+|---|---|
+| `stubs` with `bare` | does a code skeleton help? |
+| `planned` with `bare` | is planning worth its time for simple tasks? |
+| `hints` with `stubs` | do per-function descriptions and import lists help? |
+| `tests` with `stubs` | what does requiring unit tests cost? |
+
+`hints/` is a copy of `start/` with a comment on each type and function:
+
+```go
+// Parse reads MAJOR.MINOR.PATCH[-PRERELEASE][+BUILD].
+// Errors: empty parts, leading zeros, characters outside [0-9A-Za-z-].
+// Uses: errors, strconv, strings.
+func Parse(s string) (Version, error) {
+	return Version{}, errors.New("not implemented")
+}
+```
+
+- Imports are listed in comments, because unused imports do not compile.
+- Hints only restate `task.md`. Adding cases would leak the hidden tests.
+
+Harness changes:
+
+1. Add `"pipeline": {"workspace": "start", "plan": false, "unit_tests": false}`
+   to the configs. These defaults match today's behavior.
+2. `workspace` is `empty`, `start` or `hints`.
+3. `plan` adds one request before the first attempt: write only signatures,
+   comments and zero-value bodies. This approximates the agent's planner; it is
+   not the planner itself. Count its time and tokens.
+4. `unit_tests` asks for tests, which then also drive retries, as in the agent.
+   Afterwards run those tests against `solution/` and record failures as
+   **wrong tests**.
+
+Run `q35-9b-q4` with `roman`, `semver`, `wordcount`, `rpn`, `intervals` and
+`lru`, 3 samples, one task per shard. `stack` is left out because it always
+passes. With 18 samples per variant, trust only differences of about 30 points;
+repeat closer pairs with 5 samples.
+
+If `stubs` or `hints` win, give the agent the same path for issues labelled
+`simple`: Go code builds the stubs from an `## API` block and copies the issue's
+behavior rules into comments, with no planner and no required tests.
+
+## 9. Workflow: validate tasks (`eval-validate.yml`)
+
+Each `start/`, `hints/` and `solution/` has its own `go.mod`.
 
 ```yaml
 name: Validate eval tasks
@@ -144,12 +298,14 @@ jobs:
       - uses: actions/setup-go@4dc6199c7b1a012772edbd06daecab0f50c9053c
         with:
           go-version-file: go.mod
-      - name: Tests must fail on start and pass on solution
+      - name: Tests must fail on start and hints, and pass on solution
         run: |
           for task in eval/tasks/*/; do
-            for kind in start solution; do
+            for kind in start hints solution; do
+              [ -d "$task$kind" ] || continue
               dir=$(mktemp -d)
               cp -r "$task$kind/." "$task"*_test.go "$dir"
+              (cd "$dir" && go test -run '^$' ./...)  # must compile
               if (cd "$dir" && go test ./...); then got=pass; else got=fail; fi
               want=fail
               if [ "$kind" = solution ]; then want=pass; fi
@@ -161,7 +317,7 @@ jobs:
           done
 ```
 
-## 9. Workflow: publish model images (`eval-images.yml`)
+## 10. Workflow: publish model images (`eval-images.yml`)
 
 One image per model file, built from the existing `containers/model.Dockerfile`.
 Settings are passed at `docker run`, so they need no rebuild. Revisions are
@@ -237,7 +393,7 @@ jobs:
             jq -e '.choices[0].message' >/dev/null
 ```
 
-## 10. Workflow: evaluate (`eval.yml`)
+## 11. Workflow: evaluate (`eval.yml`)
 
 ```yaml
 name: Evaluate models
@@ -324,7 +480,7 @@ Estimate, from about 5 tokens/s measured with the 9B Q4 model: 3 to 11 minutes
 per reply. A 12-sample job should take 2 to 4 hours. Slower models need smaller
 shards.
 
-## 11. Reading results
+## 12. Reading results
 
 | Metric | Meaning |
 |---|---|
@@ -345,7 +501,7 @@ Switch production only if the winner is at least 15 points better on pass@N and
 a full step still fits the job limit. Change `models/qwen.lock.json` or
 `profiles/executor.json` in a separate commit.
 
-## 12. Order of work
+## 13. Order of work
 
 | Step | Work | Done when |
 |---|---|---|
@@ -354,6 +510,11 @@ a full step still fits the job limit. Change `models/qwen.lock.json` or
 | 3 | `gossoon eval`, report and `eval.yml` | one task produces a table |
 | 4 | Check assumptions below | each confirmed or config dropped |
 | 5 | Remaining tasks, then the three stages | a decision with numbers |
+| 6 | MTP image and `eval-speed.yml` (8.1) | tokens/s table for four setups |
+| 7 | `pipeline` setting, `hints/` for six tasks (8.2) | five variants compared |
+| 8 | `simple` issue path in the agent | only if step 7 shows a gain |
+
+Steps 6 and 7 are independent. Step 6 is much smaller, so do it first.
 
 A workflow with `workflow_dispatch` can be started only after its file is on
 `main`.

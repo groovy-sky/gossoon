@@ -1,0 +1,87 @@
+name: Benchmark speculative decoding
+
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: "Model ID from eval/models.json"
+        default: "q35-9b-mtp"
+      tasks:
+        description: "Space-separated task IDs from eval/tasks"
+        default: "roman semver wordcount"
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  bench:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      MODEL: ${{ inputs.model }}
+      TASKS: ${{ inputs.tasks }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Free disk
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Same prompts, four server setups
+        run: |
+          [[ "$MODEL" =~ ^[a-z0-9-]+$ && "$TASKS" =~ ^[a-z0-9\ ]+$ ]]
+          short=$(jq -er --arg m "$MODEL" '.[$m].revision[:12]' eval/models.json)
+          image="ghcr.io/$GITHUB_REPOSITORY_OWNER/gossoon-eval-model:$MODEL-$short"
+          model_url="${MODEL_URL:-http://127.0.0.1:8080}"
+          mkdir -p results
+          current_setup=""
+          cleanup() {
+            if [ -n "$current_setup" ]; then
+              docker logs model > "results/server-$current_setup.log" 2>&1 || true
+            fi
+            docker rm -f model >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          {
+            echo "CPU: $(lscpu | sed -n 's/^Model name: *//p')"
+            echo
+            echo "| Setup | Task | Kind | Tokens | Tokens/s | Drafted | Accepted |"
+            echo "|---|---|---|---:|---:|---:|---:|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          for setup in none draft-mtp ngram-mod draft-mtp,ngram-mod; do
+            current_setup="$setup"
+            docker run -d --name model --network=host "$image" \
+              --spec-type "$setup" --spec-draft-n-max 6
+            bash scripts/wait-for-model.sh model "$model_url/health"
+            for task in $TASKS; do
+              for kind in new rewrite; do
+                prompt=$(cat "eval/tasks/$task/task.md")
+                if [ "$kind" = rewrite ]; then
+                  prompt+=$'\n\nAdd a doc comment to every function and send the whole file:\n'
+                  prompt+=$(cat "eval/tasks/$task/solution/"*.go)
+                fi
+                out="results/$setup-$task-$kind.json"
+                jq -n --arg p "$prompt" '{messages: [{role: "user", content: $p}],
+                    temperature: 0.3, seed: 1, max_tokens: 1024,
+                    chat_template_kwargs: {enable_thinking: false}}' |
+                  curl -fsS "$model_url/v1/chat/completions" \
+                    -H 'Content-Type: application/json' --data-binary @- > "$out"
+                jq -r --arg s "$setup" --arg t "$task" --arg k "$kind" '.timings
+                  | "| \($s) | \($t) | \($k) | \(.predicted_n // 0) | \(((.predicted_per_second // 0) * 100 | round) / 100) | \(.draft_n // 0) | \(.draft_n_accepted // 0) |"' \
+                  "$out" >> "$GITHUB_STEP_SUMMARY"
+              done
+            done
+            docker logs model > "results/server-$setup.log" 2>&1
+            docker rm -f model
+            current_setup=""
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: speed-${{ inputs.model }}
+          path: results/

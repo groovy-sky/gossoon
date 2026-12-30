@@ -924,3 +924,177 @@ func TestCoreutilsMCPTestScript(t *testing.T) {
 		t.Fatalf("unexpected script output:\n%s", output)
 	}
 }
+
+func TestEvalSpeedWorkflow(t *testing.T) {
+	root := repositoryRoot(t)
+	workflow := read(t, filepath.Join(root, ".github", "workflows", "eval-speed.yml"))
+	for _, required := range []string{
+		"workflow_dispatch:",
+		`default: "q35-9b-mtp"`,
+		`default: "roman semver wordcount"`,
+		"contents: read",
+		"packages: read",
+		"persist-credentials: false",
+	} {
+		if !strings.Contains(workflow, required) {
+			t.Errorf("eval-speed.yml missing %q", required)
+		}
+	}
+	match := regexp.MustCompile(`(?s)- name: Same prompts, four server setups\n        run: \|\n(.*?)\n      - uses: actions/upload-artifact`).FindStringSubmatch(workflow)
+	if match == nil {
+		t.Fatal("benchmark script not found in eval-speed.yml")
+	}
+	script := match[1]
+
+	workDir := t.TempDir()
+	for _, link := range []string{"eval", "scripts"} {
+		if err := os.Symlink(filepath.Join(root, link), filepath.Join(workDir, link)); err != nil {
+			t.Fatalf("symlink %s: %v", link, err)
+		}
+	}
+
+	bin := t.TempDir()
+	dockerLog := filepath.Join(workDir, "docker.log")
+	writeExecutable(t, filepath.Join(bin, "docker"), `#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_DOCKER_LOG"
+case "$1" in
+  run) exit 0 ;;
+  inspect) printf 'true\n' ;;
+  logs) printf 'fake server log\n' ;;
+  rm) exit 0 ;;
+  *) exit 1 ;;
+esac
+`)
+
+	var calls atomic.Int32
+	fakeLlama := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/health":
+			w.WriteHeader(http.StatusOK)
+		case "/v1/chat/completions":
+			var req struct {
+				Messages []struct {
+					Role    string `json:"role"`
+					Content string `json:"content"`
+				} `json:"messages"`
+				Temperature        float64        `json:"temperature"`
+				Seed               int            `json:"seed"`
+				MaxTokens          int            `json:"max_tokens"`
+				ChatTemplateKwargs map[string]any `json:"chat_template_kwargs"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if req.Temperature != 0.3 || req.Seed != 1 || req.MaxTokens != 1024 {
+				t.Errorf("unexpected sampling params: temp=%v seed=%d max_tokens=%d", req.Temperature, req.Seed, req.MaxTokens)
+			}
+			if think, ok := req.ChatTemplateKwargs["enable_thinking"].(bool); !ok || think {
+				t.Errorf("enable_thinking = %v, want false", req.ChatTemplateKwargs["enable_thinking"])
+			}
+			n := calls.Add(1)
+			if len(req.Messages) != 1 || req.Messages[0].Role != "user" {
+				t.Errorf("call %d: unexpected messages: %+v", n, req.Messages)
+			} else {
+				content := req.Messages[0].Content
+				isRewrite := n%2 == 0
+				hasRewriteHint := strings.Contains(content, "Add a doc comment to every function and send the whole file:")
+				if hasRewriteHint != isRewrite {
+					t.Errorf("call %d: rewrite hint=%t, want %t", n, hasRewriteHint, isRewrite)
+				}
+				if isRewrite && !strings.Contains(content, "package roman") {
+					t.Errorf("call %d: rewrite prompt missing solution source", n)
+				}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{{
+					"message": map[string]any{"role": "assistant", "content": "ok"},
+				}},
+				"timings": map[string]any{
+					"predicted_n":          128,
+					"predicted_per_second": 6.789,
+					"draft_n":              40,
+					"draft_n_accepted":     25,
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(fakeLlama.Close)
+
+	summaryPath := filepath.Join(workDir, "summary.md")
+	cmd := exec.Command("bash", "-euo", "pipefail", "-c", script)
+	cmd.Dir = workDir
+	cmd.Env = append(os.Environ(),
+		"PATH="+bin+":"+os.Getenv("PATH"),
+		"MODEL=q35-9b-mtp",
+		"TASKS=roman",
+		"GITHUB_REPOSITORY_OWNER=groovy-sky",
+		"GITHUB_STEP_SUMMARY="+summaryPath,
+		"MODEL_URL="+fakeLlama.URL,
+		"FAKE_DOCKER_LOG="+dockerLog,
+		"GOSSOON_MODEL_POLL_INTERVAL_SECONDS=0",
+	)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("eval-speed script failed: %v\n%s", err, output)
+	}
+
+	if got := calls.Load(); got != 8 {
+		t.Fatalf("completion calls = %d, want 8", got)
+	}
+
+	dockerCalls := read(t, dockerLog)
+	summary := read(t, summaryPath)
+	wantImage := "ghcr.io/groovy-sky/gossoon-eval-model:q35-9b-mtp-9716a636ee4b"
+	for _, setup := range []string{"none", "draft-mtp", "ngram-mod", "draft-mtp,ngram-mod"} {
+		wantRun := fmt.Sprintf("run -d --name model --network=host %s --spec-type %s --spec-draft-n-max 6", wantImage, setup)
+		if !strings.Contains(dockerCalls, wantRun) {
+			t.Errorf("docker log missing %q:\n%s", wantRun, dockerCalls)
+		}
+		if _, err := os.Stat(filepath.Join(workDir, "results", "server-"+setup+".log")); err != nil {
+			t.Errorf("missing server log for %s: %v", setup, err)
+		}
+		for _, kind := range []string{"new", "rewrite"} {
+			wantRow := fmt.Sprintf("| %s | roman | %s | 128 | 6.79 | 40 | 25 |", setup, kind)
+			if !strings.Contains(summary, wantRow) {
+				t.Errorf("summary missing %q:\n%s", wantRow, summary)
+			}
+			if _, err := os.Stat(filepath.Join(workDir, "results", fmt.Sprintf("%s-roman-%s.json", setup, kind))); err != nil {
+				t.Errorf("missing result json for %s/%s: %v", setup, kind, err)
+			}
+		}
+	}
+
+	// Reject invalid inputs before invoking docker.
+	for _, tc := range []struct {
+		name  string
+		model string
+		tasks string
+	}{
+		{"bad-model", "../escape", "roman"},
+		{"bad-tasks", "q35-9b-mtp", "roman;id"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			badCmd := exec.Command("bash", "-euo", "pipefail", "-c", script)
+			badCmd.Dir = workDir
+			badCmd.Env = append(os.Environ(),
+				"PATH="+bin+":"+os.Getenv("PATH"),
+				"MODEL="+tc.model,
+				"TASKS="+tc.tasks,
+				"GITHUB_REPOSITORY_OWNER=groovy-sky",
+				"GITHUB_STEP_SUMMARY="+filepath.Join(workDir, "bad-summary.md"),
+				"MODEL_URL="+fakeLlama.URL,
+				"FAKE_DOCKER_LOG="+filepath.Join(workDir, "bad-docker.log"),
+			)
+			if out, err := badCmd.CombinedOutput(); err == nil {
+				t.Fatalf("expected %s to fail, succeeded with:\n%s", tc.name, out)
+			}
+			if _, err := os.Stat(filepath.Join(workDir, "bad-docker.log")); !os.IsNotExist(err) {
+				t.Fatalf("invalid input %s must not invoke docker", tc.name)
+			}
+		})
+	}
+}
