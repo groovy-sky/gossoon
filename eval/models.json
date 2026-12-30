@@ -62,5 +62,13 @@
     "sha256": "33e7a72cf5e6e2cfc2f2847075acc013d68bba023e35310cef86b5cf8fdca761",
     "size": 5198911904,
     "chat_template_sha256": "749c9389522945c616d66276cda637639fe83ed4c865eb5bb6dcff7bc7fa34c1"
+  },
+  "g41-8b-q4": {
+    "repository": "ibm-granite/granite-4.1-8b-GGUF",
+    "revision": "865b82c2e7970d82e3731278c88c57ae7138359c",
+    "filename": "granite-4.1-8b-Q4_K_M.gguf",
+    "sha256": "ed902ac9eb6adce5a90c6a08c8ea201b50e23fdc5976d1cd0362006afac5309e",
+    "size": 5347914400,
+    "chat_template_sha256": "fed2756d2d24e127b951dcf139d0b03ab7db8ef23a456128ebc9c2db4901d476"
   }
 }
