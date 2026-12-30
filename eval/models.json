@@ -54,5 +54,13 @@
     "sha256": "e8dd94817e95d6c0939102049d068418269978377b13616c4726235e232841fe",
     "size": 5868826976,
     "chat_template_sha256": "8452ca85cb1e0ff04304c02f417a53305d5ba17f6eb9d5693343ad8355f985a8"
+  },
+  "m3-8b-q4": {
+    "repository": "mistralai/Ministral-3-8B-Instruct-2512-GGUF",
+    "revision": "0102285ad796bd99af90f58de616092e5630e970",
+    "filename": "Ministral-3-8B-Instruct-2512-Q4_K_M.gguf",
+    "sha256": "33e7a72cf5e6e2cfc2f2847075acc013d68bba023e35310cef86b5cf8fdca761",
+    "size": 5198911904,
+    "chat_template_sha256": "749c9389522945c616d66276cda637639fe83ed4c865eb5bb6dcff7bc7fa34c1"
   }
 }

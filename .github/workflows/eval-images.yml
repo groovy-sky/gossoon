@@ -5,7 +5,7 @@ on:
     inputs:
       models:
         description: "JSON list of model IDs from eval/models.json"
-        default: '["q35-9b-q4"]'
+        default: '["m3-8b-q4"]'
 
 permissions:
   contents: read

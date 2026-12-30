@@ -5,7 +5,7 @@ on:
     inputs:
       configs:
         description: "JSON list of config IDs"
-        default: '["q35-9b-q4-base"]'
+        default: '["q35-9b-q4-base","m3-8b-q4-base"]'
       shards:
         description: "JSON list of comma-separated task groups"
         default: '["stack,roman,wordcount,semver"]'
