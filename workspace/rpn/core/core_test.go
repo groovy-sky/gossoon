@@ -46,3 +46,68 @@ func TestStackUnderflow(t *testing.T) {
 		t.Error("expected error on stack underflow, got nil")
 	}
 }
+
+func TestEvalPlus(t *testing.T) {
+	res, err := Eval("3 4 +")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if res != 7 {
+		t.Errorf("expected 7, got %d", res)
+	}
+}
+
+func TestEvalMinus(t *testing.T) {
+	res, err := Eval("10 3 -")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if res != 7 {
+		t.Errorf("expected 7, got %d", res)
+	}
+}
+
+func TestEvalMultiply(t *testing.T) {
+	res, err := Eval("3 4 *")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if res != 12 {
+		t.Errorf("expected 12, got %d", res)
+	}
+}
+
+func TestEvalDivide(t *testing.T) {
+	res, err := Eval("10 2 /")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if res != 5 {
+		t.Errorf("expected 5, got %d", res)
+	}
+}
+
+func TestEvalZeroDivision(t *testing.T) {
+	_, err := Eval("10 0 /")
+	if err == nil || err.Error() != "division by zero" {
+		t.Errorf("expected division by zero error, got %v", err)
+	}
+}
+
+func TestEvalInvalidToken(t *testing.T) {
+	_, err := Eval("3 4 abc")
+	if err == nil {
+		t.Error("expected error for unknown token, got nil")
+	}
+}
+
+func TestEvalMalformedExpression(t *testing.T) {
+	_, err := Eval("3 4 + +")
+	if err == nil {
+		t.Error("expected error for malformed expression (too many operators), got nil")
+	}
+	_, err = Eval("3 4")
+	if err == nil {
+		t.Error("expected error for malformed expression (missing operator), got nil")
+	}
+}
