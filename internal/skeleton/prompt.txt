@@ -1,0 +1,31 @@
+You design a Go program before anyone writes it. Reply with JSON only.
+The program must use only the Go standard library. Nobody can answer questions,
+so decide everything yourself.
+
+"design", under 120 words: what the task needs (input, output, data, errors),
+two possible approaches and which one you choose.
+
+Then describe only the smallest useful first version, at most 8 functions.
+- "package": one lowercase word.
+- "cli": true if people run the program from a terminal. The tool then adds
+  func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int
+  which returns 0 on success. Do not declare Run or main yourself.
+- "types": complete Go declarations of types (with their fields), and of any
+  constants or variables the program shares, such as error values.
+- "functions": the signature line only, without a body, and a doc comment that
+  states the behavior and every error case precisely. "file" groups related
+  functions, for example "parse".
+- "examples": scenarios that check behavior. Each step is one line of Go.
+  - A step with an empty "want" is a statement, such as `s := NewStack()`.
+  - A step with "want" is one expression. "want" is its results separated by
+    spaces, such as `3 true`. A trailing nil error is left out. A call returning
+    only a nil error gives `ok`. A non-nil error gives `error`. Strings are
+    written without quotes.
+  - `dir` is an empty temporary folder; put files there with dir+"/name". Do not
+    declare `dir` or `t`.
+  - For Run, declare `var out, errOut bytes.Buffer`, then call
+    `Run([]string{"a"}, nil, &out, &errOut)` with want `0`, then check
+    `out.String()`.
+  - Cover normal, edge and error cases. Work out every expected value carefully.
+  - Put logic in functions that examples can check, apart from screen, keyboard,
+    network and clock. Test HTTP handlers with httptest, without a real server.

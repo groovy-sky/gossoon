@@ -26,6 +26,20 @@ go run ./cmd/gossoon verify --root . --checks go-test,go-vet \
   --out /tmp/gossoon-evidence.json
 ```
 
+`skeleton` turns a task in plain words into a Go file skeleton without anyone
+approving a design. A running llama.cpp server designs the program; the command
+writes types, function stubs, example tests and `TASK.md`, and keeps only a
+skeleton that passes `go vet`. It is separate from the issue flow.
+
+```sh
+go run ./cmd/skeleton -task "build a CLI calculator" -out /tmp/calc
+go run ./cmd/skeleton -spec /tmp/calc/spec.json -out /tmp/calc-again
+```
+
+The design covers the smallest first version and uses only the standard library.
+The expected values in the examples come from the model and can be wrong. The
+examples run code the model chose, so run them in a sandbox.
+
 ## Issue flow
 
 Maintainers drive the only two human-triggered labels:
