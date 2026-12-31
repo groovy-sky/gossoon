@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
-  "model_id": "Qwen3.5-9B",
-  "gguf_repository": "unsloth/Qwen3.5-9B-GGUF",
+  "model_id": "gemma-4-12b-it",
+  "gguf_repository": "unsloth/gemma-4-12b-it-GGUF",
   "gguf_revision": "latest",
-  "filename": "Qwen3.5-9B-Q4_K_M.gguf",
+  "filename": "gemma-4-12b-it-Q4_K_M.gguf",
   "quantization": "Q4_K_M",
   "runtime_source_revision": "caea914e9d05153aa32b96a846dca543e7cb16be",
   "runtime_digest": "deployment-generated",
   "chat_template_revision": "latest",
   "license": "Apache-2.0",
-  "license_url": "https://huggingface.co/Qwen/Qwen3.5-9B/resolve/main/LICENSE",
-  "provenance_url": "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/tree/main"
+  "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+  "provenance_url": "https://huggingface.co/unsloth/gemma-4-12b-it-GGUF/tree/main"
 }

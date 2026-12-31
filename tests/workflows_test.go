@@ -435,7 +435,7 @@ case "$*" in
     printf '%s\n' '{"sha":"1234567890abcdef1234567890abcdef12345678","gguf":{"chat_template":"test template"}}'
     ;;
   *"/tree/"*)
-    printf '%s\n' '[{"path":"Qwen3.5-9B-Q4_K_M.gguf","lfs":{"oid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","size":123456}}]'
+    printf '%s\n' '[{"path":"gemma-4-12b-it-Q4_K_M.gguf","lfs":{"oid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","size":123456}}]'
     ;;
   *"--head"*)
     printf 'HTTP/2 200\r\nContent-Length: 123456\r\n'
@@ -446,9 +446,9 @@ case "$*" in
     ;;
 esac
 `)
-	// A lock with a draft model keeps that path covered; the Qwen lock has none.
-	draftLock := `{"schema_version":1,"gguf_repository":"Qwen/Qwen3-14B-GGUF","gguf_revision":"latest",` +
-		`"filename":"Qwen3.5-9B-Q4_K_M.gguf","chat_template_revision":"latest",` +
+	// A lock with a draft model keeps that path covered; the base lock has none.
+	draftLock := `{"schema_version":1,"gguf_repository":"unsloth/gemma-4-12b-it-GGUF","gguf_revision":"latest",` +
+		`"filename":"gemma-4-12b-it-Q4_K_M.gguf","chat_template_revision":"latest",` +
 		`"draft_gguf_repository":"Qwen/Qwen3-0.6B-GGUF","draft_filename":"Qwen3-0.6B-Q8_0.gguf"}`
 	draftRoot := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(draftRoot, "models"), 0o700); err != nil {
@@ -460,7 +460,7 @@ esac
 	resolved := []string{
 		"revision=1234567890abcdef1234567890abcdef12345678",
 		"revision_short=1234567890ab",
-		"filename=Qwen3.5-9B-Q4_K_M.gguf",
+		"filename=gemma-4-12b-it-Q4_K_M.gguf",
 		"model_sha256=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 		"model_size=123456",
 	}
