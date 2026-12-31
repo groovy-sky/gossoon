@@ -1,0 +1,21 @@
+{
+  "status": "ready_for_verification",
+  "summary": "implemented approved contract step 4 of 4",
+  "edits": [
+    {
+      "base_revision": "9fdc4e5005105d82e984b8e107aaabaf989a2a57",
+      "file_path": "workspace/rpn/README.md",
+      "replacements": [
+        {
+          "old": "",
+          "new": "# RPN Calculator\n\nA simple command-line tool to evaluate Reverse Polish Notation (RPN) expressions.\n\n## Usage\n\nRun the calculator by providing an RPN expression as a single argument:\n\n```bash\ngo run ./workspace/rpn/cmd/rpn \"3 4 +\"\n```\n\n## Examples\n\nThe following example evaluates `3 + 4` using RPN notation:\n\n```bash\ngo run ./workspace/rpn/cmd/rpn \"3 4 +\"\n# Output: 7\n```\n\n## Options\n\n- `--help`: Display help information.\n"
+        }
+      ]
+    }
+  ],
+  "check_ids": [
+    "go-test",
+    "go-vet",
+    "module-tidy-check"
+  ]
+}
