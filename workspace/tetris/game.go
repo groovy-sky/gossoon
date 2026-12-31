@@ -80,6 +80,46 @@ func (g *Game) IsValidPosition(p Piece) bool {
 	return true
 }
 
+// Rotate attempts to rotate the current piece clockwise and returns true if successful.
+func (g *Game) Rotate() bool {
+	newRotation := (g.Current.Rotation + 1) % len(g.Current.Tetromino.Shapes)
+	tempPiece := g.Current
+	tempPiece.Rotation = newRotation
+
+	if g.IsValidPosition(tempPiece) {
+		g.Current = tempPiece
+		return true
+	}
+	return false
+}
+
+// Move moves the piece in a given direction and returns true if the move is valid.
+func (g *Game) Move(dx, dy int) bool {
+	newPiece := g.Current
+	newPiece.X += dx
+	newPiece.Y += dy
+	if g.IsValidPosition(newPiece) {
+		g.Current = newPiece
+		return true
+	}
+	return false
+}
+
+// Drop moves the piece down by one row and locks it if it hits something.
+func (g *Game) Drop() {
+	if !g.Move(0, 1) {
+		g.LockPiece()
+	}
+}
+
+// HardDrop immediately locks the piece at its lowest possible position.
+func (g *Game) HardDrop() {
+	for g.Move(0, 1) {
+		// Keep moving down until Move returns false
+	}
+	g.LockPiece()
+}
+
 // LockPiece places the current piece onto the board and checks for game over.
 func (g *Game) LockPiece() {
 	shape := g.Current.Tetromino.Shapes[g.Current.Rotation]
@@ -90,19 +130,44 @@ func (g *Game) LockPiece() {
 		}
 	}
 
-	// Check Game Over: if any piece is at the top row
-	for y := 0; y < BoardHeight; y++ {
-		for x := 0; x < BoardWidth; x++ {
-			if g.Board.Grid[y][x] != 0 {
-				// This logic is simplified for step 1, full check in step 2
-			}
-		}
-	}
+	g.clearLines()
 
 	g.Current = g.Next
 	g.Next = g.spawnPiece()
 
 	if !g.IsValidPosition(g.Current) {
 		g.IsGameOver = true
+	}
+}
+
+func (g *Game) clearLines() {
+	lines := 0
+	for y := 0; y < BoardHeight; y++ {
+		full := true
+		for x := 0; x < BoardWidth; x++ {
+			if g.Board.Grid[y][x] == 0 {
+				full = false
+				break
+			}
+		}
+
+		if full {
+			lines++
+			for i := y; i > 0; i-- {
+				g.Board.Grid[i] = g.Board.Grid[i-1]
+			}
+			// Clear top row
+			for x := 0; x < BoardWidth; x++ {
+				g.Board.Grid[0][x] = 0
+			}
+		}
+	}
+
+	if lines > 0 {
+		g.LinesCleared += lines
+		g.Score += lines * 100 * g.Level
+		if g.LinesCleared >= (g.Level * 10) {
+			g.Level++
+		}
 	}
 }
