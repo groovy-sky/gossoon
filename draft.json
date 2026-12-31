@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "steps": [
+    {
+      "summary": "Implement the Stack type with Push, Pop (error on empty), and Len methods in the core package.",
+      "editable_path": "workspace/rpn/core",
+      "requirement_ids": [
+        "R2",
+        "R3",
+        "R8"
+      ]
+    },
+    {
+      "summary": "Implement the Eval function to process RPN expressions (+, -, *, /) and handle errors for division by zero or invalid tokens.",
+      "editable_path": "workspace/rpn/core",
+      "requirement_ids": [
+        "R2",
+        "R4",
+        "R8"
+      ]
+    },
+    {
+      "summary": "Create the CLI application to accept a single RPN expression argument, handle --help, and exit with non-zero status on errors.",
+      "editable_path": "workspace/rpn/cmd/rpn",
+      "requirement_ids": [
+        "R1",
+        "R5",
+        "R6"
+      ]
+    },
+    {
+      "summary": "Update the README.md with usage instructions and a sample RPN expression example.",
+      "editable_path": "workspace/rpn",
+      "requirement_ids": [
+        "R1",
+        "R7"
+      ]
+    }
+  ]
+}

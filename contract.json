@@ -1,0 +1,169 @@
+{
+  "schema_version": 2,
+  "task_id": "issue-28",
+  "requirements": [
+    {
+      "id": "R1",
+      "text": "Build a reverse Polish notation calculator entirely below workspace/rpn, with its CLI at go run ./workspace/rpn/cmd/rpn."
+    },
+    {
+      "id": "R2",
+      "text": "Use only the Go standard library and preserve the repository module and all existing protected files."
+    },
+    {
+      "id": "R3",
+      "text": "In package workspace/rpn/core, provide a Stack type with Push, Pop and Len methods, where Pop returns an error on an empty stack."
+    },
+    {
+      "id": "R4",
+      "text": "In package workspace/rpn/core, provide an Eval function for integer expressions using + - * and /, returning an error for division by zero, unknown tokens or malformed expressions."
+    },
+    {
+      "id": "R5",
+      "text": "The CLI takes the whole expression as one argument, so go run ./workspace/rpn/cmd/rpn \"3 4 +\" prints 7."
+    },
+    {
+      "id": "R6",
+      "text": "The CLI supports --help and exits with a non-zero status for unknown flags or invalid expressions."
+    },
+    {
+      "id": "R7",
+      "text": "Document usage with one example in workspace/rpn/README.md."
+    },
+    {
+      "id": "R8",
+      "text": "Add Go tests for stack underflow, each operator, division by zero and invalid tokens."
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "id": "T1",
+      "command_id": "go-test",
+      "requirement_ids": [
+        "R2",
+        "R3",
+        "R8"
+      ],
+      "step": 1
+    },
+    {
+      "id": "T2",
+      "command_id": "go-test",
+      "requirement_ids": [
+        "R2",
+        "R4",
+        "R8"
+      ],
+      "step": 2
+    },
+    {
+      "id": "T3",
+      "command_id": "go-test",
+      "requirement_ids": [
+        "R1",
+        "R5",
+        "R6"
+      ],
+      "step": 3
+    },
+    {
+      "id": "T4",
+      "command_id": "go-test",
+      "requirement_ids": [
+        "R1",
+        "R7"
+      ],
+      "step": 4
+    }
+  ],
+  "test_files": [
+    {
+      "path": "workspace/rpn/core/step_01_issue-28_3362d562-017f-588c-b861-d55e5bcf46f4_test.go",
+      "content": "package core\n\nimport (\n\t\"go/ast\"\n\t\"go/parser\"\n\t\"go/token\"\n\t\"io/fs\"\n\n\t\"path/filepath\"\n\t\"strconv\"\n\t\"strings\"\n\t\"testing\"\n)\n\nfunc TestStackImplementation_Step01(t *testing.T) {\n\tvar sources []string\n\terr := filepath.WalkDir(\".\", func(file string, d fs.DirEntry, walkErr error) error {\n\t\tif walkErr == nil \u0026\u0026 !d.IsDir() {\n\t\t\tsources = append(sources, file)\n\t\t}\n\t\treturn walkErr\n\t})\n\tif err != nil {\n\t\tt.Fatalf(\"read package directory: %v\", err)\n\t}\n\tfset := token.NewFileSet()\n\timplFiles := 0\n\trealTests := 0\n\tvar testNames []string\n\tfor _, source := range sources {\n\t\tname := filepath.Base(source)\n\t\tif !strings.HasSuffix(name, \".go\") {\n\t\t\tcontinue\n\t\t}\n\t\tif strings.HasPrefix(name, \"step_\") \u0026\u0026 strings.HasSuffix(name, \"_test.go\") {\n\t\t\tcontinue\n\t\t}\n\t\tparsed, parseErr := parser.ParseFile(fset, source, nil, 0)\n\t\tif parseErr != nil {\n\t\t\tt.Fatalf(\"parse %s: %v\", name, parseErr)\n\t\t}\n\t\tif !strings.HasSuffix(name, \"_test.go\") {\n\t\t\tif len(parsed.Decls) \u003e 0 {\n\t\t\t\timplFiles++\n\t\t\t}\n\t\t\tcontinue\n\t\t}\n\t\tfor _, decl := range parsed.Decls {\n\t\t\tfn, ok := decl.(*ast.FuncDecl)\n\t\t\tif !ok || fn.Recv != nil || !strings.HasPrefix(fn.Name.Name, \"Test\") || fn.Body == nil || len(fn.Body.List) == 0 {\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\tif len(fn.Body.List) == 1 {\n\t\t\t\tif ifStmt, ok := fn.Body.List[0].(*ast.IfStmt); ok \u0026\u0026 ifStmt.Init == nil \u0026\u0026 ifStmt.Else == nil {\n\t\t\t\t\tif id, ok := ifStmt.Cond.(*ast.Ident); ok \u0026\u0026 id.Name == \"false\" {\n\t\t\t\t\t\tcontinue\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t}\n\t\t\thasAssert := false\n\t\t\tast.Inspect(fn.Body, func(n ast.Node) bool {\n\t\t\t\tcall, ok := n.(*ast.CallExpr)\n\t\t\t\tif !ok {\n\t\t\t\t\treturn true\n\t\t\t\t}\n\t\t\t\tsel, ok := call.Fun.(*ast.SelectorExpr)\n\t\t\t\tif !ok {\n\t\t\t\t\treturn true\n\t\t\t\t}\n\t\t\t\tswitch sel.Sel.Name {\n\t\t\t\tcase \"Error\", \"Errorf\", \"Fatal\", \"Fatalf\", \"Fail\", \"FailNow\", \"Run\":\n\t\t\t\t\thasAssert = true\n\t\t\t\t\tif sel.Sel.Name == \"Run\" \u0026\u0026 len(call.Args) \u003e 0 {\n\t\t\t\t\t\tif lit, ok := call.Args[0].(*ast.BasicLit); ok \u0026\u0026 lit.Kind == token.STRING {\n\t\t\t\t\t\t\tif unq, uErr := strconv.Unquote(lit.Value); uErr == nil {\n\t\t\t\t\t\t\t\ttestNames = append(testNames, strings.ToLower(unq))\n\t\t\t\t\t\t\t}\n\t\t\t\t\t\t}\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t\treturn true\n\t\t\t})\n\t\t\tif !hasAssert {\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\trealTests++\n\t\t\ttestNames = append(testNames, strings.ToLower(fn.Name.Name))\n\t\t}\n\t}\n\tif implFiles \u003c 1 {\n\t\tt.Errorf(\"found %d non-test .go implementation file(s), want at least 1\", implFiles)\n\t}\n\tif realTests \u003c 4 {\n\t\tt.Errorf(\"found %d runnable non-frozen Test* function(s) with assertions, want at least 4 (add unit tests in a separate *_test.go file such as core_test.go; do not edit step_*_test.go)\", realTests)\n\t}\n\tnorm := strings.NewReplacer(\" \", \"\", \"_\", \"\", \"-\", \"\")\n\tfor _, want := range []string{\"Push\", \"Pop\", \"Len\", \"underflow\"} {\n\t\tneedle := norm.Replace(strings.ToLower(want))\n\t\tmatched := false\n\t\tfor _, got := range testNames {\n\t\t\tif strings.Contains(norm.Replace(got), needle) {\n\t\t\t\tmatched = true\n\t\t\t\tbreak\n\t\t\t}\n\t\t}\n\t\tif !matched {\n\t\t\tt.Errorf(\"missing unit test or subtest covering %q (found tests: %v)\", want, testNames)\n\t\t}\n\t}\n}\n",
+      "command_id": "go-test",
+      "step": 1
+    },
+    {
+      "path": "workspace/rpn/core/step_02_issue-28_3362d562-017f-588c-b861-d55e5bcf46f4_test.go",
+      "content": "package core\n\nimport (\n\t\"go/ast\"\n\t\"go/parser\"\n\t\"go/token\"\n\t\"io/fs\"\n\n\t\"path/filepath\"\n\t\"strconv\"\n\t\"strings\"\n\t\"testing\"\n)\n\nfunc TestEvalImplementation_Step02(t *testing.T) {\n\tvar sources []string\n\terr := filepath.WalkDir(\".\", func(file string, d fs.DirEntry, walkErr error) error {\n\t\tif walkErr == nil \u0026\u0026 !d.IsDir() {\n\t\t\tsources = append(sources, file)\n\t\t}\n\t\treturn walkErr\n\t})\n\tif err != nil {\n\t\tt.Fatalf(\"read package directory: %v\", err)\n\t}\n\tfset := token.NewFileSet()\n\timplFiles := 0\n\trealTests := 0\n\tvar testNames []string\n\tfor _, source := range sources {\n\t\tname := filepath.Base(source)\n\t\tif !strings.HasSuffix(name, \".go\") {\n\t\t\tcontinue\n\t\t}\n\t\tif strings.HasPrefix(name, \"step_\") \u0026\u0026 strings.HasSuffix(name, \"_test.go\") {\n\t\t\tcontinue\n\t\t}\n\t\tparsed, parseErr := parser.ParseFile(fset, source, nil, 0)\n\t\tif parseErr != nil {\n\t\t\tt.Fatalf(\"parse %s: %v\", name, parseErr)\n\t\t}\n\t\tif !strings.HasSuffix(name, \"_test.go\") {\n\t\t\tif len(parsed.Decls) \u003e 0 {\n\t\t\t\timplFiles++\n\t\t\t}\n\t\t\tcontinue\n\t\t}\n\t\tfor _, decl := range parsed.Decls {\n\t\t\tfn, ok := decl.(*ast.FuncDecl)\n\t\t\tif !ok || fn.Recv != nil || !strings.HasPrefix(fn.Name.Name, \"Test\") || fn.Body == nil || len(fn.Body.List) == 0 {\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\tif len(fn.Body.List) == 1 {\n\t\t\t\tif ifStmt, ok := fn.Body.List[0].(*ast.IfStmt); ok \u0026\u0026 ifStmt.Init == nil \u0026\u0026 ifStmt.Else == nil {\n\t\t\t\t\tif id, ok := ifStmt.Cond.(*ast.Ident); ok \u0026\u0026 id.Name == \"false\" {\n\t\t\t\t\t\tcontinue\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t}\n\t\t\thasAssert := false\n\t\t\tast.Inspect(fn.Body, func(n ast.Node) bool {\n\t\t\t\tcall, ok := n.(*ast.CallExpr)\n\t\t\t\tif !ok {\n\t\t\t\t\treturn true\n\t\t\t\t}\n\t\t\t\tsel, ok := call.Fun.(*ast.SelectorExpr)\n\t\t\t\tif !ok {\n\t\t\t\t\treturn true\n\t\t\t\t}\n\t\t\t\tswitch sel.Sel.Name {\n\t\t\t\tcase \"Error\", \"Errorf\", \"Fatal\", \"Fatalf\", \"Fail\", \"FailNow\", \"Run\":\n\t\t\t\t\thasAssert = true\n\t\t\t\t\tif sel.Sel.Name == \"Run\" \u0026\u0026 len(call.Args) \u003e 0 {\n\t\t\t\t\t\tif lit, ok := call.Args[0].(*ast.BasicLit); ok \u0026\u0026 lit.Kind == token.STRING {\n\t\t\t\t\t\t\tif unq, uErr := strconv.Unquote(lit.Value); uErr == nil {\n\t\t\t\t\t\t\t\ttestNames = append(testNames, strings.ToLower(unq))\n\t\t\t\t\t\t\t}\n\t\t\t\t\t\t}\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t\treturn true\n\t\t\t})\n\t\t\tif !hasAssert {\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\trealTests++\n\t\t\ttestNames = append(testNames, strings.ToLower(fn.Name.Name))\n\t\t}\n\t}\n\tif implFiles \u003c 2 {\n\t\tt.Errorf(\"found %d non-test .go implementation file(s), want at least 2\", implFiles)\n\t}\n\tif realTests \u003c 6 {\n\t\tt.Errorf(\"found %d runnable non-frozen Test* function(s) with assertions, want at least 6 (add unit tests in a separate *_test.go file such as core_test.go; do not edit step_*_test.go)\", realTests)\n\t}\n\tnorm := strings.NewReplacer(\" \", \"\", \"_\", \"\", \"-\", \"\")\n\tfor _, want := range []string{\"eval\", \"plus\", \"minus\", \"multiply\", \"divide\", \"zero_division\"} {\n\t\tneedle := norm.Replace(strings.ToLower(want))\n\t\tmatched := false\n\t\tfor _, got := range testNames {\n\t\t\tif strings.Contains(norm.Replace(got), needle) {\n\t\t\t\tmatched = true\n\t\t\t\tbreak\n\t\t\t}\n\t\t}\n\t\tif !matched {\n\t\t\tt.Errorf(\"missing unit test or subtest covering %q (found tests: %v)\", want, testNames)\n\t\t}\n\t}\n}\n",
+      "command_id": "go-test",
+      "step": 2
+    },
+    {
+      "path": "workspace/rpn/cmd/rpn/step_03_issue-28_3362d562-017f-588c-b861-d55e5bcf46f4_test.go",
+      "content": "package main\n\nimport (\n\t\"os/exec\"\n\t\"strings\"\n\t\"testing\"\n)\n\nfunc TestCLIFunctionality_Step03(t *testing.T) {\n\tcontainsPhrase := func(text, phrase string) bool {\n\t\twords := strings.Fields(strings.ToLower(phrase))\n\t\tfor _, line := range strings.Split(strings.ToLower(text), \"\\n\") {\n\t\t\tfound := 0\n\t\t\tfor _, word := range words {\n\t\t\t\tif strings.Contains(line, strings.TrimRight(word, \".,;:!\")) {\n\t\t\t\t\tfound++\n\t\t\t\t}\n\t\t\t}\n\t\t\tif found == len(words) {\n\t\t\t\treturn true\n\t\t\t}\n\t\t}\n\t\treturn false\n\t}\n\tt.Run(\"HelpFlag\", func(t *testing.T) {\n\t\tcmd := exec.Command(\"go\", \"run\", \".\", \"--help\")\n\t\tout, err := cmd.CombinedOutput()\n\t\tif err != nil {\n\t\t\tt.Fatalf(\"command failed: %v; output=%s\", err, out)\n\t\t}\n\t\tfor _, want := range []string{\"Usage\"} {\n\t\t\tif !containsPhrase(string(out), want) {\n\t\t\t\tt.Errorf(\"output missing %q; got %s\", want, out)\n\t\t\t}\n\t\t}\n\t})\n\tt.Run(\"ValidExpression\", func(t *testing.T) {\n\t\tcmd := exec.Command(\"go\", \"run\", \".\", \"3 4 +\")\n\t\tout, err := cmd.CombinedOutput()\n\t\tif err != nil {\n\t\t\tt.Fatalf(\"command failed: %v; output=%s\", err, out)\n\t\t}\n\t\tfor _, want := range []string{\"7\"} {\n\t\t\tif !containsPhrase(string(out), want) {\n\t\t\t\tt.Errorf(\"output missing %q; got %s\", want, out)\n\t\t\t}\n\t\t}\n\t})\n\tt.Run(\"InvalidExpressionExit\", func(t *testing.T) {\n\t\tcmd := exec.Command(\"go\", \"run\", \".\", \"3 4 + /\")\n\t\tout, err := cmd.CombinedOutput()\n\t\tif err == nil {\n\t\t\tt.Fatalf(\"expected non-zero exit status, got success; output=%s\", out)\n\t\t}\n\t})\n\tt.Run(\"UnknownFlagExit\", func(t *testing.T) {\n\t\tcmd := exec.Command(\"go\", \"run\", \".\", \"--unknown\")\n\t\tout, err := cmd.CombinedOutput()\n\t\tif err == nil {\n\t\t\tt.Fatalf(\"expected non-zero exit status, got success; output=%s\", out)\n\t\t}\n\t})\n}\n",
+      "command_id": "go-test",
+      "step": 3
+    },
+    {
+      "path": "workspace/rpn/step_04_issue-28_3362d562-017f-588c-b861-d55e5bcf46f4_test.go",
+      "content": "package rpn\n\nimport (\n\t\"os\"\n\t\"strings\"\n\t\"testing\"\n)\n\n// gossoon:layout {\"dirs\":[\"core\",\"cmd/rpn\"],\"docs\":[{\"path\":\"README.md\",\"contains\":[\"3 4 +\"]}]}\n\nfunc TestREADMEContent_Step04(t *testing.T) {\n\tcontainsPhrase := func(text, phrase string) bool {\n\t\twords := strings.Fields(strings.ToLower(phrase))\n\t\tfor _, line := range strings.Split(strings.ToLower(text), \"\\n\") {\n\t\t\tfound := 0\n\t\t\tfor _, word := range words {\n\t\t\t\tif strings.Contains(line, strings.TrimRight(word, \".,;:!\")) {\n\t\t\t\t\tfound++\n\t\t\t\t}\n\t\t\t}\n\t\t\tif found == len(words) {\n\t\t\t\treturn true\n\t\t\t}\n\t\t}\n\t\treturn false\n\t}\n\tfor _, dir := range []string{\"core\", \"cmd/rpn\"} {\n\t\tinfo, err := os.Stat(dir)\n\t\tif err != nil {\n\t\t\tt.Fatalf(\"expected directory %q: %v\", dir, err)\n\t\t}\n\t\tif !info.IsDir() {\n\t\t\tt.Fatalf(\"expected %q to be a directory\", dir)\n\t\t}\n\t}\n\tdata1, err1 := os.ReadFile(\"README.md\")\n\tif err1 != nil {\n\t\tt.Fatalf(\"read %q: %v\", \"README.md\", err1)\n\t}\n\tfor _, want := range []string{\"3 4 +\"} {\n\t\tif !containsPhrase(string(data1), want) {\n\t\t\tt.Errorf(\"%q missing expected text %q\", \"README.md\", want)\n\t\t}\n\t}\n}\n",
+      "command_id": "go-test",
+      "step": 4
+    }
+  ],
+  "steps": [
+    {
+      "id": 1,
+      "summary": "Implement the Stack type with Push, Pop (error on empty), and Len methods in the core package.",
+      "editable_paths": [
+        "workspace/rpn/core"
+      ],
+      "check_ids": [
+        "go-test",
+        "go-vet",
+        "module-tidy-check"
+      ]
+    },
+    {
+      "id": 2,
+      "summary": "Implement the Eval function to process RPN expressions (+, -, *, /) and handle errors for division by zero or invalid tokens.",
+      "editable_paths": [
+        "workspace/rpn/core"
+      ],
+      "check_ids": [
+        "go-test",
+        "go-vet",
+        "module-tidy-check"
+      ]
+    },
+    {
+      "id": 3,
+      "summary": "Create the CLI application to accept a single RPN expression argument, handle --help, and exit with non-zero status on errors.",
+      "editable_paths": [
+        "workspace/rpn/cmd/rpn"
+      ],
+      "check_ids": [
+        "go-test",
+        "go-vet",
+        "module-tidy-check"
+      ]
+    },
+    {
+      "id": 4,
+      "summary": "Update the README.md with usage instructions and a sample RPN expression example.",
+      "editable_paths": [
+        "workspace/rpn"
+      ],
+      "check_ids": [
+        "go-test",
+        "go-vet",
+        "module-tidy-check"
+      ]
+    }
+  ],
+  "scaffold_files": [
+    {
+      "path": "workspace/rpn/core/stack.go",
+      "content": "package core\n\ntype Stack struct {\n\tdata []int\n}\n\nfunc NewStack() *Stack {\n\treturn \u0026Stack{data: make([]int, 0)}\n}\n\nfunc (s *Stack) Push(val int) {\n\t// Stub\n}\n\nfunc (s *Stack) Pop() (int, error) {\n\treturn 0, nil\n}\n\nfunc (s *Stack) Len() int {\n\treturn 0\n}\n"
+    },
+    {
+      "path": "workspace/rpn/core/evaluator.go",
+      "content": "package core\n\n// Eval processes RPN expressions using +, -, *, /.\nfunc Eval(expression string) (int, error) {\n\treturn 0, nil\n}\n"
+    },
+    {
+      "path": "workspace/rpn/cmd/rpn/main.go",
+      "content": "package main\n\nimport (\n\t\"fmt\"\n\t\"github.com/groovy-sky/gossoon/workspace/rpn/core\"\n\t\"os\"\n)\n\nfunc main() {\n\tif len(os.Args) \u003c 2 {\n\t\tfmt.Println(\"Usage: rpn [expression]\")\n\t\tos.Exit(1)\n\t}\n\n\tif os.Args[1] == \"--help\" {\n\t\tfmt.Println(\"RPN Calculator - Evaluate reverse Polish notation expressions.\")\n\t\treturn\n\t}\n\n\tresult, err := core.Eval(os.Args[1])\n\tif err != nil {\n\t\tfmt.Fprintf(os.Stderr, \"Error: %v\\n\", err)\n\t\tos.Exit(1)\n\t}\n\n\tfmt.Println(result)\n}\n"
+    }
+  ]
+}
