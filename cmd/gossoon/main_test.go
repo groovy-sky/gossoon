@@ -918,6 +918,32 @@ func TestAppendFeedbackBoundsModelVisibleDiagnostics(t *testing.T) {
 	}
 }
 
+func TestWriteRejectsPackageThatDoesNotFitDirectory(t *testing.T) {
+	workspace := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(workspace, "tetris"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	frozen := "package tetris\n\nimport \"testing\"\n\nfunc TestStep(t *testing.T) { t.Log(1) }\n"
+	if err := os.WriteFile(filepath.Join(workspace, "tetris", "step_01_test.go"), []byte(frozen), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, pkg string) error {
+		raw, _ := json.Marshal(map[string]any{"path": name,
+			"content": "package " + pkg + "\n\nimport \"testing\"\n\nfunc TestGame(t *testing.T) { t.Log(1) }\n"})
+		_, _, err := normalizeMCPToolParams("write_file", raw, workspace, []string{"tetris"}, nil, "", false, true)
+		return err
+	}
+
+	if err := write("tetris/game_test.go", "game"); err == nil || !strings.Contains(err.Error(), `"tetris/game/game_test.go"`) {
+		t.Fatalf("expected package mismatch with a suggested path, got %v", err)
+	}
+	for name, pkg := range map[string]string{"tetris/game_test.go": "tetris_test", "tetris/game/game_test.go": "game"} {
+		if err := write(name, pkg); err != nil {
+			t.Errorf("write %s as package %s: %v", name, pkg, err)
+		}
+	}
+}
+
 func TestExecutorKeepsDeclarationsFromEarlierSteps(t *testing.T) {
 	workspace := t.TempDir()
 	srv, err := mcpserver.New(workspace, mcpserver.DefaultLimits(), log.New(io.Discard, "", 0))

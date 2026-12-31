@@ -7,6 +7,7 @@ import (
 	"go/parser"
 	"go/token"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -285,6 +286,41 @@ func DropRedeclaredMethods(stubPath, stub, content string) (string, bool) {
 		return stub, false
 	}
 	return string(formatted), true
+}
+
+// CheckDirPackage rejects a file whose package does not fit the other Go files
+// in its directory. It would break the build, and the worker cannot delete it.
+func CheckDirPackage(targetPath, pkg, dir string) error {
+	packageOf := func(name, declared string) string {
+		if strings.HasSuffix(name, "_test.go") {
+			return strings.TrimSuffix(declared, "_test")
+		}
+		return declared
+	}
+	entries, err := os.ReadDir(dir)
+	if dir == "" || err != nil {
+		return nil
+	}
+	want := packageOf(targetPath, pkg)
+	other := ""
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".go") || name == path.Base(targetPath) {
+			continue
+		}
+		parsed, err := parser.ParseFile(token.NewFileSet(), filepath.Join(dir, name), nil, parser.PackageClauseOnly)
+		if err != nil {
+			continue
+		}
+		if other = packageOf(name, parsed.Name.Name); other == want {
+			return nil
+		}
+	}
+	if other == "" {
+		return nil
+	}
+	return fmt.Errorf("%q declares package %q, but %q holds package %q; use \"package %s\" there, or write the file to %q",
+		targetPath, pkg, path.Dir(targetPath), other, other, path.Join(path.Dir(targetPath), want, path.Base(targetPath)))
 }
 
 // CheckPackageDuplicateDecls rejects Go source that redeclares a top-level

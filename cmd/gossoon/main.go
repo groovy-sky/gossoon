@@ -757,6 +757,9 @@ func normalizeMCPToolParamsWithRepairs(
 				if workspaceDir != "" {
 					pkgDir = filepath.Join(workspaceDir, filepath.Dir(filepath.FromSlash(clean)))
 				}
+				if pkgErr := goquality.CheckDirPackage(clean, parsedFile.Name.Name, pkgDir); pkgErr != nil {
+					return raw, loggedPath, 0, pkgErr
+				}
 				if dupErr := goquality.CheckPackageDuplicateDecls(clean, content, pkgDir); dupErr != nil {
 					return raw, loggedPath, 0, fmt.Errorf("duplicate Go declaration in %q: %w", target, dupErr)
 				}
