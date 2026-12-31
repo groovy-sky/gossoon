@@ -1,0 +1,21 @@
+{
+  "status": "ready_for_verification",
+  "summary": "implemented approved contract step 3 of 4",
+  "edits": [
+    {
+      "base_revision": "4d144e6a4654755e27844021826b8ffdd9265dd2",
+      "file_path": "workspace/rpn/cmd/rpn/main.go",
+      "replacements": [
+        {
+          "old": "",
+          "new": "package main\n\nimport (\n\t\"fmt\"\n\t\"github.com/groovy-sky/gossoon/workspace/rpn/core\"\n\t\"os\"\n)\n\nfunc main() {\n\targs := os.Args[1:]\n\tif len(args) == 0 {\n\t\tfmt.Println(\"Usage: rpn [expression]\")\n\t\tos.Exit(1)\n\t}\n\n\t// Check for flags first\n\tfor _, arg := range args {\n\t\tif arg == \"--help\" {\n\t\t\tfmt.Println(\"RPN Calculator - Evaluate reverse Polish notation expressions.\")\n\t\t\tfmt.Println(\"Usage: rpn [expression]\")\n\t\t\treturn\n\t\t}\n\t\tif len(arg) \u003e 2 \u0026\u0026 arg[:2] == \"--\" {\n\t\t\t// Treat any other flag starting with -- as an unknown flag\n\t\t\tos.Exit(1)\n\t\t}\n\t}\n\n\t// If we reach here, the first non-flag argument is the expression\n\texpression := args[0]\n\tresult, err := core.Eval(expression)\n\tif err != nil {\n\t\tfmt.Fprintf(os.Stderr, \"Error: %v\\n\", err)\n\t\tos.Exit(1)\n\t}\n\n\tfmt.Println(result)\n}\n"
+        }
+      ]
+    }
+  ],
+  "check_ids": [
+    "go-test",
+    "go-vet",
+    "module-tidy-check"
+  ]
+}
