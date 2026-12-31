@@ -1,0 +1,31 @@
+{
+  "status": "ready_for_verification",
+  "summary": "implemented approved contract step 2 of 4",
+  "edits": [
+    {
+      "base_revision": "34ee050efa7d28eae6674f5caedfae286b248a32",
+      "file_path": "workspace/rpn/core/core_test.go",
+      "replacements": [
+        {
+          "old": "package core\n\nimport (\n\t\"testing\"\n)\n\nfunc TestPush(t *testing.T) {\n\ts := NewStack()\n\ts.Push(10)\n\tif s.Len() != 1 {\n\t\tt.Errorf(\"expected length 1, got %d\", s.Len())\n\t}\n}\n\nfunc TestPop(t *testing.T) {\n\ts := NewStack()\n\ts.Push(42)\n\tval, err := s.Pop()\n\tif err != nil {\n\t\tt.Fatalf(\"unexpected error: %v\", err)\n\t}\n\tif val != 42 {\n\t\tt.Errorf(\"expected 42, got %d\", val)\n\t}\n\tif s.Len() != 0 {\n\t\tt.Errorf(\"expected length 0, got %d\", s.Len())\n\t}\n}\n\nfunc TestLen(t *testing.T) {\n\ts := NewStack()\n\tif s.Len() != 0 {\n\t\tt.Errorf(\"expected length 0, got %d\", s.Len())\n\t}\n\ts.Push(1)\n\ts.Push(2)\n\tif s.Len() != 2 {\n\t\tt.Errorf(\"expected length 2, got %d\", s.Len())\n\t}\n}\n\nfunc TestStackUnderflow(t *testing.T) {\n\ts := NewStack()\n\t_, err := s.Pop()\n\tif err == nil {\n\t\tt.Error(\"expected error on stack underflow, got nil\")\n\t}\n}\n",
+          "new": "package core\n\nimport (\n\t\"testing\"\n)\n\nfunc TestPush(t *testing.T) {\n\ts := NewStack()\n\ts.Push(10)\n\tif s.Len() != 1 {\n\t\tt.Errorf(\"expected length 1, got %d\", s.Len())\n\t}\n}\n\nfunc TestPop(t *testing.T) {\n\ts := NewStack()\n\ts.Push(42)\n\tval, err := s.Pop()\n\tif err != nil {\n\t\tt.Fatalf(\"unexpected error: %v\", err)\n\t}\n\tif val != 42 {\n\t\tt.Errorf(\"expected 42, got %d\", val)\n\t}\n\tif s.Len() != 0 {\n\t\tt.Errorf(\"expected length 0, got %d\", s.Len())\n\t}\n}\n\nfunc TestLen(t *testing.T) {\n\ts := NewStack()\n\tif s.Len() != 0 {\n\t\tt.Errorf(\"expected length 0, got %d\", s.Len())\n\t}\n\ts.Push(1)\n\ts.Push(2)\n\tif s.Len() != 2 {\n\t\tt.Errorf(\"expected length 2, got %d\", s.Len())\n\t}\n}\n\nfunc TestStackUnderflow(t *testing.T) {\n\ts := NewStack()\n\t_, err := s.Pop()\n\tif err == nil {\n\t\tt.Error(\"expected error on stack underflow, got nil\")\n\t}\n}\n\nfunc TestEvalPlus(t *testing.T) {\n\tres, err := Eval(\"3 4 +\")\n\tif err != nil {\n\t\tt.Fatalf(\"unexpected error: %v\", err)\n\t}\n\tif res != 7 {\n\t\tt.Errorf(\"expected 7, got %d\", res)\n\t}\n}\n\nfunc TestEvalMinus(t *testing.T) {\n\tres, err := Eval(\"10 3 -\")\n\tif err != nil {\n\t\tt.Fatalf(\"unexpected error: %v\", err)\n\t}\n\tif res != 7 {\n\t\tt.Errorf(\"expected 7, got %d\", res)\n\t}\n}\n\nfunc TestEvalMultiply(t *testing.T) {\n\tres, err := Eval(\"3 4 *\")\n\tif err != nil {\n\t\tt.Fatalf(\"unexpected error: %v\", err)\n\t}\n\tif res != 12 {\n\t\tt.Errorf(\"expected 12, got %d\", res)\n\t}\n}\n\nfunc TestEvalDivide(t *testing.T) {\n\tres, err := Eval(\"10 2 /\")\n\tif err != nil {\n\t\tt.Fatalf(\"unexpected error: %v\", err)\n\t}\n\tif res != 5 {\n\t\tt.Errorf(\"expected 5, got %d\", res)\n\t}\n}\n\nfunc TestEvalZeroDivision(t *testing.T) {\n\t_, err := Eval(\"10 0 /\")\n\tif err == nil || err.Error() != \"division by zero\" {\n\t\tt.Errorf(\"expected division by zero error, got %v\", err)\n\t}\n}\n\nfunc TestEvalInvalidToken(t *testing.T) {\n\t_, err := Eval(\"3 4 abc\")\n\tif err == nil {\n\t\tt.Error(\"expected error for unknown token, got nil\")\n\t}\n}\n\nfunc TestEvalMalformedExpression(t *testing.T) {\n\t_, err := Eval(\"3 4 + +\")\n\tif err == nil {\n\t\tt.Error(\"expected error for malformed expression (too many operators), got nil\")\n\t}\n\t_, err = Eval(\"3 4\")\n\tif err == nil {\n\t\tt.Error(\"expected error for malformed expression (missing operator), got nil\")\n\t}\n}\n"
+        }
+      ]
+    },
+    {
+      "base_revision": "34ee050efa7d28eae6674f5caedfae286b248a32",
+      "file_path": "workspace/rpn/core/evaluator.go",
+      "replacements": [
+        {
+          "old": "package core\n\n// Eval processes RPN expressions using +, -, *, /.\nfunc Eval(expression string) (int, error) {\n\treturn 0, nil\n}\n",
+          "new": "package core\n\nimport (\n\t\"errors\"\n\t\"strconv\"\n\t\"strings\"\n)\n\n// Eval processes RPN expressions using +, -, *, /.\nfunc Eval(expression string) (int, error) {\n\ttokens := strings.Fields(expression)\n\tstack := NewStack()\n\n\tfor _, token := range tokens {\n\t\tswitch token {\n\t\tcase \"+\":\n\t\t\tval2, err2 := stack.Pop()\n\t\t\tif err2 != nil {\n\t\t\t\treturn 0, errors.New(\"malformed expression\")\n\t\t\t}\n\t\t\tval1, err1 := stack.Pop()\n\t\t\tif err1 != nil {\n\t\t\t\treturn 0, errors.New(\"malformed expression\")\n\t\t\t}\n\t\t\tstack.Push(val1 + val2)\n\t\tcase \"-\":\n\t\t\tval2, err2 := stack.Pop()\n\t\t\tif err2 != nil {\n\t\t\t\treturn 0, errors.New(\"malformed expression\")\n\t\t\t}\n\t\t\tval1, err1 := stack.Pop()\n\t\t\tif err1 != nil {\n\t\t\t\treturn 0, errors.New(\"malformed expression\")\n\t\t\t}\n\t\t\tstack.Push(val1 - val2)\n\t\tcase \"*\":\n\t\t\tval2, err2 := stack.Pop()\n\t\t\tif err2 != nil {\n\t\t\t\treturn 0, errors.New(\"malformed expression\")\n\t\t\t}\n\t\t\tval1, err1 := stack.Pop()\n\t\t\tif err1 != nil {\n\t\t\t\treturn 0, errors.New(\"malformed expression\")\n\t\t\t}\n\t\t\tstack.Push(val1 * val2)\n\t\tcase \"/\":\n\t\t\tval2, err2 := stack.Pop()\n\t\t\tif err2 != nil {\n\t\t\t\treturn 0, errors.New(\"malformed expression\")\n\t\t\t}\n\t\t\tval1, err1 := stack.Pop()\n\t\t\tif err1 != nil {\n\t\t\t\treturn 0, errors.New(\"malformed expression\")\n\t\t\t}\n\t\t\tif val2 == 0 {\n\t\t\t\treturn 0, errors.New(\"division by zero\")\n\t\t\t}\n\t\t\tstack.Push(val1 / val2)\n\t\tdefault:\n\t\t\tval, err := strconv.Atoi(token)\n\t\t\tif err != nil {\n\t\t\t\treturn 0, errors.New(\"unknown token: \" + token)\n\t\t\t}\n\t\t\tstack.Push(val)\n\t\t}\n\t}\n\n\tif stack.Len() != 1 {\n\t\treturn 0, errors.New(\"malformed expression\")\n\t}\n\n\tfinalVal, _ := stack.Pop()\n\treturn finalVal, nil\n}\n"
+        }
+      ]
+    }
+  ],
+  "check_ids": [
+    "go-test",
+    "go-vet",
+    "module-tidy-check"
+  ]
+}
