@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "steps": [
+    {
+      "summary": "Define core game domain: Tetromino shapes, board state, and the Game engine with deterministic random source injection.",
+      "editable_path": "workspace/tetris",
+      "requirement_ids": [
+        "R2",
+        "R3",
+        "R4"
+      ]
+    },
+    {
+      "summary": "Implement game logic: collision detection, rotation mechanics, gravity, line clearing, scoring, and level progression.",
+      "editable_path": "workspace/tetris",
+      "requirement_ids": [
+        "R3",
+        "R8"
+      ]
+    },
+    {
+      "summary": "Implement terminal rendering (ANSI), input handling for movement/rotation, and game state management (pause/restart).",
+      "editable_path": "workspace/tetris",
+      "requirement_ids": [
+        "R5",
+        "R6",
+        "R8"
+      ]
+    },
+    {
+      "summary": "Create the CLI entry point with flag parsing, --help mode, and wiring of the game loop to terminal input.",
+      "editable_path": "workspace/tetris/cmd/tetris",
+      "requirement_ids": [
+        "R1",
+        "R6",
+        "R7",
+        "R8"
+      ]
+    }
+  ]
+}
