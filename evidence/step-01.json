@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "task_id": "issue-28",
+  "step": 1,
+  "candidate_revision": "37a1f1fcb229984cfea394ff2103b2cf3d5b827914dd3b1647fe556ea641aaf2",
+  "contract_sha256": "9c24796638795ab3cb9f1dd2c8d59f51fa03987e36920f6580e990158986d891",
+  "checks": [
+    {
+      "id": "go-test",
+      "command": "go test ./...",
+      "exit_code": 0,
+      "timed_out": false,
+      "truncated": false,
+      "duration_ms": 19076,
+      "output_sha256": "1d850a00d28bf311567ed62c784488ac12c7e35a087a25a2304a2ff01c6d3579",
+      "output_artifact": "logs/go-test.log"
+    },
+    {
+      "id": "go-vet",
+      "command": "go vet ./...",
+      "exit_code": 0,
+      "timed_out": false,
+      "truncated": false,
+      "duration_ms": 679,
+      "output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "output_artifact": "logs/go-vet.log"
+    },
+    {
+      "id": "module-tidy-check",
+      "command": "go mod tidy -diff",
+      "exit_code": 0,
+      "timed_out": false,
+      "truncated": false,
+      "duration_ms": 28,
+      "output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "output_artifact": "logs/module-tidy-check.log"
+    }
+  ],
+  "passed": true
+}

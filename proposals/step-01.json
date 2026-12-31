@@ -1,0 +1,41 @@
+{
+  "status": "ready_for_verification",
+  "summary": "implemented approved contract step 1 of 4",
+  "edits": [
+    {
+      "base_revision": "d5adaeae18cd2547097ca43d0153265704d765a4",
+      "file_path": "workspace/rpn/core/core_test.go",
+      "replacements": [
+        {
+          "old": "",
+          "new": "package core\n\nimport (\n\t\"testing\"\n)\n\nfunc TestPush(t *testing.T) {\n\ts := NewStack()\n\ts.Push(10)\n\tif s.Len() != 1 {\n\t\tt.Errorf(\"expected length 1, got %d\", s.Len())\n\t}\n}\n\nfunc TestPop(t *testing.T) {\n\ts := NewStack()\n\ts.Push(42)\n\tval, err := s.Pop()\n\tif err != nil {\n\t\tt.Fatalf(\"unexpected error: %v\", err)\n\t}\n\tif val != 42 {\n\t\tt.Errorf(\"expected 42, got %d\", val)\n\t}\n\tif s.Len() != 0 {\n\t\tt.Errorf(\"expected length 0, got %d\", s.Len())\n\t}\n}\n\nfunc TestLen(t *testing.T) {\n\ts := NewStack()\n\tif s.Len() != 0 {\n\t\tt.Errorf(\"expected length 0, got %d\", s.Len())\n\t}\n\ts.Push(1)\n\ts.Push(2)\n\tif s.Len() != 2 {\n\t\tt.Errorf(\"expected length 2, got %d\", s.Len())\n\t}\n}\n\nfunc TestStackUnderflow(t *testing.T) {\n\ts := NewStack()\n\t_, err := s.Pop()\n\tif err == nil {\n\t\tt.Error(\"expected error on stack underflow, got nil\")\n\t}\n}\n"
+        }
+      ]
+    },
+    {
+      "base_revision": "d5adaeae18cd2547097ca43d0153265704d765a4",
+      "file_path": "workspace/rpn/core/evaluator.go",
+      "replacements": [
+        {
+          "old": "",
+          "new": "package core\n\n// Eval processes RPN expressions using +, -, *, /.\nfunc Eval(expression string) (int, error) {\n\treturn 0, nil\n}\n"
+        }
+      ]
+    },
+    {
+      "base_revision": "d5adaeae18cd2547097ca43d0153265704d765a4",
+      "file_path": "workspace/rpn/core/stack.go",
+      "replacements": [
+        {
+          "old": "",
+          "new": "package core\n\nimport \"errors\"\n\ntype Stack struct {\n\tdata []int\n}\n\nfunc NewStack() *Stack {\n\treturn \u0026Stack{data: make([]int, 0)}\n}\n\nfunc (s *Stack) Push(val int) {\n\ts.data = append(s.data, val)\n}\n\nfunc (s *Stack) Pop() (int, error) {\n\tif s.Len() == 0 {\n\t\treturn 0, errors.New(\"stack underflow\")\n\t}\n\tindex := len(s.data) - 1\n\tval := s.data[index]\n\ts.data = s.data[:index]\n\treturn val, nil\n}\n\nfunc (s *Stack) Len() int {\n\treturn len(s.data)\n}\n"
+        }
+      ]
+    }
+  ],
+  "check_ids": [
+    "go-test",
+    "go-vet",
+    "module-tidy-check"
+  ]
+}
