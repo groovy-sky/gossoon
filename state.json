@@ -6,15 +6,15 @@
   "state_branch": "gossoon/state/061ed1f7-285e-5df4-a072-e55829f18d1a",
   "candidate_branch": "agent/issue-30/061ed1f7-285e-5df4-a072-e55829f18d1a",
   "phase": "IMPLEMENTING",
-  "step": 0,
+  "step": 1,
   "total_steps": 4,
-  "cycle_count": 2,
-  "attempt_count": 0,
+  "cycle_count": 3,
+  "attempt_count": 1,
   "contract_revision": 1,
   "contract_sha256": "e7f4be8f2d5ce7808ba3b02532d86595b4a3315a16ab9e9b50dbc0b228577cd9",
   "acceptance_sha256": "bcf91bbfde617fda390d2fc55379356879f8260b774fa55622694834480d07dc",
   "source_revision": "de6508492dd51d81165796fd35646e55c810705e",
-  "candidate_revision": "de6508492dd51d81165796fd35646e55c810705e",
+  "candidate_revision": "d53b32ac009c96d0eb671ba916a883561659b873",
   "prompt_revision": "f23d1a29447456c90dadec7086a7037fd8603e919ecd742ed7ed18a6466943b3",
   "profile_revision": "ddfa568798c0f4cd120a8bd7662bfd365b0299b717a0e4760c0472322d5a6c4b",
   "policy_revision": "44306dac63587fb9366d72e6178ffa0a69aae034ac45c8c8009c4e89f7dedf34",
@@ -31,7 +31,7 @@
     "runtime_image": "ghcr.io/groovy-sky/gossoon-runtime:latest",
     "task_file_sha256": "00dabad39d77f27ce6004a290147e98510e7445362ba10cd207a85598b1cf4e6"
   },
-  "next_action": "implement step 1 of 4",
+  "next_action": "implement step 2 of 4",
   "history": [
     {
       "timestamp": "2026-12-31T12:43:26Z",
@@ -47,6 +47,14 @@
       "to": "IMPLEMENTING",
       "event": "approve",
       "revision": 2
+    },
+    {
+      "timestamp": "2026-12-31T13:47:30Z",
+      "from": "IMPLEMENTING",
+      "to": "IMPLEMENTING",
+      "event": "step_passed",
+      "revision": 3,
+      "evidence_ref": "evidence/step-01.json"
     }
   ]
 }

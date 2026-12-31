@@ -1,0 +1,61 @@
+{
+  "status": "ready_for_verification",
+  "summary": "implemented approved contract step 1 of 4",
+  "edits": [
+    {
+      "base_revision": "de6508492dd51d81165796fd35646e55c810705e",
+      "file_path": "workspace/tetris/game/engine.go",
+      "replacements": [
+        {
+          "old": "",
+          "new": "package game\n\nimport (\n\t\"math/rand\"\n)\n\ntype GameEngine struct {\n\tRand *rand.Rand\n}\n\nfunc NewGameEngine(seed int64) *GameEngine {\n\treturn \u0026GameEngine{\n\t\tRand: rand.New(rand.NewSource(seed)),\n\t}\n}\n\nfunc (e *GameEngine) NewBoard() *Board {\n\treturn NewBoard(10, 20)\n}\n\nfunc (e *GameEngine) SpawnPiece() *Tetromino {\n\ttypes := []PieceType{I, J, L, O, S, T, Z}\n\tt := types[e.Rand.Intn(len(types))]\n\n\tvar shape []Point\n\tswitch t {\n\tcase I:\n\t\tshape = []Point{{0, 0}, {1, 0}, {2, 0}, {3, 0}}\n\tcase J:\n\t\tshape = []Point{{0, 0}, {0, 1}, {1, 1}, {2, 1}}\n\tcase L:\n\t\tshape = []Point{{2, 0}, {2, 1}, {2, 2}, {1, 2}}\n\tcase O:\n\t\tshape = []Point{{0, 0}, {1, 0}, {0, 1}, {1, 1}}\n\tcase S:\n\t\tshape = []Point{{1, 0}, {2, 0}, {1, 1}, {2, 1}}\n\tcase T:\n\t\tshape = []Point{{1, 0}, {0, 1}, {2, 1}, {1, 1}}\n\tcase Z:\n\t\tshape = []Point{{0, 0}, {1, 0}, {0, 1}, {-1, 1}}\n\t}\n\n\treturn \u0026Tetromino{\n\t\tType:   t,\n\t\tShape:  shape,\n\t\tPosX:   3,\n\t\tPosY:   0,\n\t\tRotate: 0,\n\t}\n}\n\nfunc (e *GameEngine) CheckCollision(b *Board, p *Tetromino) bool {\n\tfor _, pt := range p.GetAbsolutePoints() {\n\t\tif pt.X \u003c 0 || pt.X \u003e= b.Width || pt.Y \u003c 0 || pt.Y \u003e= b.Height {\n\t\t\treturn true\n\t\t}\n\t\tif b.Grid[pt.Y][pt.X] != 0 {\n\t\t\treturn true\n\t\t}\n\t}\n\treturn false\n}\n\nfunc (e *GameEngine) Rotate(p *Tetromino, b *Board) *Tetromino {\n\tnewShape := make([]Point, len(p.Shape))\n\tfor i, pt := range p.Shape {\n\t\tnewShape[i] = Point{X: -pt.Y, Y: pt.X}\n\t}\n\n\tnewP := \u0026Tetromino{\n\t\tType:   p.Type,\n\t\tShape:  newShape,\n\t\tPosX:   p.PosX,\n\t\tPosY:   p.PosY,\n\t\tRotate: (p.Rotate + 1) % 4,\n\t}\n\n\tif e.CheckCollision(b, newP) {\n\t\treturn p\n\t}\n\treturn newP\n}\n\nfunc (e *GameEngine) Move(p *Tetromino, dx, dy int, b *Board) *Tetromino {\n\tnewP := \u0026Tetromino{\n\t\tType:   p.Type,\n\t\tShape:  p.Shape,\n\t\tPosX:   p.PosX + dx,\n\t\tPosY:   p.PosY + dy,\n\t\tRotate: p.Rotate,\n\t}\n\tif e.CheckCollision(b, newP) {\n\t\treturn p\n\t}\n\treturn newP\n}\n\nfunc (e *GameEngine) LockPiece(b *Board, p *Tetromino) {\n\tfor _, pt := range p.GetAbsolutePoints() {\n\t\tif pt.X \u003e= 0 \u0026\u0026 pt.X \u003c b.Width \u0026\u0026 pt.Y \u003e= 0 \u0026\u0026 pt.Y \u003c b.Height {\n\t\t\tb.Grid[pt.Y][pt.X] = int(p.Type) + 1\n\t\t}\n\t}\n}\n\nfunc (e *GameEngine) ClearLines(b *Board) (int, int) {\n\tcleared := 0\n\tfor y := 0; y \u003c b.Height; y++ {\n\t\tfull := true\n\t\tfor x := 0; x \u003c b.Width; x++ {\n\t\t\tif b.Grid[y][x] == 0 {\n\t\t\t\tfull = false\n\t\t\t\tbreak\n\t\t\t}\n\t\t}\n\t\tif full {\n\t\t\tcleared++\n\t\t\tfor i := y; i \u003e 0; i-- {\n\t\t\t\tfor x := 0; x \u003c b.Width; x++ {\n\t\t\t\t\tb.Grid[i][x] = b.Grid[i-1][x]\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t}\n\treturn cleared, 0\n}\n\nfunc (e *GameEngine) UpdateScore(currentScore, linesCleared, level int) (int, int) {\n\tnewScore := currentScore + (linesCleared * 100 * level)\n\tnewLevel := (linesCleared / 10) + 1\n\treturn newScore, newLevel\n}\n"
+        }
+      ]
+    },
+    {
+      "base_revision": "de6508492dd51d81165796fd35646e55c810705e",
+      "file_path": "workspace/tetris/game/types.go",
+      "replacements": [
+        {
+          "old": "",
+          "new": "package game\n\ntype PieceType int\n\nconst (\n\tI PieceType = iota\n\tJ\n\tL\n\tO\n\tS\n\tT\n\tZ\n)\n\ntype Point struct {\n\tX, Y int\n}\n\ntype Tetromino struct {\n\tType   PieceType\n\tShape  []Point // Relative to PosX, PosY\n\tPosX   int\n\tPosY   int\n\tRotate int\n}\n\ntype Board struct {\n\tWidth  int\n\tHeight int\n\tGrid   [][]int // 0 means empty, otherwise PieceType + 1\n}\n\ntype GameState struct {\n\tBoard        *Board\n\tCurrentPiece *Tetromino\n\tNextPiece    *Tetromino\n\tScore        int\n\tLevel        int\n\tLinesCleared int\n\tIsGameOver   bool\n\tIsPaused     bool\n}\n\nfunc NewBoard(w, h int) *Board {\n\tgrid := make([][]int, h)\n\tfor i := range grid {\n\t\tgrid[i] = make([]int, w)\n\t}\n\treturn \u0026Board{Width: w, Height: h, Grid: grid}\n}\n\nfunc (p *Tetromino) GetAbsolutePoints() []Point {\n\tpoints := make([]Point, len(p.Shape))\n\tfor i, pt := range p.Shape {\n\t\tpoints[i] = Point{X: p.PosX + pt.X, Y: p.PosY + pt.Y}\n\t}\n\treturn points\n}\n"
+        }
+      ]
+    },
+    {
+      "base_revision": "de6508492dd51d81165796fd35646e55c810705e",
+      "file_path": "workspace/tetris/input/handler.go",
+      "replacements": [
+        {
+          "old": "",
+          "new": "package input\n\ntype InputHandler struct{}\n\nfunc NewInputHandler() *InputHandler {\n\treturn \u0026InputHandler{}\n}\n\nfunc (h *InputHandler) GetKey() (string, error) {\n\treturn \"\", nil\n}\n"
+        }
+      ]
+    },
+    {
+      "base_revision": "de6508492dd51d81165796fd35646e55c810705e",
+      "file_path": "workspace/tetris/render/renderer.go",
+      "replacements": [
+        {
+          "old": "",
+          "new": "package render\n\ntype Renderer struct{}\n\nfunc NewRenderer() *Renderer {\n\treturn \u0026Renderer{}\n}\n\nfunc (r *Renderer) Render(state interface{}) error {\n\treturn nil\n}\n\nfunc (r *Renderer) Clear() error {\n\treturn nil\n}\n\nfunc (r *Renderer) Restore() error {\n\treturn nil\n}\n"
+        }
+      ]
+    },
+    {
+      "base_revision": "de6508492dd51d81165796fd35646e55c810705e",
+      "file_path": "workspace/tetris/tetris_test.go",
+      "replacements": [
+        {
+          "old": "",
+          "new": "package tetris\n\nimport (\n\t\"github.com/groovy-sky/gossoon/workspace/tetris/game\"\n\t\"testing\"\n)\n\nfunc TestCollision(t *testing.T) {\n\tengine := game.NewGameEngine(1)\n\tboard := engine.NewBoard()\n\n\t// Place a piece past the bottom boundary (height is 20, so Y=20 collides)\n\tp := \u0026game.Tetromino{\n\t\tType:  game.I,\n\t\tShape: []game.Point{{X: 0, Y: 0}, {X: 1, Y: 0}, {X: 2, Y: 0}, {X: 3, Y: 0}},\n\t\tPosX:  0,\n\t\tPosY:  20,\n\t}\n\n\tif !engine.CheckCollision(board, p) {\n\t\tt.Errorf(\"Expected collision at bottom boundary\")\n\t}\n\n\t// Place a piece in an empty spot\n\tp2 := \u0026game.Tetromino{\n\t\tType:  game.I,\n\t\tShape: []game.Point{{X: 0, Y: 0}, {X: 1, Y: 0}, {X: 2, Y: 0}, {X: 3, Y: 0}},\n\t\tPosX:  0,\n\t\tPosY:  0,\n\t}\n\n\tif engine.CheckCollision(board, p2) {\n\t\tt.Errorf(\"Expected no collision in empty space\")\n\t}\n}\n\nfunc TestRotation(t *testing.T) {\n\tengine := game.NewGameEngine(1)\n\tboard := engine.NewBoard()\n\tp := \u0026game.Tetromino{\n\t\tType:  game.I,\n\t\tShape: []game.Point{{X: 0, Y: 0}, {X: 1, Y: 0}, {X: 2, Y: 0}, {X: 3, Y: 0}},\n\t\tPosX:  5,\n\t\tPosY:  5,\n\t}\n\n\trotated := engine.Rotate(p, board)\n\tif rotated.Rotate != 1 {\n\t\tt.Errorf(\"Expected rotation to increment\")\n\t}\n}\n\nfunc TestLineClear(t *testing.T) {\n\tengine := game.NewGameEngine(1)\n\tboard := engine.NewBoard()\n\n\t// Fill one line (row 0)\n\tfor x := 0; x \u003c 10; x++ {\n\t\tboard.Grid[0][x] = 1\n\t}\n\n\tcleared, _ := engine.ClearLines(board)\n\tif cleared != 1 {\n\t\tt.Errorf(\"Expected 1 line cleared, got %d\", cleared)\n\t}\n}\n\nfunc TestScore(t *testing.T) {\n\tengine := game.NewGameEngine(1)\n\t// score = 0 + (2 lines * 100 * level 1) = 200\n\tscore, _ := engine.UpdateScore(0, 2, 1)\n\tif score != 200 {\n\t\tt.Errorf(\"Expected score 200, got %d\", score)\n\t}\n}\n"
+        }
+      ]
+    }
+  ],
+  "check_ids": [
+    "go-test",
+    "go-vet",
+    "module-tidy-check"
+  ]
+}
