@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "steps": [
+    {
+      "summary": "Initialize the project structure and implement a package scanner using go/parser to parse Go files while supporting directory scanning and filename prefix exclusion.",
+      "editable_path": "workspace/gotestaudit",
+      "requirement_ids": [
+        "R1",
+        "R2",
+        "R3"
+      ]
+    },
+    {
+      "summary": "Implement the core audit engine to identify Test* functions and t.Run subtests, classify them by assertion presence, and cross-reference exported symbols from non-test files.",
+      "editable_path": "workspace/gotestaudit",
+      "requirement_ids": [
+        "R4",
+        "R5"
+      ]
+    },
+    {
+      "summary": "Implement deterministic report generation in Text and JSON formats, audit rule evaluation (thresholds), and the CLI interface with all required flags.",
+      "editable_path": "workspace/gotestaudit/cmd/gotestaudit",
+      "requirement_ids": [
+        "R6",
+        "R7"
+      ]
+    },
+    {
+      "summary": "Add comprehensive unit tests for the scanner, auditor logic, report formatters, and CLI flag parsing to verify all requirements.",
+      "editable_path": "workspace/gotestaudit",
+      "requirement_ids": [
+        "R8"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,170 @@
+{
+  "schema_version": 2,
+  "task_id": "issue-32",
+  "requirements": [
+    {
+      "id": "R1",
+      "text": "Build a Go test quality auditor entirely below workspace/gotestaudit and expose the CLI at go run ./workspace/gotestaudit/cmd/gotestaudit."
+    },
+    {
+      "id": "R2",
+      "text": "Use only the Go standard library (such as go/parser, go/ast, go/token, encoding/json, and flag) and preserve the repository module and all existing protected files."
+    },
+    {
+      "id": "R3",
+      "text": "Scan a target Go package directory by parsing its non-test .go and *_test.go files, supporting optional filename prefix exclusion (for example excluding frozen step_*_test.go files), and returning clear errors for missing directories or invalid Go syntax."
+    },
+    {
+      "id": "R4",
+      "text": "Analyze every non-excluded *_test.go file to identify top-level Test* functions and string-literal t.Run subtests, classifying each test as either runnable with assertions (calling t.Error, t.Errorf, t.Fatal, t.Fatalf, t.Fail, t.FailNow, or t.Run) or flagged as empty/comment-only, assertion-less, or unconditionally skipped (t.Skip, t.Skipf, t.SkipNow), recording file name and line number for every finding."
+    },
+    {
+      "id": "R5",
+      "text": "Cross-check exported functions and methods declared in non-test .go files against identifier/selector references in non-excluded *_test.go files to report tested vs. unreferenced exported symbols."
+    },
+    {
+      "id": "R6",
+      "text": "Produce deterministic reports (sorted by file path and symbol/test name) in both human-readable text format and structured JSON format, and evaluate configurable pass/fail rules (minimum runnable test count, disallowing empty or assertion-less tests, and optional required exported-symbol coverage)."
+    },
+    {
+      "id": "R7",
+      "text": "Support CLI flags --dir, --min-tests, --exclude-prefix, --require-exported, --json, and a non-interactive --help mode; return exit status 0 when audit checks pass and a non-zero exit status on audit violations, parse/IO errors, or unknown flags, keeping CLI execution logic testable independently of os.Exit."
+    },
+    {
+      "id": "R8",
+      "text": "Add focused Go unit tests covering runnable tests and subtests, empty/comment-only tests, assertion-less tests, skipped tests, prefix exclusion, exported-symbol coverage reporting, deterministic JSON and text formatting, threshold enforcement, and CLI flag/exit behavior."
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "id": "T1",
+      "command_id": "go-test",
+      "requirement_ids": [
+        "R1",
+        "R2",
+        "R3"
+      ],
+      "step": 1
+    },
+    {
+      "id": "T2",
+      "command_id": "go-test",
+      "requirement_ids": [
+        "R4",
+        "R5"
+      ],
+      "step": 2
+    },
+    {
+      "id": "T3",
+      "command_id": "go-test",
+      "requirement_ids": [
+        "R6",
+        "R7"
+      ],
+      "step": 3
+    },
+    {
+      "id": "T4",
+      "command_id": "go-test",
+      "requirement_ids": [
+        "R8"
+      ],
+      "step": 4
+    }
+  ],
+  "test_files": [
+    {
+      "path": "workspace/gotestaudit/step_01_issue-32_b4a22233-c19d-50a7-a57e-6ead689a0d25_test.go",
+      "content": "package gotestaudit\n\nimport (\n\t\"go/ast\"\n\t\"go/parser\"\n\t\"go/token\"\n\t\"io/fs\"\n\t\"os\"\n\t\"path/filepath\"\n\t\"strconv\"\n\t\"strings\"\n\t\"testing\"\n)\n\nfunc TestProjectStructureAndScanner_Step01(t *testing.T) {\n\tvar sources []string\n\terr := filepath.WalkDir(\".\", func(file string, d fs.DirEntry, walkErr error) error {\n\t\tif walkErr == nil \u0026\u0026 !d.IsDir() {\n\t\t\tsources = append(sources, file)\n\t\t}\n\t\treturn walkErr\n\t})\n\tif err != nil {\n\t\tt.Fatalf(\"read package directory: %v\", err)\n\t}\n\tfset := token.NewFileSet()\n\timplFiles := 0\n\trealTests := 0\n\tvar testNames []string\n\tfor _, source := range sources {\n\t\tname := filepath.Base(source)\n\t\tif !strings.HasSuffix(name, \".go\") {\n\t\t\tcontinue\n\t\t}\n\t\tif strings.HasPrefix(name, \"step_\") \u0026\u0026 strings.HasSuffix(name, \"_test.go\") {\n\t\t\tcontinue\n\t\t}\n\t\tparsed, parseErr := parser.ParseFile(fset, source, nil, 0)\n\t\tif parseErr != nil {\n\t\t\tt.Fatalf(\"parse %s: %v\", name, parseErr)\n\t\t}\n\t\tif !strings.HasSuffix(name, \"_test.go\") {\n\t\t\tif len(parsed.Decls) \u003e 0 {\n\t\t\t\timplFiles++\n\t\t\t}\n\t\t\tcontinue\n\t\t}\n\t\tfor _, decl := range parsed.Decls {\n\t\t\tfn, ok := decl.(*ast.FuncDecl)\n\t\t\tif !ok || fn.Recv != nil || !strings.HasPrefix(fn.Name.Name, \"Test\") || fn.Body == nil || len(fn.Body.List) == 0 {\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\tif len(fn.Body.List) == 1 {\n\t\t\t\tif ifStmt, ok := fn.Body.List[0].(*ast.IfStmt); ok \u0026\u0026 ifStmt.Init == nil \u0026\u0026 ifStmt.Else == nil {\n\t\t\t\t\tif id, ok := ifStmt.Cond.(*ast.Ident); ok \u0026\u0026 id.Name == \"false\" {\n\t\t\t\t\t\tcontinue\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t}\n\t\t\thasAssert := false\n\t\t\tast.Inspect(fn.Body, func(n ast.Node) bool {\n\t\t\t\tcall, ok := n.(*ast.CallExpr)\n\t\t\t\tif !ok {\n\t\t\t\t\treturn true\n\t\t\t\t}\n\t\t\t\tsel, ok := call.Fun.(*ast.SelectorExpr)\n\t\t\t\tif !ok {\n\t\t\t\t\treturn true\n\t\t\t\t}\n\t\t\t\tswitch sel.Sel.Name {\n\t\t\t\tcase \"Error\", \"Errorf\", \"Fatal\", \"Fatalf\", \"Fail\", \"FailNow\", \"Run\":\n\t\t\t\t\thasAssert = true\n\t\t\t\t\tif sel.Sel.Name == \"Run\" \u0026\u0026 len(call.Args) \u003e 0 {\n\t\t\t\t\t\tif lit, ok := call.Args[0].(*ast.BasicLit); ok \u0026\u0026 lit.Kind == token.STRING {\n\t\t\t\t\t\t\tif unq, uErr := strconv.Unquote(lit.Value); uErr == nil {\n\t\t\t\t\t\t\t\ttestNames = append(testNames, strings.ToLower(unq))\n\t\t\t\t\t\t\t}\n\t\t\t\t\t\t}\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t\treturn true\n\t\t\t})\n\t\t\tif !hasAssert {\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\trealTests++\n\t\t\ttestNames = append(testNames, strings.ToLower(fn.Name.Name))\n\t\t}\n\t}\n\tif implFiles \u003c 2 {\n\t\tt.Errorf(\"found %d non-test .go implementation file(s), want at least 2\", implFiles)\n\t}\n\tif realTests \u003c 4 {\n\t\tt.Errorf(\"found %d runnable non-frozen Test* function(s) with assertions, want at least 4 (add unit tests in a separate *_test.go file such as core_test.go; do not edit step_*_test.go)\", realTests)\n\t}\n\tnorm := strings.NewReplacer(\" \", \"\", \"_\", \"\", \"-\", \"\")\n\tfor _, want := range []string{\"ScanDirectory\", \"ParseFile\", \"ExcludePrefix\", \"ast\"} {\n\t\tneedle := norm.Replace(strings.ToLower(want))\n\t\tmatched := false\n\t\tfor _, got := range testNames {\n\t\t\tif strings.Contains(norm.Replace(got), needle) {\n\t\t\t\tmatched = true\n\t\t\t\tbreak\n\t\t\t}\n\t\t}\n\t\tif !matched {\n\t\t\tt.Errorf(\"missing unit test or subtest covering %q (found tests: %v)\", want, testNames)\n\t\t}\n\t}\n}\n\nfunc TestFilesystemLayout_Step01(t *testing.T) {\n\tfor _, dir := range []string{\"cmd/gotestaudit\"} {\n\t\tinfo, err := os.Stat(dir)\n\t\tif err != nil {\n\t\t\tt.Fatalf(\"expected directory %q: %v\", dir, err)\n\t\t}\n\t\tif !info.IsDir() {\n\t\t\tt.Fatalf(\"expected %q to be a directory\", dir)\n\t\t}\n\t}\n\tdata1, err1 := os.ReadFile(\"go.mod\")\n\tif err1 != nil {\n\t\tt.Fatalf(\"read %q: %v\", \"go.mod\", err1)\n\t}\n\tfor _, want := range []string{\"module\"} {\n\t\tif !strings.Contains(string(data1), want) {\n\t\t\tt.Errorf(\"%q missing expected text %q\", \"go.mod\", want)\n\t\t}\n\t}\n}\n",
+      "command_id": "go-test",
+      "step": 1
+    },
+    {
+      "path": "workspace/gotestaudit/step_02_issue-32_b4a22233-c19d-50a7-a57e-6ead689a0d25_test.go",
+      "content": "package gotestaudit\n\nimport (\n\t\"go/ast\"\n\t\"go/parser\"\n\t\"go/token\"\n\t\"io/fs\"\n\n\t\"path/filepath\"\n\t\"strconv\"\n\t\"strings\"\n\t\"testing\"\n)\n\nfunc TestAuditEngineImplementation_Step02(t *testing.T) {\n\tvar sources []string\n\terr := filepath.WalkDir(\".\", func(file string, d fs.DirEntry, walkErr error) error {\n\t\tif walkErr == nil \u0026\u0026 !d.IsDir() {\n\t\t\tsources = append(sources, file)\n\t\t}\n\t\treturn walkErr\n\t})\n\tif err != nil {\n\t\tt.Fatalf(\"read package directory: %v\", err)\n\t}\n\tfset := token.NewFileSet()\n\timplFiles := 0\n\trealTests := 0\n\tvar testNames []string\n\tfor _, source := range sources {\n\t\tname := filepath.Base(source)\n\t\tif !strings.HasSuffix(name, \".go\") {\n\t\t\tcontinue\n\t\t}\n\t\tif strings.HasPrefix(name, \"step_\") \u0026\u0026 strings.HasSuffix(name, \"_test.go\") {\n\t\t\tcontinue\n\t\t}\n\t\tparsed, parseErr := parser.ParseFile(fset, source, nil, 0)\n\t\tif parseErr != nil {\n\t\t\tt.Fatalf(\"parse %s: %v\", name, parseErr)\n\t\t}\n\t\tif !strings.HasSuffix(name, \"_test.go\") {\n\t\t\tif len(parsed.Decls) \u003e 0 {\n\t\t\t\timplFiles++\n\t\t\t}\n\t\t\tcontinue\n\t\t}\n\t\tfor _, decl := range parsed.Decls {\n\t\t\tfn, ok := decl.(*ast.FuncDecl)\n\t\t\tif !ok || fn.Recv != nil || !strings.HasPrefix(fn.Name.Name, \"Test\") || fn.Body == nil || len(fn.Body.List) == 0 {\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\tif len(fn.Body.List) == 1 {\n\t\t\t\tif ifStmt, ok := fn.Body.List[0].(*ast.IfStmt); ok \u0026\u0026 ifStmt.Init == nil \u0026\u0026 ifStmt.Else == nil {\n\t\t\t\t\tif id, ok := ifStmt.Cond.(*ast.Ident); ok \u0026\u0026 id.Name == \"false\" {\n\t\t\t\t\t\tcontinue\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t}\n\t\t\thasAssert := false\n\t\t\tast.Inspect(fn.Body, func(n ast.Node) bool {\n\t\t\t\tcall, ok := n.(*ast.CallExpr)\n\t\t\t\tif !ok {\n\t\t\t\t\treturn true\n\t\t\t\t}\n\t\t\t\tsel, ok := call.Fun.(*ast.SelectorExpr)\n\t\t\t\tif !ok {\n\t\t\t\t\treturn true\n\t\t\t\t}\n\t\t\t\tswitch sel.Sel.Name {\n\t\t\t\tcase \"Error\", \"Errorf\", \"Fatal\", \"Fatalf\", \"Fail\", \"FailNow\", \"Run\":\n\t\t\t\t\thasAssert = true\n\t\t\t\t\tif sel.Sel.Name == \"Run\" \u0026\u0026 len(call.Args) \u003e 0 {\n\t\t\t\t\t\tif lit, ok := call.Args[0].(*ast.BasicLit); ok \u0026\u0026 lit.Kind == token.STRING {\n\t\t\t\t\t\t\tif unq, uErr := strconv.Unquote(lit.Value); uErr == nil {\n\t\t\t\t\t\t\t\ttestNames = append(testNames, strings.ToLower(unq))\n\t\t\t\t\t\t\t}\n\t\t\t\t\t\t}\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t\treturn true\n\t\t\t})\n\t\t\tif !hasAssert {\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\trealTests++\n\t\t\ttestNames = append(testNames, strings.ToLower(fn.Name.Name))\n\t\t}\n\t}\n\tif implFiles \u003c 2 {\n\t\tt.Errorf(\"found %d non-test .go implementation file(s), want at least 2\", implFiles)\n\t}\n\tif realTests \u003c 6 {\n\t\tt.Errorf(\"found %d runnable non-frozen Test* function(s) with assertions, want at least 6 (add unit tests in a separate *_test.go file such as core_test.go; do not edit step_*_test.go)\", realTests)\n\t}\n\tnorm := strings.NewReplacer(\" \", \"\", \"_\", \"\", \"-\", \"\")\n\tfor _, want := range []string{\"AnalyzeTests\", \"CrossCheckSymbols\", \"TextFormatter\", \"JSONFormatter\", \"EvaluateRules\", \"ScanDirectory\"} {\n\t\tneedle := norm.Replace(strings.ToLower(want))\n\t\tmatched := false\n\t\tfor _, got := range testNames {\n\t\t\tif strings.Contains(norm.Replace(got), needle) {\n\t\t\t\tmatched = true\n\t\t\t\tbreak\n\t\t\t}\n\t\t}\n\t\tif !matched {\n\t\t\tt.Errorf(\"missing unit test or subtest covering %q (found tests: %v)\", want, testNames)\n\t\t}\n\t}\n}\n",
+      "command_id": "go-test",
+      "step": 2
+    },
+    {
+      "path": "workspace/gotestaudit/cmd/gotestaudit/step_03_issue-32_b4a22233-c19d-50a7-a57e-6ead689a0d25_test.go",
+      "content": "package main\n\nimport (\n\t\"go/ast\"\n\t\"go/parser\"\n\t\"go/token\"\n\t\"io/fs\"\n\n\t\"os/exec\"\n\t\"path/filepath\"\n\t\"strconv\"\n\t\"strings\"\n\t\"testing\"\n)\n\nfunc TestCLIFlagsAndExit_Step03(t *testing.T) {\n\tcontainsPhrase := func(text, phrase string) bool {\n\t\twords := strings.Fields(strings.ToLower(phrase))\n\t\tfor _, line := range strings.Split(strings.ToLower(text), \"\\n\") {\n\t\t\tfound := 0\n\t\t\tfor _, word := range words {\n\t\t\t\tif strings.Contains(line, strings.TrimRight(word, \".,;:!\")) {\n\t\t\t\t\tfound++\n\t\t\t\t}\n\t\t\t}\n\t\t\tif found == len(words) {\n\t\t\t\treturn true\n\t\t\t}\n\t\t}\n\t\treturn false\n\t}\n\tt.Run(\"help\", func(t *testing.T) {\n\t\tcmd := exec.Command(\"go\", \"run\", \".\", \"--help\")\n\t\tout, err := cmd.CombinedOutput()\n\t\tif err != nil {\n\t\t\tt.Fatalf(\"command failed: %v; output=%s\", err, out)\n\t\t}\n\t\tfor _, want := range []string{\"Usage\"} {\n\t\t\tif !containsPhrase(string(out), want) {\n\t\t\t\tt.Errorf(\"output missing %q; got %s\", want, out)\n\t\t\t}\n\t\t}\n\t})\n\tt.Run(\"unknown_flag\", func(t *testing.T) {\n\t\tcmd := exec.Command(\"go\", \"run\", \".\", \"--invalid-flag\")\n\t\tout, err := cmd.CombinedOutput()\n\t\tif err == nil {\n\t\t\tt.Fatalf(\"expected non-zero exit status, got success; output=%s\", out)\n\t\t}\n\t})\n\tt.Run(\"valid_audit_pass\", func(t *testing.T) {\n\t\tcmd := exec.Command(\"go\", \"run\", \".\", \"--dir\", \".\", \"--min-tests\", \"0\")\n\t\tout, err := cmd.CombinedOutput()\n\t\tif err != nil {\n\t\t\tt.Fatalf(\"command failed: %v; output=%s\", err, out)\n\t\t}\n\t})\n}\n\nfunc TestAuditLogicAndFormatting_Step03(t *testing.T) {\n\tvar sources []string\n\terr := filepath.WalkDir(\".\", func(file string, d fs.DirEntry, walkErr error) error {\n\t\tif walkErr == nil \u0026\u0026 !d.IsDir() {\n\t\t\tsources = append(sources, file)\n\t\t}\n\t\treturn walkErr\n\t})\n\tif err != nil {\n\t\tt.Fatalf(\"read package directory: %v\", err)\n\t}\n\tfset := token.NewFileSet()\n\timplFiles := 0\n\trealTests := 0\n\tvar testNames []string\n\tfor _, source := range sources {\n\t\tname := filepath.Base(source)\n\t\tif !strings.HasSuffix(name, \".go\") {\n\t\t\tcontinue\n\t\t}\n\t\tif strings.HasPrefix(name, \"step_\") \u0026\u0026 strings.HasSuffix(name, \"_test.go\") {\n\t\t\tcontinue\n\t\t}\n\t\tparsed, parseErr := parser.ParseFile(fset, source, nil, 0)\n\t\tif parseErr != nil {\n\t\t\tt.Fatalf(\"parse %s: %v\", name, parseErr)\n\t\t}\n\t\tif !strings.HasSuffix(name, \"_test.go\") {\n\t\t\tif len(parsed.Decls) \u003e 0 {\n\t\t\t\timplFiles++\n\t\t\t}\n\t\t\tcontinue\n\t\t}\n\t\tfor _, decl := range parsed.Decls {\n\t\t\tfn, ok := decl.(*ast.FuncDecl)\n\t\t\tif !ok || fn.Recv != nil || !strings.HasPrefix(fn.Name.Name, \"Test\") || fn.Body == nil || len(fn.Body.List) == 0 {\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\tif len(fn.Body.List) == 1 {\n\t\t\t\tif ifStmt, ok := fn.Body.List[0].(*ast.IfStmt); ok \u0026\u0026 ifStmt.Init == nil \u0026\u0026 ifStmt.Else == nil {\n\t\t\t\t\tif id, ok := ifStmt.Cond.(*ast.Ident); ok \u0026\u0026 id.Name == \"false\" {\n\t\t\t\t\t\tcontinue\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t}\n\t\t\thasAssert := false\n\t\t\tast.Inspect(fn.Body, func(n ast.Node) bool {\n\t\t\t\tcall, ok := n.(*ast.CallExpr)\n\t\t\t\tif !ok {\n\t\t\t\t\treturn true\n\t\t\t\t}\n\t\t\t\tsel, ok := call.Fun.(*ast.SelectorExpr)\n\t\t\t\tif !ok {\n\t\t\t\t\treturn true\n\t\t\t\t}\n\t\t\t\tswitch sel.Sel.Name {\n\t\t\t\tcase \"Error\", \"Errorf\", \"Fatal\", \"Fatalf\", \"Fail\", \"FailNow\", \"Run\":\n\t\t\t\t\thasAssert = true\n\t\t\t\t\tif sel.Sel.Name == \"Run\" \u0026\u0026 len(call.Args) \u003e 0 {\n\t\t\t\t\t\tif lit, ok := call.Args[0].(*ast.BasicLit); ok \u0026\u0026 lit.Kind == token.STRING {\n\t\t\t\t\t\t\tif unq, uErr := strconv.Unquote(lit.Value); uErr == nil {\n\t\t\t\t\t\t\t\ttestNames = append(testNames, strings.ToLower(unq))\n\t\t\t\t\t\t\t}\n\t\t\t\t\t\t}\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t\treturn true\n\t\t\t})\n\t\t\tif !hasAssert {\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\trealTests++\n\t\t\ttestNames = append(testNames, strings.ToLower(fn.Name.Name))\n\t\t}\n\t}\n\tif implFiles \u003c 1 {\n\t\tt.Errorf(\"found %d non-test .go implementation file(s), want at least 1\", implFiles)\n\t}\n\tif realTests \u003c 3 {\n\t\tt.Errorf(\"found %d runnable non-frozen Test* function(s) with assertions, want at least 3 (add unit tests in a separate *_test.go file such as core_test.go; do not edit step_*_test.go)\", realTests)\n\t}\n\tnorm := strings.NewReplacer(\" \", \"\", \"_\", \"\", \"-\", \"\")\n\tfor _, want := range []string{\"json\", \"text\", \"threshold\", \"report\"} {\n\t\tneedle := norm.Replace(strings.ToLower(want))\n\t\tmatched := false\n\t\tfor _, got := range testNames {\n\t\t\tif strings.Contains(norm.Replace(got), needle) {\n\t\t\t\tmatched = true\n\t\t\t\tbreak\n\t\t\t}\n\t\t}\n\t\tif !matched {\n\t\t\tt.Errorf(\"missing unit test or subtest covering %q (found tests: %v)\", want, testNames)\n\t\t}\n\t}\n}\n",
+      "command_id": "go-test",
+      "step": 3
+    },
+    {
+      "path": "workspace/gotestaudit/step_04_issue-32_b4a22233-c19d-50a7-a57e-6ead689a0d25_test.go",
+      "content": "package gotestaudit\n\nimport (\n\t\"go/ast\"\n\t\"go/parser\"\n\t\"go/token\"\n\t\"io/fs\"\n\n\t\"path/filepath\"\n\t\"strconv\"\n\t\"strings\"\n\t\"testing\"\n)\n\nfunc TestAuditLogicImplementation_Step04(t *testing.T) {\n\tvar sources []string\n\terr := filepath.WalkDir(\".\", func(file string, d fs.DirEntry, walkErr error) error {\n\t\tif walkErr == nil \u0026\u0026 !d.IsDir() {\n\t\t\tsources = append(sources, file)\n\t\t}\n\t\treturn walkErr\n\t})\n\tif err != nil {\n\t\tt.Fatalf(\"read package directory: %v\", err)\n\t}\n\tfset := token.NewFileSet()\n\timplFiles := 0\n\trealTests := 0\n\tvar testNames []string\n\tfor _, source := range sources {\n\t\tname := filepath.Base(source)\n\t\tif !strings.HasSuffix(name, \".go\") {\n\t\t\tcontinue\n\t\t}\n\t\tif strings.HasPrefix(name, \"step_\") \u0026\u0026 strings.HasSuffix(name, \"_test.go\") {\n\t\t\tcontinue\n\t\t}\n\t\tparsed, parseErr := parser.ParseFile(fset, source, nil, 0)\n\t\tif parseErr != nil {\n\t\t\tt.Fatalf(\"parse %s: %v\", name, parseErr)\n\t\t}\n\t\tif !strings.HasSuffix(name, \"_test.go\") {\n\t\t\tif len(parsed.Decls) \u003e 0 {\n\t\t\t\timplFiles++\n\t\t\t}\n\t\t\tcontinue\n\t\t}\n\t\tfor _, decl := range parsed.Decls {\n\t\t\tfn, ok := decl.(*ast.FuncDecl)\n\t\t\tif !ok || fn.Recv != nil || !strings.HasPrefix(fn.Name.Name, \"Test\") || fn.Body == nil || len(fn.Body.List) == 0 {\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\tif len(fn.Body.List) == 1 {\n\t\t\t\tif ifStmt, ok := fn.Body.List[0].(*ast.IfStmt); ok \u0026\u0026 ifStmt.Init == nil \u0026\u0026 ifStmt.Else == nil {\n\t\t\t\t\tif id, ok := ifStmt.Cond.(*ast.Ident); ok \u0026\u0026 id.Name == \"false\" {\n\t\t\t\t\t\tcontinue\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t}\n\t\t\thasAssert := false\n\t\t\tast.Inspect(fn.Body, func(n ast.Node) bool {\n\t\t\t\tcall, ok := n.(*ast.CallExpr)\n\t\t\t\tif !ok {\n\t\t\t\t\treturn true\n\t\t\t\t}\n\t\t\t\tsel, ok := call.Fun.(*ast.SelectorExpr)\n\t\t\t\tif !ok {\n\t\t\t\t\treturn true\n\t\t\t\t}\n\t\t\t\tswitch sel.Sel.Name {\n\t\t\t\tcase \"Error\", \"Errorf\", \"Fatal\", \"Fatalf\", \"Fail\", \"FailNow\", \"Run\":\n\t\t\t\t\thasAssert = true\n\t\t\t\t\tif sel.Sel.Name == \"Run\" \u0026\u0026 len(call.Args) \u003e 0 {\n\t\t\t\t\t\tif lit, ok := call.Args[0].(*ast.BasicLit); ok \u0026\u0026 lit.Kind == token.STRING {\n\t\t\t\t\t\t\tif unq, uErr := strconv.Unquote(lit.Value); uErr == nil {\n\t\t\t\t\t\t\t\ttestNames = append(testNames, strings.ToLower(unq))\n\t\t\t\t\t\t\t}\n\t\t\t\t\t\t}\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t\treturn true\n\t\t\t})\n\t\t\tif !hasAssert {\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\trealTests++\n\t\t\ttestNames = append(testNames, strings.ToLower(fn.Name.Name))\n\t\t}\n\t}\n\tif implFiles \u003c 2 {\n\t\tt.Errorf(\"found %d non-test .go implementation file(s), want at least 2\", implFiles)\n\t}\n\tif realTests \u003c 6 {\n\t\tt.Errorf(\"found %d runnable non-frozen Test* function(s) with assertions, want at least 6 (add unit tests in a separate *_test.go file such as core_test.go; do not edit step_*_test.go)\", realTests)\n\t}\n\tnorm := strings.NewReplacer(\" \", \"\", \"_\", \"\", \"-\", \"\")\n\tfor _, want := range []string{\"AnalyzeTests\", \"CrossCheckSymbols\", \"TextFormatter\", \"JSONFormatter\", \"EvaluateRules\", \"ScanDirectory\"} {\n\t\tneedle := norm.Replace(strings.ToLower(want))\n\t\tmatched := false\n\t\tfor _, got := range testNames {\n\t\t\tif strings.Contains(norm.Replace(got), needle) {\n\t\t\t\tmatched = true\n\t\t\t\tbreak\n\t\t\t}\n\t\t}\n\t\tif !matched {\n\t\t\tt.Errorf(\"missing unit test or subtest covering %q (found tests: %v)\", want, testNames)\n\t\t}\n\t}\n}\n",
+      "command_id": "go-test",
+      "step": 4
+    }
+  ],
+  "steps": [
+    {
+      "id": 1,
+      "summary": "Initialize the project structure and implement a package scanner using go/parser to parse Go files while supporting directory scanning and filename prefix exclusion.",
+      "editable_paths": [
+        "workspace/gotestaudit"
+      ],
+      "check_ids": [
+        "go-test",
+        "go-vet",
+        "module-tidy-check"
+      ]
+    },
+    {
+      "id": 2,
+      "summary": "Implement the core audit engine to identify Test* functions and t.Run subtests, classify them by assertion presence, and cross-reference exported symbols from non-test files.",
+      "editable_paths": [
+        "workspace/gotestaudit"
+      ],
+      "check_ids": [
+        "go-test",
+        "go-vet",
+        "module-tidy-check"
+      ]
+    },
+    {
+      "id": 3,
+      "summary": "Implement deterministic report generation in Text and JSON formats, audit rule evaluation (thresholds), and the CLI interface with all required flags.",
+      "editable_paths": [
+        "workspace/gotestaudit/cmd/gotestaudit"
+      ],
+      "check_ids": [
+        "go-test",
+        "go-vet",
+        "module-tidy-check"
+      ]
+    },
+    {
+      "id": 4,
+      "summary": "Add comprehensive unit tests for the scanner, auditor logic, report formatters, and CLI flag parsing to verify all requirements.",
+      "editable_paths": [
+        "workspace/gotestaudit"
+      ],
+      "check_ids": [
+        "go-test",
+        "go-vet",
+        "module-tidy-check"
+      ]
+    }
+  ],
+  "scaffold_files": [
+    {
+      "path": "workspace/gotestaudit/scanner.go",
+      "content": "package gotestaudit\n\nimport (\n\t\"go/ast\"\n)\n\ntype FileInfo struct {\n\tPath    string\n\tIsTest  bool\n\tContent *ast.File\n\tLineNum int\n}\n\ntype Scanner struct {\n\tExcludePrefix string\n}\n\nfunc NewScanner(excludePrefix string) *Scanner {\n\treturn \u0026Scanner{ExcludePrefix: excludePrefix}\n}\n\nfunc (s *Scanner) ScanDirectory(dirPath string) ([]FileInfo, error) {\n\treturn nil, nil\n}\n\nfunc (s *Scanner) ParseFile(path string) (*FileInfo, error) {\n\treturn nil, nil\n}\n"
+    },
+    {
+      "path": "workspace/gotestaudit/auditor.go",
+      "content": "package gotestaudit\n\nimport (\n\t\"go/ast\"\n)\n\ntype TestStatus string\n\nconst (\n\tStatusRunnable      TestStatus = \"runnable\"\n\tStatusEmpty         TestStatus = \"empty\"\n\tStatusAssertionLess TestStatus = \"assertion_less\"\n\tStatusSkipped       TestStatus = \"skipped\"\n)\n\ntype TestFinding struct {\n\tFileName   string\n\tLineNumber int\n\tName       string\n\tStatus     TestStatus\n}\n\ntype ExportedSymbol struct {\n\tName       string\n\tIsExported bool\n\tFile       string\n}\n\ntype AuditEngine struct {\n\tFiles         []*ast.File\n\tExcludedFiles []string\n}\n\nfunc NewAuditEngine() *AuditEngine {\n\treturn \u0026AuditEngine{}\n}\n\nfunc (e *AuditEngine) AnalyzeTests(testFiles []string) ([]TestFinding, error) {\n\treturn nil, nil\n}\n\nfunc (e *AuditEngine) CrossCheckSymbols(testFiles []string) ([]ExportedSymbol, error) {\n\treturn nil, nil\n}\n"
+    },
+    {
+      "path": "workspace/gotestaudit/reporter.go",
+      "content": "package gotestaudit\n\ntype AuditReport struct {\n\tFindings     []TestFinding\n\tUnreferenced []ExportedSymbol\n\tPassed       bool\n\tErrors       []string\n}\n\ntype ReportFormatter interface {\n\tFormat(report *AuditReport) (string, error)\n}\n\ntype TextFormatter struct{}\n\nfunc (f *TextFormatter) Format(r *AuditReport) (string, error) { return \"\", nil }\n\ntype JSONFormatter struct{}\n\nfunc (f *JSONFormatter) Format(r *AuditReport) (string, error) { return \"\", nil }\n\nfunc EvaluateRules(report *AuditReport, minTests int, requireExported bool) bool {\n\treturn true\n}\n"
+    },
+    {
+      "path": "workspace/gotestaudit/cmd/gotestaudit/main.go",
+      "content": "package main\n\nimport (\n\t\"flag\"\n)\n\ntype Config struct {\n\tDir             string\n\tMinTests        int\n\tExcludePrefix   string\n\tRequireExported bool\n\tJSON            bool\n}\n\nfunc RunAudit(cfg Config) (int, error) {\n\treturn 0, nil\n}\n\nfunc main() {\n\tvar cfg Config\n\tflag.StringVar(\u0026cfg.Dir, \"dir\", \".\", \"Target directory\")\n\tflag.IntVar(\u0026cfg.MinTests, \"min-tests\", 0, \"Minimum runnable tests\")\n\tflag.StringVar(\u0026cfg.ExcludePrefix, \"exclude-prefix\", \"\", \"Prefix to exclude\")\n\tflag.BoolVar(\u0026cfg.RequireExported, \"require-exported\", false, \"Require exported symbol coverage\")\n\tflag.BoolVar(\u0026cfg.JSON, \"json\", false, \"Output in JSON format\")\n\tflag.Parse()\n\n\tcode, err := RunAudit(cfg)\n\tif err != nil {\n\t\t_ = code\n\t}\n}\n"
+    }
+  ]
+}
