@@ -1,0 +1,14 @@
+{
+  "task_id": "issue-33",
+  "requirements": [
+    "Build a Go test quality auditor entirely below workspace/gotestaudit and expose the CLI at go run ./workspace/gotestaudit/cmd/gotestaudit.",
+    "Use only the Go standard library (such as go/parser, go/ast, go/token, encoding/json, and flag) and preserve the repository module and all existing protected files.",
+    "Scan a target Go package directory by parsing its non-test .go and *_test.go files, supporting optional filename prefix exclusion (for example excluding frozen step_*_test.go files), and returning clear errors for missing directories or invalid Go syntax.",
+    "Analyze every non-excluded *_test.go file to identify top-level Test* functions and string-literal t.Run subtests, classifying each test as either runnable with assertions (calling t.Error, t.Errorf, t.Fatal, t.Fatalf, t.Fail, t.FailNow, or t.Run) or flagged as empty/comment-only, assertion-less, or unconditionally skipped (t.Skip, t.Skipf, t.SkipNow), recording file name and line number for every finding.",
+    "Cross-check exported functions and methods declared in non-test .go files against identifier/selector references in non-excluded *_test.go files to report tested vs. unreferenced exported symbols.",
+    "Produce deterministic reports (sorted by file path and symbol/test name) in both human-readable text format and structured JSON format, and evaluate configurable pass/fail rules (minimum runnable test count, disallowing empty or assertion-less tests, and optional required exported-symbol coverage).",
+    "Support CLI flags --dir, --min-tests, --exclude-prefix, --require-exported, --json, and a non-interactive --help mode; return exit status 0 when audit checks pass and a non-zero exit status on audit violations, parse/IO errors, or unknown flags, keeping CLI execution logic testable independently of os.Exit.",
+    "Add focused Go unit tests covering runnable tests and subtests, empty/comment-only tests, assertion-less tests, skipped tests, prefix exclusion, exported-symbol coverage reporting, deterministic JSON and text formatting, threshold enforcement, and CLI flag/exit behavior."
+  ],
+  "source_revision": "89ac4b31f93489478fc242842b803f2879b6fb39"
+}
