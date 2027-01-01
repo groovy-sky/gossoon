@@ -301,6 +301,10 @@ func renderFSTest(tc TestCaseSpec, pkgDir string) (string, bool, error) {
 			return "", false, fmt.Errorf("fs test %q file %d has an empty path", tc.Name, i+1)
 		}
 		rel := normalizeSpecPath(f.Path, pkgDir)
+		base := path.Base(strings.ReplaceAll(rel, "\\", "/"))
+		if base == "go.mod" || base == "go.sum" {
+			return "", false, fmt.Errorf("fs test %q must not assert package-local %q; workspace packages share the repository root module", tc.Name, rel)
+		}
 		if len(f.Contains) == 0 {
 			fmt.Fprintf(&b, "\tif _, err := os.Stat(%s); err != nil {\n", strconv.Quote(rel))
 			fmt.Fprintf(&b, "\t\tt.Fatalf(\"expected file %%q: %%v\", %s, err)\n", strconv.Quote(rel))
@@ -424,6 +428,7 @@ func renderPkgTest(tc TestCaseSpec) (string, bool, error) {
 	b.WriteString("\tfset := token.NewFileSet()\n")
 	b.WriteString("\timplFiles := 0\n")
 	b.WriteString("\trealTests := 0\n")
+	b.WriteString("\tvar skippedTests []string\n")
 	if usesStrconv {
 		b.WriteString("\tvar testNames []string\n")
 	}
@@ -447,12 +452,17 @@ func renderPkgTest(tc TestCaseSpec) (string, bool, error) {
 	b.WriteString("\t\t}\n")
 	b.WriteString("\t\tfor _, decl := range parsed.Decls {\n")
 	b.WriteString("\t\t\tfn, ok := decl.(*ast.FuncDecl)\n")
-	b.WriteString("\t\t\tif !ok || fn.Recv != nil || !strings.HasPrefix(fn.Name.Name, \"Test\") || fn.Body == nil || len(fn.Body.List) == 0 {\n")
+	b.WriteString("\t\t\tif !ok || fn.Recv != nil || !strings.HasPrefix(fn.Name.Name, \"Test\") {\n")
+	b.WriteString("\t\t\t\tcontinue\n")
+	b.WriteString("\t\t\t}\n")
+	b.WriteString("\t\t\tif fn.Body == nil || len(fn.Body.List) == 0 {\n")
+	b.WriteString("\t\t\t\tskippedTests = append(skippedTests, fn.Name.Name)\n")
 	b.WriteString("\t\t\t\tcontinue\n")
 	b.WriteString("\t\t\t}\n")
 	b.WriteString("\t\t\tif len(fn.Body.List) == 1 {\n")
 	b.WriteString("\t\t\t\tif ifStmt, ok := fn.Body.List[0].(*ast.IfStmt); ok && ifStmt.Init == nil && ifStmt.Else == nil {\n")
 	b.WriteString("\t\t\t\t\tif id, ok := ifStmt.Cond.(*ast.Ident); ok && id.Name == \"false\" {\n")
+	b.WriteString("\t\t\t\t\t\tskippedTests = append(skippedTests, fn.Name.Name)\n")
 	b.WriteString("\t\t\t\t\t\tcontinue\n")
 	b.WriteString("\t\t\t\t\t}\n")
 	b.WriteString("\t\t\t\t}\n")
@@ -483,6 +493,7 @@ func renderPkgTest(tc TestCaseSpec) (string, bool, error) {
 	b.WriteString("\t\t\t\treturn true\n")
 	b.WriteString("\t\t\t})\n")
 	b.WriteString("\t\t\tif !hasAssert {\n")
+	b.WriteString("\t\t\t\tskippedTests = append(skippedTests, fn.Name.Name)\n")
 	b.WriteString("\t\t\t\tcontinue\n")
 	b.WriteString("\t\t\t}\n")
 	b.WriteString("\t\t\trealTests++\n")
@@ -495,7 +506,11 @@ func renderPkgTest(tc TestCaseSpec) (string, bool, error) {
 	fmt.Fprintf(&b, "\t\tt.Errorf(\"found %%d non-test .go implementation file(s), want at least %d\", implFiles)\n", minGoFiles)
 	b.WriteString("\t}\n")
 	fmt.Fprintf(&b, "\tif realTests < %d {\n", minTestFuncs)
-	fmt.Fprintf(&b, "\t\tt.Errorf(\"found %%d runnable non-frozen Test* function(s) with assertions, want at least %d (add unit tests in a separate *_test.go file such as core_test.go; do not edit step_*_test.go)\", realTests)\n", minTestFuncs)
+	b.WriteString("\t\tif len(skippedTests) > 0 {\n")
+	fmt.Fprintf(&b, "\t\t\tt.Errorf(\"found %%d runnable non-frozen Test* function(s) with assertions, want at least %d; skipped empty/assertion-less tests: %%v (each Test* function must call t.Error, t.Errorf, t.Fatal, t.Fatalf, t.Fail, t.FailNow, or t.Run; add unit tests in a separate *_test.go file such as core_test.go; do not edit step_*_test.go)\", realTests, skippedTests)\n", minTestFuncs)
+	b.WriteString("\t\t} else {\n")
+	fmt.Fprintf(&b, "\t\t\tt.Errorf(\"found %%d runnable non-frozen Test* function(s) with assertions, want at least %d (each Test* function must call t.Error, t.Errorf, t.Fatal, t.Fatalf, t.Fail, t.FailNow, or t.Run; add unit tests in a separate *_test.go file such as core_test.go; do not edit step_*_test.go)\", realTests)\n", minTestFuncs)
+	b.WriteString("\t\t}\n")
 	b.WriteString("\t}\n")
 	if usesStrconv {
 		quoted := make([]string, 0, len(patterns))

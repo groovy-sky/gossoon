@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -511,6 +512,13 @@ func runWork(args []string) error {
 					toolTests[idx] = stripWorkspacePrefix(p)
 				}
 				text += "\n\n## Starter Unit Test File For This Step\nPut your unit tests in this file (never in a frozen `step_*_test.go` file): " + strings.Join(toolTests, ", ")
+				text += "\nEach Test* function must contain real assertions (t.Error, t.Errorf, t.Fatal, t.Fatalf, t.Fail, t.FailNow, or t.Run); never leave comment-only test stubs."
+				for _, dir := range allowedWriteDirs {
+					if strings.Contains(dir, "/cmd/") || strings.HasPrefix(dir, "cmd/") {
+						text += " Keep CLI flag parsing and I/O logic in a testable helper function called from main()."
+						break
+					}
+				}
 			}
 			if stepTests := formatStepAcceptanceTests(stepNumber, contract.TestFiles); stepTests != "" {
 				text += "\n\n## Frozen Acceptance Tests For This Step (read-only: never send these files)\n" + stepTests
@@ -530,7 +538,11 @@ func runWork(args []string) error {
 			}
 			request := buildAssignment(files) + current
 			if failure != "" {
-				request += "\n\n## The Previous Attempt Failed\nFix the cause of this failure. Send only the files you change.\n" + failure
+				hint := "Fix the cause of this failure. Send only the files you change."
+				if strings.Contains(failure, "--- FAIL:") && !strings.Contains(failure, "[build failed]") {
+					hint += " Do not rewrite non-test files that already compile and pass unless the failure requires changing them."
+				}
+				request += "\n\n## The Previous Attempt Failed\n" + hint + "\n" + failure
 			}
 			return saveFiles(ctx, &client, attemptProfile, string(prompt), request,
 				filepath.Join(*candidateRoot, "workspace"), stepScope)
@@ -584,6 +596,15 @@ func runWork(args []string) error {
 					feedback = fmt.Sprintf(
 						"Starter scaffold stub file(s) were not modified: %s. Edit the stub files in place with real implementations before finishing this step.",
 						strings.Join(untouched, ", "))
+				}
+			}
+			if report.Passed && requireStubEdits {
+				goTestLogPath := filepath.Join(middleDir, fmt.Sprintf("feedback-step-%02d-attempt-%02d", stepNumber, attempt), "out", "logs", "go-test.log")
+				if data, readErr := os.ReadFile(goTestLogPath); readErr == nil {
+					if covFeedback := checkStepCoverage(string(data), step.EditablePaths, minStepCoveragePercent); covFeedback != "" {
+						report.Passed = false
+						feedback = covFeedback
+					}
 				}
 			}
 			feedbackErr := error(nil)
@@ -1768,6 +1789,63 @@ func formatStepAcceptanceTests(stepNumber int, tests []contracts.TestFile) strin
 func feedbackEvidenceJSON(report evidence.Report) []byte {
 	data, _ := json.Marshal(report)
 	return data
+}
+
+const minStepCoveragePercent = 30.0
+
+// checkStepCoverage inspects go test -cover output for tested packages under
+// editablePaths and returns feedback if any falls below minCoverage.
+func checkStepCoverage(goTestLog string, editablePaths []string, minCoverage float64) string {
+	var low []string
+	for _, rawLine := range strings.Split(goTestLog, "\n") {
+		if !strings.HasPrefix(rawLine, "ok") {
+			continue
+		}
+		fields := strings.Fields(rawLine)
+		if len(fields) < 5 {
+			continue
+		}
+		pkg := fields[1]
+		if !packageMatchesEditablePaths(pkg, editablePaths) {
+			continue
+		}
+		idx := strings.Index(rawLine, "coverage: ")
+		if idx < 0 {
+			continue
+		}
+		rest := rawLine[idx+len("coverage: "):]
+		pctStr, _, ok := strings.Cut(rest, "%")
+		if !ok {
+			continue
+		}
+		pct, err := strconv.ParseFloat(strings.TrimSpace(pctStr), 64)
+		if err != nil {
+			continue
+		}
+		if pct < minCoverage {
+			low = append(low, fmt.Sprintf("%s (%.1f%%)", pkg, pct))
+		}
+	}
+	if len(low) == 0 {
+		return ""
+	}
+	return fmt.Sprintf(
+		"Unit test coverage is too low for %s (want at least %.1f%% of statements). Write unit tests that execute and assert real package functions instead of empty or tautological stubs.",
+		strings.Join(low, ", "), minCoverage)
+}
+
+func packageMatchesEditablePaths(pkg string, editablePaths []string) bool {
+	for _, editable := range editablePaths {
+		clean := strings.Trim(filepath.ToSlash(editable), "/")
+		if clean == "" {
+			continue
+		}
+		suffix := "/" + clean
+		if pkg == clean || strings.HasSuffix(pkg, suffix) || strings.Contains(pkg, suffix+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 const maxRejectedTestFeedbackBytes = 4 << 10

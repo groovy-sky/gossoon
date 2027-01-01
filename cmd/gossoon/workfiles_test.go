@@ -160,3 +160,55 @@ func TestSaveFilesThinkingGetsMoreRoomAndIgnoresDrafts(t *testing.T) {
 		}
 	}
 }
+
+func TestSaveFilesCapsThinkingBudgetAndAllowsPartialHeadroom(t *testing.T) {
+	reply := "### core/core.go\n```go\npackage core\n```\n"
+	var promptTokens int
+	var sent struct {
+		MaxTokens int             `json:"max_tokens"`
+		Kwargs    map[string]bool `json:"chat_template_kwargs"`
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/apply-template":
+			_ = json.NewEncoder(w).Encode(map[string]any{"prompt": "p"})
+		case "/tokenize":
+			_ = json.NewEncoder(w).Encode(map[string]any{"tokens": make([]int, promptTokens)})
+		default:
+			_ = json.NewDecoder(r.Body).Decode(&sent)
+			_ = json.NewEncoder(w).Encode(modelResponse(reply, "stop", nil))
+		}
+	}))
+	defer server.Close()
+
+	workspace := t.TempDir()
+	client := inference.Client{Endpoint: server.URL, MaxInput: 1 << 20, MaxOutput: 1 << 20, SafetyTokens: 512}
+	for _, tc := range []struct {
+		name         string
+		promptTokens int
+		wantTokens   int
+		wantThinking bool
+	}{
+		{"caps_extra_at_reasoning_budget", 5928, 6144, true},
+		{"allows_partial_headroom_on_10k_prompt", 10386, 5422, true},
+		{"disables_when_room_too_tight", 11000, 4096, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			promptTokens = tc.promptTokens
+			profile := config.Profile{MaxOutputTokens: 4096, ContextTokens: 16384, TimeoutSeconds: 5, EnableThinking: true}
+			if _, err := saveFiles(context.Background(), &client, profile, "system", "request", workspace, mcpToolScope{
+				allowedWriteDirs: []string{"core"}, autoOverwrite: true,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if sent.MaxTokens != tc.wantTokens || sent.Kwargs["enable_thinking"] != tc.wantThinking {
+				t.Fatalf("prompt=%d: max_tokens=%d (want %d) enable_thinking=%v (want %v)",
+					tc.promptTokens, sent.MaxTokens, tc.wantTokens, sent.Kwargs["enable_thinking"], tc.wantThinking)
+			}
+			if err := os.Remove(filepath.Join(workspace, "core", "core.go")); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+

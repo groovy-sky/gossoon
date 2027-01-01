@@ -327,8 +327,11 @@ func TestRenderStepTestPkgEndToEnd(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(pkgDir, "core_test.go"), []byte(placeholderTest), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := runGoTest(); err == nil || !strings.Contains(out, "found 0 runnable non-frozen Test*") {
-		t.Fatalf("expected placeholder test to be ignored and fail; err=%v output:\n%s", err, out)
+	if out, err := runGoTest(); err == nil ||
+		!strings.Contains(out, "found 0 runnable non-frozen Test*") ||
+		!strings.Contains(out, "skipped empty/assertion-less tests: [TestInit]") ||
+		!strings.Contains(out, "each Test* function must call t.Error") {
+		t.Fatalf("expected placeholder test to be ignored and reported with assertion guidance; err=%v output:\n%s", err, out)
 	}
 
 	// 3. Real tests covering both patterns (func name + t.Run subtest) must pass.
@@ -591,4 +594,25 @@ func TestRenderStepTestPkgNormalizesMultiWordPatterns(t *testing.T) {
 		t.Fatalf("expected TestLineClear/TestGameOver to match multi-word patterns; err=%v output:\n%s", err, out)
 	}
 }
+
+func TestRenderFSTestRejectsPackageLocalGoMod(t *testing.T) {
+	for _, bad := range []string{"go.mod", "./go.mod", "workspace/gotestaudit/go.mod", "go.sum"} {
+		_, err := RenderStepTest(StepTestSpec{
+			SchemaVersion: 1,
+			Summary:       "Verify layout",
+			Tests: []TestCaseSpec{{
+				Name: "TestFilesystemLayout_Step01",
+				Kind: "fs",
+				Files: []FileCheck{{
+					Path:     bad,
+					Contains: []string{"module"},
+				}},
+			}},
+		}, "workspace/gotestaudit/step_01_test.go", "gotestaudit")
+		if err == nil || !strings.Contains(err.Error(), "must not assert package-local") {
+			t.Fatalf("path %q: expected rejection for package-local module file, got err=%v", bad, err)
+		}
+	}
+}
+
 

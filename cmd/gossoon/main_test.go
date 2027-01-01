@@ -1428,6 +1428,33 @@ func TestTryRecoverFencedGoTestCleansNormalizesAndValidates(t *testing.T) {
 	}
 }
 
+func TestCheckStepCoverage(t *testing.T) {
+	log := strings.Join([]string{
+		"\tgithub.com/groovy-sky/gossoon/workspace/tetris/cmd/tetris\t\tcoverage: 0.0% of statements",
+		"ok  \tgithub.com/groovy-sky/gossoon/workspace/tetris\t0.005s\tcoverage: 72.3% of statements",
+		"ok  \tgithub.com/groovy-sky/gossoon/workspace/other\t(cached)\tcoverage: 0.0% of statements",
+	}, "\n")
+	if got := checkStepCoverage(log, []string{"workspace/tetris"}, 30.0); got != "" {
+		t.Fatalf("expected passing coverage (untested subpackage and unrelated pkg ignored), got: %s", got)
+	}
+
+	lowLog := strings.Join([]string{
+		"ok  \tgithub.com/groovy-sky/gossoon/workspace/tetris/cmd/tetris\t(cached)\tcoverage: 0.0% of statements",
+		"ok  \tgithub.com/groovy-sky/gossoon/workspace/tetris\t0.005s\tcoverage: 80.0% of statements",
+	}, "\n")
+	got := checkStepCoverage(lowLog, []string{"workspace/tetris/cmd/tetris"}, 30.0)
+	if !strings.Contains(got, "workspace/tetris/cmd/tetris (0.0%)") || !strings.Contains(got, "30.0%") {
+		t.Fatalf("expected low coverage feedback for cmd/tetris, got: %q", got)
+	}
+
+	// Backward compatibility: logs without -cover output do not fail.
+	noCoverLog := "ok  \tgithub.com/groovy-sky/gossoon/workspace/tetris\t0.005s\n"
+	if got := checkStepCoverage(noCoverLog, []string{"workspace/tetris"}, 30.0); got != "" {
+		t.Fatalf("expected empty feedback when -cover output is absent, got: %s", got)
+	}
+}
+
+
 func TestResolveMiddleArtifactDirAndSnapshotsEqual(t *testing.T) {
 	base := t.TempDir()
 

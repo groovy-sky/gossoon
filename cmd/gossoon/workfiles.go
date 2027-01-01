@@ -261,6 +261,9 @@ func saveFiles(ctx context.Context, client *inference.Client, profile config.Pro
 	return res.notes, err
 }
 
+// maxThinkingTokens matches --reasoning-budget in containers/model.Dockerfile.
+const maxThinkingTokens = 2048
+
 func saveFilesWithStats(ctx context.Context, client *inference.Client, profile config.Profile,
 	systemPrompt, request, workspaceDir string, scope mcpToolScope) (saveFilesResult, error) {
 	// A reply carries whole files, which takes longer than one tool call.
@@ -270,15 +273,23 @@ func saveFilesWithStats(ctx context.Context, client *inference.Client, profile c
 		{Role: "user", Content: request},
 	}
 	if profile.EnableThinking {
-		// Thinking uses output tokens and time on top of the files themselves.
+		// Thinking uses output tokens and time on top of the files themselves,
+		// capped by the server's --reasoning-budget.
 		promptTokens, err := client.CountChatTokens(ctx, messages)
 		if err != nil {
 			return saveFilesResult{}, err
 		}
-		if promptTokens+2*profile.MaxOutputTokens <= profile.ContextTokens-client.SafetyTokens {
-			profile.MaxOutputTokens *= 2
+		extra := min(profile.MaxOutputTokens, maxThinkingTokens)
+		available := profile.ContextTokens - client.SafetyTokens - promptTokens
+		switch {
+		case available >= profile.MaxOutputTokens+extra:
+			profile.MaxOutputTokens += extra
 			profile.TimeoutSeconds = profile.TimeoutSeconds * 3 / 2
-		} else {
+		case extra >= maxThinkingTokens && available >= profile.MaxOutputTokens+maxThinkingTokens/2+64:
+			// Leave a small margin for tokenization differences between /tokenize and completion usage.
+			profile.MaxOutputTokens = available - 64
+			profile.TimeoutSeconds = profile.TimeoutSeconds * 3 / 2
+		default:
 			fmt.Fprintf(os.Stderr, "gossoon: prompt of %d tokens leaves no room for thinking\n", promptTokens)
 			profile.EnableThinking = false
 		}

@@ -25,7 +25,7 @@ func Registry() map[string]Check {
 		"go-test": {
 			ID:      "go-test",
 			Program: "go",
-			Args:    []string{"test", "./..."},
+			Args:    []string{"test", "-cover", "./..."},
 		},
 		"go-vet": {
 			ID:      "go-vet",
