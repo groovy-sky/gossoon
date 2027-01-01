@@ -1,6 +1,7 @@
 package tetris
 
 import (
+	"fmt"
 	"math/rand"
 )
 
@@ -170,4 +171,55 @@ func (g *Game) clearLines() {
 			g.Level++
 		}
 	}
+}
+
+// Render prints the game state to the terminal using ANSI escape codes.
+func (g *Game) Render() string {
+	output := ""
+	// Clear screen and move cursor to home
+	output += "\033[H\033[J"
+
+	for y := 0; y < BoardHeight; y++ {
+		for x := 0; x < BoardWidth; x++ {
+			cellID := g.Board.Grid[y][x]
+			// Check if current piece occupies this cell
+			shape := g.Current.Tetromino.Shapes[g.Current.Rotation]
+			isCurrent := false
+			for _, s := range shape {
+				if g.Current.X+s.X == x && g.Current.Y+s.Y == y {
+					isCurrent = true
+					break
+				}
+			}
+
+			if isCurrent {
+				output += "■" // Current piece representation
+			} else if cellID != 0 {
+				output += "█" // Locked piece representation
+			} else {
+				output += "·" // Empty space
+			}
+		}
+		output += "\n"
+	}
+
+	output += fmt.Sprintf("Score: %d | Level: %d | Lines: %d\n", g.Score, g.Level, g.LinesCleared)
+	if g.IsGameOver {
+		output += "GAME OVER"
+	} else if g.IsPaused {
+		output += "PAUSED"
+	}
+
+	return output
+}
+
+// Pause toggles the paused state.
+func (g *Game) Pause() {
+	g.IsPaused = !g.IsPaused
+}
+
+// Restart resets the game state.
+func (g *Game) Restart() {
+	*g = *NewGame(0) // Reset to default seed or handle properly
+	// Note: In a real app, we'd pass the original seed back if needed.
 }
