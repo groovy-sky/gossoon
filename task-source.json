@@ -1,0 +1,17 @@
+{
+  "task_id": "issue-34",
+  "requirements": [
+    "Build a playable terminal Tic-Tac-Toe game entirely below workspace/tictactoe and expose the CLI at go run ./workspace/tictactoe/cmd/tictactoe.",
+    "Use only the Go standard library and preserve the repository module and all existing protected files.",
+    "Implement a 3×3 board, two human players (X and O), alternating turns, move validation, win detection, draw detection, and restart.",
+    "Player X always starts, and players select cells using numbers 1–9.",
+    "Reject invalid inputs, out-of-range positions, and moves targeting occupied cells without changing the game state or switching turns.",
+    "Detect all eight winning combinations: three rows, three columns, and two diagonals.",
+    "Display the board after every valid move, indicate the current player, and announce the winner or draw when the game ends.",
+    "Support the documented controls: 1–9 places a mark, R restarts the game, and Q exits.",
+    "Keep game logic separate from terminal input/output to allow deterministic unit testing.",
+    "Include a non-interactive --help mode and validate unknown flags with a non-zero exit status.",
+    "Add focused Go tests for valid moves, invalid moves, turn switching, all winning combinations, draw detection, restart behavior, and invalid CLI flags."
+  ],
+  "source_revision": "a648a23b913ff31ec53761b644a4cc0ed57d03a4"
+}
