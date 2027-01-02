@@ -1,6 +1,8 @@
 package core
 
-import "errors"
+import (
+	"errors"
+)
 
 // Player represents a player in the game (X or O)
 type Player string
@@ -69,4 +71,63 @@ func (b *Board) Draw() bool {
 	}
 	_, won := b.Win()
 	return !won
+}
+
+// GameState represents the current state of a Tic-Tac-Toe game.
+type GameState struct {
+	Board       *Board
+	CurrentTurn Player
+	IsGameOver  bool
+}
+
+// NewGameState initializes a new game starting with Player X.
+func NewGameState() *GameState {
+	return &GameState{
+		Board:       NewBoard(),
+		CurrentTurn: PlayerX,
+		IsGameOver:  false,
+	}
+}
+
+// ProcessMove handles a move input and updates the state.
+// It returns an error if the move is invalid or if the game is over.
+func (g *GameState) ProcessMove(pos int) error {
+	if g.IsGameOver {
+		return errors.New("game is already over")
+	}
+
+	if err := g.Board.ValidateMove(pos); err != nil {
+		return err
+	}
+
+	if err := g.Board.MakeMove(pos, g.CurrentTurn); err != nil {
+		return err
+	}
+
+	_, won := g.Board.Win()
+	if won {
+		g.IsGameOver = true
+		return nil
+	}
+
+	if g.Board.Draw() {
+		g.IsGameOver = true
+		return nil
+	}
+
+	// Switch turn
+	if g.CurrentTurn == PlayerX {
+		g.CurrentTurn = PlayerO
+	} else {
+		g.CurrentTurn = PlayerX
+	}
+
+	return nil
+}
+
+// Restart resets the game state to initial conditions.
+func (g *GameState) Restart() {
+	g.Board = NewBoard()
+	g.CurrentTurn = PlayerX
+	g.IsGameOver = false
 }
