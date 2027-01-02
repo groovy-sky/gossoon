@@ -321,6 +321,97 @@ func TestMaterializeStarterUnitTestFilesAndFrozenSuggestion(t *testing.T) {
 	}
 }
 
+func TestTwoLayerTestingHelpers(t *testing.T) {
+	unitRendered, err := contracts.RenderStepTest(contracts.StepTestSpec{
+		SchemaVersion: 1,
+		Summary:       "Verify game move rules",
+		Tests: []contracts.TestCaseSpec{{
+			Name: "TestMove_Step01",
+			Kind: "unit",
+			Body: `if 1+1 != 2 { t.Fatal("bad math") }`,
+		}},
+	}, "workspace/tictactoe/step_01_test.go", "tictactoe")
+	if err != nil {
+		t.Fatalf("render unit test: %v", err)
+	}
+	pkgRendered, err := contracts.RenderStepTest(contracts.StepTestSpec{
+		SchemaVersion: 1,
+		Summary:       "Verify AST gate",
+		Tests: []contracts.TestCaseSpec{{
+			Name:                "TestCore_Step02",
+			Kind:                "pkg",
+			MinGoFiles:          1,
+			MinTestFuncs:        2,
+			RequireTestPatterns: []string{"move"},
+		}},
+	}, "workspace/tictactoe/step_02_test.go", "tictactoe")
+	if err != nil {
+		t.Fatalf("render pkg test: %v", err)
+	}
+	fsRendered, err := contracts.RenderStepTest(contracts.StepTestSpec{
+		SchemaVersion: 1,
+		Summary:       "Verify layout",
+		Tests: []contracts.TestCaseSpec{{
+			Name: "TestLayout_Step03",
+			Kind: "fs",
+			Dirs: []string{"core"},
+		}},
+	}, "workspace/tictactoe/step_03_test.go", "tictactoe")
+	if err != nil {
+		t.Fatalf("render fs test: %v", err)
+	}
+	cliRendered, err := contracts.RenderStepTest(contracts.StepTestSpec{
+		SchemaVersion: 1,
+		Summary:       "Verify CLI",
+		Tests: []contracts.TestCaseSpec{{
+			Name:     "TestCLI_Step04",
+			Kind:     "cli",
+			CLICases: []contracts.CLICaseSpec{{Name: "help", Args: []string{"--help"}}},
+		}},
+	}, "workspace/tictactoe/cmd/tictactoe/step_04_test.go", "main")
+	if err != nil {
+		t.Fatalf("render cli test: %v", err)
+	}
+
+	tests := []contracts.TestFile{
+		{Path: "workspace/tictactoe/step_01_test.go", Step: 1, Content: unitRendered},
+		{Path: "workspace/tictactoe/step_02_test.go", Step: 2, Content: pkgRendered},
+		{Path: "workspace/tictactoe/step_03_test.go", Step: 3, Content: fsRendered},
+		{Path: "workspace/tictactoe/cmd/tictactoe/step_04_test.go", Step: 4, Content: cliRendered},
+	}
+
+	if stepRequiresUnitTests(1, tests) || !stepHasBehavioralUnitTests(1, tests) {
+		t.Fatalf("step 1 (unit): requireUnitTests=%v behavioral=%v, want false/true",
+			stepRequiresUnitTests(1, tests), stepHasBehavioralUnitTests(1, tests))
+	}
+	if !stepRequiresUnitTests(2, tests) || stepHasBehavioralUnitTests(2, tests) {
+		t.Fatalf("step 2 (pkg): requireUnitTests=%v behavioral=%v, want true/false",
+			stepRequiresUnitTests(2, tests), stepHasBehavioralUnitTests(2, tests))
+	}
+	if stepRequiresUnitTests(3, tests) || stepHasBehavioralUnitTests(3, tests) {
+		t.Fatalf("step 3 (fs): requireUnitTests=%v behavioral=%v, want false/false",
+			stepRequiresUnitTests(3, tests), stepHasBehavioralUnitTests(3, tests))
+	}
+	if stepRequiresUnitTests(4, tests) || stepHasBehavioralUnitTests(4, tests) {
+		t.Fatalf("step 4 (cli): requireUnitTests=%v behavioral=%v, want false/false",
+			stepRequiresUnitTests(4, tests), stepHasBehavioralUnitTests(4, tests))
+	}
+
+	step := contracts.Step{
+		ID:            1,
+		EditablePaths: []string{"workspace/tictactoe"},
+		PlannedFiles:  []string{"workspace/tictactoe/game.go", "workspace/tictactoe/game_test.go"},
+	}
+	filtered := stepForPlannedMaterialization(step, false)
+	if len(filtered.PlannedFiles) != 1 || filtered.PlannedFiles[0] != "workspace/tictactoe/game.go" {
+		t.Fatalf("filtered PlannedFiles = %v, want [workspace/tictactoe/game.go]", filtered.PlannedFiles)
+	}
+	kept := stepForPlannedMaterialization(step, true)
+	if len(kept.PlannedFiles) != 2 {
+		t.Fatalf("kept PlannedFiles = %v, want 2 entries", kept.PlannedFiles)
+	}
+}
+
 func TestScaffoldOwnershipAndEditableGoOutline(t *testing.T) {
 	candidate := t.TempDir()
 	ws := filepath.Join(candidate, "workspace")

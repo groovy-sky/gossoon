@@ -472,9 +472,11 @@ func runWork(args []string) error {
 		if err != nil {
 			return fmt.Errorf("materialize step %d scaffold: %w", stepNumber, err)
 		}
+		requireUnitTests := stepRequiresUnitTests(stepNumber, contract.TestFiles)
+		requireStubEdits := requireUnitTests || stepHasBehavioralUnitTests(stepNumber, contract.TestFiles)
 		var plannedImplStubs, plannedTestFiles []string
 		if !layoutDone {
-			plannedImplStubs, plannedTestFiles, err = materializePlannedFiles(*candidateRoot, step, frozen)
+			plannedImplStubs, plannedTestFiles, err = materializePlannedFiles(*candidateRoot, stepForPlannedMaterialization(step, requireUnitTests), frozen)
 			if err != nil {
 				return fmt.Errorf("materialize step %d planned files: %w", stepNumber, err)
 			}
@@ -499,8 +501,6 @@ func runWork(args []string) error {
 		if err != nil {
 			return err
 		}
-		// Layout and CLI steps can pass without touching stubs that later steps implement.
-		requireStubEdits := stepRequiresUnitTests(stepNumber, contract.TestFiles)
 		buildAssignment := func(files []string) string {
 			text := fmt.Sprintf("%s\n\n## Approved Contract\n%s\n\n## Assignment\nstep: %d of %d\nsummary: %s\neditable_paths: %s\nfile_paths_must_start_with: %s\nchecks: %s\nworkspace_files: %s",
 				taskText, contractText, stepNumber, len(contract.Steps), step.Summary,
@@ -609,7 +609,7 @@ func runWork(args []string) error {
 						strings.Join(untouched, ", "))
 				}
 			}
-			if report.Passed && requireStubEdits {
+			if report.Passed && requireUnitTests {
 				goTestLogPath := filepath.Join(middleDir, fmt.Sprintf("feedback-step-%02d-attempt-%02d", stepNumber, attempt), "out", "logs", "go-test.log")
 				if data, readErr := os.ReadFile(goTestLogPath); readErr == nil {
 					if covFeedback := checkStepCoverage(string(data), step.EditablePaths, minStepCoveragePercent); covFeedback != "" {
@@ -882,6 +882,45 @@ func stepRequiresUnitTests(stepNumber int, tests []contracts.TestFile) bool {
 		}
 	}
 	return false
+}
+
+func stepHasBehavioralUnitTests(stepNumber int, tests []contracts.TestFile) bool {
+	for _, tf := range tests {
+		if tf.Step != stepNumber {
+			continue
+		}
+		if strings.Contains(tf.Content, "runnable non-frozen Test*") {
+			continue
+		}
+		if _, isLayout := contracts.LayoutFromTest(tf.Content); isLayout {
+			continue
+		}
+		if strings.Contains(tf.Content, `exec.Command("go", "run", "."`) {
+			continue
+		}
+		if strings.Contains(tf.Content, `"expected file %q: %v"`) ||
+			strings.Contains(tf.Content, `"expected directory %q: %v"`) ||
+			strings.Contains(tf.Content, `"%q missing expected text %q"`) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func stepForPlannedMaterialization(step contracts.Step, includeTestFiles bool) contracts.Step {
+	if includeTestFiles || len(step.PlannedFiles) == 0 {
+		return step
+	}
+	filtered := make([]string, 0, len(step.PlannedFiles))
+	for _, pf := range step.PlannedFiles {
+		if strings.HasSuffix(pf, "_test.go") {
+			continue
+		}
+		filtered = append(filtered, pf)
+	}
+	step.PlannedFiles = filtered
+	return step
 }
 
 func isCmdPackageDir(repoDir string) bool {

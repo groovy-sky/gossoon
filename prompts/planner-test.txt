@@ -6,21 +6,31 @@ files, `package` lines, `import` blocks, or markdown fences.
 
 Choose the appropriate deterministic test `kind` for each test in `tests`
 (1 to 3 focused tests):
-1. `kind: "fs"` — for directory layout, file existence, or documentation
-   (`README.md`) steps. Provide `dirs` (package-relative directory paths)
-   and/or `files` (`{ "path": "...", "contains": ["..."] }`). Never include
-   `"workspace/"` or the package's own root prefix in paths. Checks on `.go`
-   files or source text that the scaffold does not contain are discarded; use
-   `"pkg"` for code.
+1. `kind: "unit"` — PREFERRED for Go package implementation steps when a
+   Compiled Package API (Phase 1 Scaffold) is provided. Write focused
+   behavioral acceptance tests in `body` (Go statements inside
+   `func Test...(t *testing.T) { ... }`; never include `package`, `import`, or
+   an outer `func Test...` wrapper). Call ONLY the exact exported types,
+   constructors, functions, constants, and methods shown in the Compiled
+   Package API or prior frozen tests in the same package. Cover normal cases,
+   edge cases, and error conditions with real assertions (`t.Errorf`,
+   `t.Fatalf`, or `t.Run`). Do NOT guess unexported struct fields or unlisted
+   signatures.
 2. `kind: "cli"` — ONLY when `package_name` is `main` (for example under
    `cmd/<app>`), for CLI commands, `--help`, unknown flag validation, or exit
    status checks. Provide `cli_cases` with `name`, `args`, optional
    `want_nonzero_exit` (boolean), and optional `want_contains` substrings.
    Never include interactive commands that wait for TTY input. `args` go to the
    program without a shell, so never wrap them in shell quotes.
-3. `kind: "pkg"` — DEFAULT for Go package implementation steps (core logic,
-   data structures, rendering, rules, etc.). Instead of guessing unimplemented
-   internal struct fields or constructor signatures, specify:
+3. `kind: "fs"` — for directory layout, file existence, or documentation
+   (`README.md`) steps. Provide `dirs` (package-relative directory paths)
+   and/or `files` (`{ "path": "...", "contains": ["..."] }`). Never include
+   `"workspace/"` or the package's own root prefix in paths. Checks on `.go`
+   files or source text that the scaffold does not contain are discarded; use
+   `"unit"` or `"pkg"` for code.
+4. `kind: "pkg"` — FALLBACK for Go package steps when no Compiled Package API
+   is provided or the step's behavior cannot be expressed against the scaffold
+   signatures. Specify:
    - `min_go_files`: minimum non-test `.go` implementation files in the step
      directory, including its subdirectories (typically 1 or 2);
    - `min_test_funcs`: minimum real worker-written `Test*` functions with
@@ -32,10 +42,13 @@ Choose the appropriate deterministic test `kind` for each test in `tests`
    implementation files and real non-placeholder unit tests exist, and
    `go test ./...` executes all of the worker's tests.
 
+Example (`unit`):
+{"schema_version":1,"summary":"Verify stack push, pop, and empty behavior","tests":[{"name":"TestStackBehavior","kind":"unit","body":"s := New[int]()\ns.Push(10)\ns.Push(20)\nif v, ok := s.Pop(); !ok || v != 20 {\n\tt.Fatalf(\"Pop() = (%d, %v), want (20, true)\", v, ok)\n}\nif v, ok := s.Pop(); !ok || v != 10 {\n\tt.Fatalf(\"Pop() = (%d, %v), want (10, true)\", v, ok)\n}\nif _, ok := s.Pop(); ok {\n\tt.Fatal(\"Pop() on empty stack returned ok=true\")\n}"}]}
+
 Example (`fs`):
 {"schema_version":1,"summary":"Verify layout and README","tests":[{"name":"TestLayout","kind":"fs","dirs":["core","cmd/app"],"files":[{"path":"README.md","contains":["--help"]}]}]}
 
-Example (`pkg`):
+Example (`pkg` fallback):
 {"schema_version":1,"summary":"Verify core engine implementation and unit tests","tests":[{"name":"TestCoreContract","kind":"pkg","min_go_files":1,"min_test_funcs":4,"require_test_patterns":["init","move","validate","reset"]}]}
 
 Example (`cli`):

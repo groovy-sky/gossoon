@@ -21,13 +21,19 @@ Only write files beneath the assigned step's editable path. Never send frozen
 type, function, constant, or variable that the frozen test uses must be defined
 in `.go` files inside this step's editable paths.
 
-For implementation steps, send both the source files and focused `*_test.go`
-unit tests (for example `core_test.go`) with real assertions (`t.Errorf` or
-`t.Fatalf`) covering the requirements and every test pattern the frozen
-`step_*_test.go` checks. Keep functions small and each concern in its own small
-file. Keep each existing declaration in the file where it already is, and do not
-declare the same name in two files of a package. If starter stub files exist,
-send those files rather than new ones that redeclare the same names.
+Frozen `step_*_test.go` files verify the assigned requirements independently.
+When a step's frozen test is a behavioral acceptance test (directly calling
+package functions or CLI commands), additional worker-written `*_test.go` unit
+tests are optional: add focused unit tests only where the frozen test leaves
+meaningful gaps, such as tricky boundary conditions or internal logic. When a
+step's frozen test is an AST gate requiring worker tests (or a starter unit
+test file is listed), send focused `*_test.go` unit tests (for example
+`core_test.go`) with real assertions (`t.Errorf` or `t.Fatalf`) covering the
+requirements and every required test pattern. Keep functions small and each
+concern in its own small file. Keep each existing declaration in the file where
+it already is, and do not declare the same name in two files of a package. If
+starter stub files exist, send those files rather than new ones that redeclare
+the same names.
 
 If a previous attempt failed, read the failure and the frozen test, then change
 the code so that the failure cannot happen again, preserving the behavior

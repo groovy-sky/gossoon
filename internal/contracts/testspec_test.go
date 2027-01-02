@@ -528,7 +528,7 @@ func TestSuffixTestNamesPreventsCrossStepCollisions(t *testing.T) {
 	}
 }
 
-func TestStepTestSpecSchemaRejectsUnitKind(t *testing.T) {
+func TestStepTestSpecSchemaAcceptsUnitAndPkgKinds(t *testing.T) {
 	schemaPath := filepath.Clean(filepath.Join("..", "..", "schemas", "step-test-spec.schema.json"))
 	schemaBytes, err := os.ReadFile(schemaPath)
 	if err != nil {
@@ -539,8 +539,12 @@ func TestStepTestSpecSchemaRejectsUnitKind(t *testing.T) {
 		t.Fatal(err)
 	}
 	unitJSON := json.RawMessage(`{"schema_version":1,"summary":"unit","tests":[{"name":"TestX","kind":"unit","body":"t.Fatal(\"x\")"}]}`)
-	if _, err := jsonschema.ValidateRaw(schema, unitJSON); err == nil {
-		t.Fatal("expected step-test-spec.schema.json to reject kind \"unit\"")
+	if _, err := jsonschema.ValidateRaw(schema, unitJSON); err != nil {
+		t.Fatalf("expected valid unit spec to pass schema, got: %v", err)
+	}
+	emptyBodyJSON := json.RawMessage(`{"schema_version":1,"summary":"unit","tests":[{"name":"TestX","kind":"unit","body":""}]}`)
+	if _, err := jsonschema.ValidateRaw(schema, emptyBodyJSON); err == nil {
+		t.Fatal("expected empty unit body to be rejected by schema")
 	}
 	pkgJSON := json.RawMessage(`{"schema_version":1,"summary":"pkg","tests":[{"name":"TestCore","kind":"pkg","min_go_files":1,"min_test_funcs":2,"require_test_patterns":["init"]}]}`)
 	if _, err := jsonschema.ValidateRaw(schema, pkgJSON); err != nil {
