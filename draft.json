@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "steps": [
+    {
+      "summary": "Implement core game logic including board state, move validation (R3, R5), win/draw detection (R6), and turn management in a testable package.",
+      "editable_path": "workspace/tictactoe",
+      "planned_files": [
+        "workspace/tictactoe/game.go",
+        "workspace/tictactoe/game_test.go"
+      ],
+      "requirement_ids": [
+        "R3",
+        "R5",
+        "R6",
+        "R9",
+        "R11"
+      ]
+    },
+    {
+      "summary": "Implement the CLI loop for terminal I/O, handling player input (1-9, R, Q), board rendering, and game flow control.",
+      "editable_path": "workspace/tictactoe/cmd/tictactoe",
+      "planned_files": [
+        "workspace/tictactoe/cmd/tictactoe/main.go",
+        "workspace/tictactoe/cmd/tictactoe/main_test.go"
+      ],
+      "requirement_ids": [
+        "R1",
+        "R4",
+        "R7",
+        "R8",
+        "R11"
+      ]
+    },
+    {
+      "summary": "Add command-line flag parsing for --help, ensure non-zero exit on unknown flags, and verify stdlib-only constraints.",
+      "editable_path": "workspace/tictactoe/cmd/tictactoe",
+      "planned_files": [
+        "workspace/tictactoe/cmd/tictactoe/main.go"
+      ],
+      "requirement_ids": [
+        "R2",
+        "R10"
+      ]
+    }
+  ]
+}
