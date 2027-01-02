@@ -155,7 +155,7 @@ func TestRunPlanRetriesWithFreshPromptAfterRejectedGoTest(t *testing.T) {
 			case 4:
 				testTemps = append(testTemps, req.Temperature)
 				_ = json.NewEncoder(w).Encode(modelResponse(badSpec, "stop", nil))
-			case 5:
+			case 5, 6, 7:
 				// Repeat identical invalid spec to verify no early exit.
 				testTemps = append(testTemps, req.Temperature)
 				retryMessageCount = len(req.Messages)
@@ -163,7 +163,7 @@ func TestRunPlanRetriesWithFreshPromptAfterRejectedGoTest(t *testing.T) {
 					retryPrompts = append(retryPrompts, req.Messages[1].Content)
 				}
 				_ = json.NewEncoder(w).Encode(modelResponse(badSpec, "stop", nil))
-			case 6:
+			case 8:
 				testTemps = append(testTemps, req.Temperature)
 				if len(req.Messages) > 1 {
 					retryPrompts = append(retryPrompts, req.Messages[1].Content)
@@ -189,26 +189,27 @@ func TestRunPlanRetriesWithFreshPromptAfterRejectedGoTest(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if calls != 6 {
-		t.Fatalf("completion calls = %d, want 6", calls)
+	if calls != 8 {
+		t.Fatalf("completion calls = %d, want 8", calls)
 	}
 	if retryMessageCount != 2 {
 		t.Fatalf("retry message count = %d, want 2 (fresh conversation)", retryMessageCount)
 	}
-	if len(testTemps) != 3 || testTemps[0] >= testTemps[1] || testTemps[1] >= testTemps[2] {
+	if len(testTemps) != 5 || testTemps[0] >= testTemps[1] || testTemps[1] >= testTemps[2] {
 		t.Fatalf("expected increasing retry temperatures, got %v", testTemps)
 	}
-	if len(retryPrompts) != 2 {
-		t.Fatalf("expected 2 retry prompts, got %d", len(retryPrompts))
+	if len(retryPrompts) != 4 {
+		t.Fatalf("expected 4 retry prompts, got %d", len(retryPrompts))
 	}
 	if !strings.Contains(retryPrompts[0], "## Previous Rejected JSON") {
 		t.Fatalf("attempt 2 retry prompt should include previous rejected JSON: %s", retryPrompts[0])
 	}
-	if strings.Contains(retryPrompts[1], "## Previous Rejected JSON") {
-		t.Fatalf("final attempt retry prompt should omit previous rejected JSON: %s", retryPrompts[1])
+	finalPrompt := retryPrompts[len(retryPrompts)-1]
+	if strings.Contains(finalPrompt, "## Previous Rejected JSON") {
+		t.Fatalf("final attempt retry prompt should omit previous rejected JSON: %s", finalPrompt)
 	}
-	if !strings.Contains(retryPrompts[1], "## Previous Attempt Error") {
-		t.Fatalf("final attempt retry prompt should still include error: %s", retryPrompts[1])
+	if !strings.Contains(finalPrompt, "## Previous Attempt Error") {
+		t.Fatalf("final attempt retry prompt should still include error: %s", finalPrompt)
 	}
 	attempt1, err := os.ReadFile(filepath.Join(artifacts, "step-01-test-attempt-01.json"))
 	if err != nil {
@@ -1299,13 +1300,14 @@ func TestOption1PromptDeduplicationAndFeedbackCompression(t *testing.T) {
 		t.Fatalf("marshalDoerInput should retain test file paths:\n%s", text)
 	}
 
-	rawGoTest := "ok  \tgithub.com/groovy-sky/gossoon/cmd/gossoon\t0.290s\n" +
+	rawGoTest := "ok  \tgithub.com/groovy-sky/gossoon/cmd/gossoon\t0.290s\tcoverage: 56.7% of statements\n" +
+		"\tgithub.com/groovy-sky/gossoon/cmd/skeleton\t\tcoverage: 0.0% of statements\n" +
 		"?   \tgithub.com/groovy-sky/gossoon/internal/mcpproto\t[no test files]\n" +
 		"# github.com/groovy-sky/gossoon/workspace/tetris\n" +
 		"workspace/tetris/step_01_test.go:10:2: declared and not used: info\n" +
 		"FAIL\tgithub.com/groovy-sky/gossoon/workspace/tetris [build failed]\n"
 	compressed := compressCheckOutput("go-test", rawGoTest)
-	if strings.Contains(compressed, "cmd/gossoon") || strings.Contains(compressed, "[no test files]") {
+	if strings.Contains(compressed, "cmd/gossoon") || strings.Contains(compressed, "cmd/skeleton") || strings.Contains(compressed, "[no test files]") {
 		t.Fatalf("compressCheckOutput did not strip passing/no-test lines:\n%s", compressed)
 	}
 	if !strings.Contains(compressed, "declared and not used: info") || !strings.Contains(compressed, "FAIL\t") {

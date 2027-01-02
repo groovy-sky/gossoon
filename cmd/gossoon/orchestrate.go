@@ -647,7 +647,10 @@ func runWork(args []string) error {
 				failure += "\n\nYour previous reply changed nothing. Use a different approach."
 			}
 			retry := retryProfile(profile, attempt+1)
-			retry.EnableThinking = retry.EnableThinking || retry.RetryThinking
+			isFirstCompileError := attempt == 1 && !repeatedNoProgress && strings.Contains(feedback, "[build failed]")
+			if !isFirstCompileError {
+				retry.EnableThinking = retry.EnableThinking || retry.RetryThinking
+			}
 			notSaved, err = generate(retry, failure)
 			if err != nil {
 				return err
@@ -1564,7 +1567,8 @@ func compressCheckOutput(checkID, raw string) string {
 	kept := make([]string, 0, len(lines))
 	for _, line := range lines {
 		if strings.HasPrefix(line, "ok\t") || strings.HasPrefix(line, "ok  \t") ||
-			strings.HasPrefix(line, "?\t") || strings.HasPrefix(line, "?   \t") {
+			strings.HasPrefix(line, "?\t") || strings.HasPrefix(line, "?   \t") ||
+			(strings.HasPrefix(line, "\t") && strings.Contains(line, "coverage: 0.0% of statements")) {
 			continue
 		}
 		kept = append(kept, line)

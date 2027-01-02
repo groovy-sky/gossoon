@@ -323,6 +323,78 @@ func CheckDirPackage(targetPath, pkg, dir string) error {
 		targetPath, pkg, path.Dir(targetPath), other, other, path.Join(path.Dir(targetPath), want, path.Base(targetPath)))
 }
 
+// StripDuplicateTestFuncs removes top-level Test* functions from a *_test.go
+// file that are already declared in another file of the same package, keeping
+// the file if at least one non-import declaration remains.
+func StripDuplicateTestFuncs(targetPath, content, dir string) (string, []string) {
+	if dir == "" || !strings.HasSuffix(targetPath, "_test.go") {
+		return content, nil
+	}
+	fset := token.NewFileSet()
+	parsed, err := parser.ParseFile(fset, targetPath, content, parser.ParseComments)
+	if err != nil {
+		return content, nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return content, nil
+	}
+	targetBase := path.Base(targetPath)
+	siblingDecls := map[string]bool{}
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".go") || name == targetBase {
+			continue
+		}
+		sfset := token.NewFileSet()
+		sibling, parseErr := parser.ParseFile(sfset, filepath.Join(dir, name), nil, 0)
+		if parseErr != nil || sibling.Name.Name != parsed.Name.Name {
+			continue
+		}
+		for _, site := range extractTopLevelDecls(sfset, sibling) {
+			siblingDecls[site.name] = true
+		}
+	}
+	if len(siblingDecls) == 0 {
+		return content, nil
+	}
+	var dropIndices []int
+	var dropped []string
+	remainingNonImport := 0
+	for i, d := range parsed.Decls {
+		if gen, ok := d.(*ast.GenDecl); ok && gen.Tok == token.IMPORT {
+			continue
+		}
+		if fn, ok := d.(*ast.FuncDecl); ok && fn.Recv == nil &&
+			strings.HasPrefix(fn.Name.Name, "Test") && siblingDecls[fn.Name.Name] {
+			dropIndices = append(dropIndices, i)
+			dropped = append(dropped, fn.Name.Name)
+			continue
+		}
+		remainingNonImport++
+	}
+	if len(dropIndices) == 0 || remainingNonImport == 0 {
+		return content, nil
+	}
+	out := content
+	for i := len(dropIndices) - 1; i >= 0; i-- {
+		fn := parsed.Decls[dropIndices[i]].(*ast.FuncDecl)
+		start := fn.Pos()
+		if fn.Doc != nil {
+			start = fn.Doc.Pos()
+		}
+		out = out[:fset.Position(start).Offset] + out[fset.Position(fn.End()).Offset:]
+	}
+	if cleaned, ok := NormalizeImports(targetPath, out); ok {
+		out = cleaned
+	}
+	formatted, err := format.Source([]byte(out))
+	if err != nil {
+		return content, nil
+	}
+	return string(formatted), dropped
+}
+
 // CheckPackageDuplicateDecls rejects Go source that redeclares a top-level
 // symbol within itself or conflicts with another .go file in the same package
 // directory.

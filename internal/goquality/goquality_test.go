@@ -242,3 +242,27 @@ func TestRepairMissingParens(t *testing.T) {
 		}
 	}
 }
+
+func TestStripDuplicateTestFuncs(t *testing.T) {
+	dir := t.TempDir()
+	existing := "package audit\n\nimport \"testing\"\n\nfunc TestExisting(t *testing.T) {}\n"
+	if err := os.WriteFile(filepath.Join(dir, "audit_test.go"), []byte(existing), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	incoming := "package audit\n\nimport \"testing\"\n\n// dup doc\nfunc TestExisting(t *testing.T) {}\n\nfunc TestNewOne(t *testing.T) {\n\tt.Log(\"ok\")\n}\n"
+	got, dropped := StripDuplicateTestFuncs("audit/extra_test.go", incoming, dir)
+	if len(dropped) != 1 || dropped[0] != "TestExisting" {
+		t.Fatalf("dropped=%v, want [TestExisting]", dropped)
+	}
+	if strings.Contains(got, "TestExisting") || !strings.Contains(got, "TestNewOne") {
+		t.Fatalf("unexpected stripped test file:\n%s", got)
+	}
+
+	// If every declaration in the file is a duplicate, leave it untouched so duplicate-decl check rejects it.
+	onlyDup := "package audit\n\nimport \"testing\"\n\nfunc TestExisting(t *testing.T) {}\n"
+	if got, dropped := StripDuplicateTestFuncs("audit/extra_test.go", onlyDup, dir); len(dropped) != 0 || got != onlyDup {
+		t.Fatalf("expected all-duplicate file to be left untouched, dropped=%v got:\n%s", dropped, got)
+	}
+}
+
