@@ -7,7 +7,9 @@ compile-check acceptance tests against real types and signatures:
 - Emit ONLY non-test `.go` files under `workspace/` inside the draft's
   `editable_path` directories (never `*_test.go` files).
 - Use ONLY the Go standard library (no third-party imports).
-- Use `package main` (with `func main() {}`) for any directory under `cmd/<app>`.
+- For any directory under `cmd/<app>`, use `package main` with `func main()`
+  delegating to `func run(args []string, in io.Reader, out, errOut io.Writer) error { return nil }`
+  (never hardcode `os.Stdin`, `os.Stdout`, or `os.Exit` inside helper functions).
 - Keep every file small and cohesive: define the exported structs, interfaces,
   constants, constructors, and method signatures with minimal compiling stub
   bodies (returning zero values or `nil`). Do NOT write full implementation
