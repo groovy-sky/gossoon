@@ -266,3 +266,59 @@ func TestStripDuplicateTestFuncs(t *testing.T) {
 	}
 }
 
+func TestLocalImportsAndExportedAPI(t *testing.T) {
+	// LocalImports uses ImportsOnly so syntax errors in function bodies still work.
+	brokenBody := `package main
+
+import (
+	"fmt"
+	"example.com/ws/demo/core"
+	"example.com/ws/demo/model"
+)
+
+func main() { fmt.Println(
+`
+	deps := LocalImports("demo/cmd/demo/main.go", brokenBody, "example.com/ws")
+	if len(deps) != 2 || deps[0] != "demo/core" || deps[1] != "demo/model" {
+		t.Fatalf("LocalImports = %v, want [demo/core demo/model]", deps)
+	}
+
+	src := `package core
+
+const PlayerX = "X"
+const hiddenConst = "h"
+
+type Board struct {
+	Cells [9]string
+	turn  int
+}
+
+type helper struct{}
+
+func NewBoard() *Board {
+	return &Board{turn: 1}
+}
+
+func (b *Board) Win() (string, bool) {
+	return b.Cells[0], true
+}
+
+func (b *Board) internalReset() {}
+`
+	api, err := ExportedAPI("core/board.go", src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`package core`, `PlayerX`, `type Board struct`, `Cells [9]string`, `func NewBoard() *Board`, `func (b *Board) Win() (string, bool)`} {
+		if !strings.Contains(api, want) {
+			t.Fatalf("ExportedAPI missing %q:\n%s", want, api)
+		}
+	}
+	for _, unwanted := range []string{`hiddenConst`, `turn`, `helper`, `return &Board`, `internalReset`} {
+		if strings.Contains(api, unwanted) {
+			t.Fatalf("ExportedAPI leaked %q:\n%s", unwanted, api)
+		}
+	}
+}
+
+

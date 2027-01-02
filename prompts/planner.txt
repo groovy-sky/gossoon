@@ -8,6 +8,9 @@ Each step must contain:
 - a short implementation summary (under 240 characters);
 - one editable directory path under workspace/ (never a file path such as
   main.go or README.md, and no trailing slash);
+- optional `planned_files` listing the `.go` implementation and `*_test.go`
+  files (under `editable_path`, never `go.mod`, `go.sum`, or `step_*_test.go`)
+  that the controller should pre-create before the worker implements that step;
 - the requirement IDs R1..Rn materially covered by that step.
 
 Every requirement (including cross-cutting constraints such as stdlib-only or

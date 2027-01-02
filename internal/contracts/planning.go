@@ -15,6 +15,7 @@ type Draft struct {
 type DraftStep struct {
 	Summary        string   `json:"summary"`
 	EditablePath   string   `json:"editable_path"`
+	PlannedFiles   []string `json:"planned_files,omitempty"`
 	RequirementIDs []string `json:"requirement_ids"`
 }
 
@@ -45,6 +46,26 @@ func (d *Draft) Normalize() {
 			}
 		}
 		d.Steps[i].EditablePath = trimmed
+		if len(d.Steps[i].PlannedFiles) > 0 {
+			seen := make(map[string]bool, len(d.Steps[i].PlannedFiles))
+			normalized := make([]string, 0, len(d.Steps[i].PlannedFiles))
+			for _, pf := range d.Steps[i].PlannedFiles {
+				p := filepath.ToSlash(strings.TrimSpace(pf))
+				p = strings.TrimPrefix(p, "./")
+				if p == "" {
+					continue
+				}
+				if !strings.HasPrefix(p, "workspace/") && trimmed != "" {
+					p = strings.TrimSuffix(trimmed, "/") + "/" + strings.TrimPrefix(p, "/")
+				}
+				p = filepath.ToSlash(filepath.Clean(p))
+				if !seen[p] {
+					seen[p] = true
+					normalized = append(normalized, p)
+				}
+			}
+			d.Steps[i].PlannedFiles = normalized
+		}
 	}
 }
 
@@ -70,6 +91,11 @@ func (d Draft) Validate(task Task, maxSteps int) error {
 		clean := filepath.ToSlash(filepath.Clean(step.EditablePath))
 		if clean != step.EditablePath || (clean != "workspace" && !strings.HasPrefix(clean, "workspace/")) {
 			return fmt.Errorf("draft step %d has non-workspace editable path %q", i+1, step.EditablePath)
+		}
+		for _, pf := range step.PlannedFiles {
+			if err := validatePlannedFilePath(pf, []string{step.EditablePath}); err != nil {
+				return fmt.Errorf("draft step %d planned file %q: %w", i+1, pf, err)
+			}
 		}
 		if len(step.RequirementIDs) == 0 {
 			return fmt.Errorf("draft step %d maps no requirements", i+1)
@@ -156,6 +182,7 @@ func BuildContract(task Task, draft Draft, results []StepTestResult, workspaceRo
 			ID:            step,
 			Summary:       draftStep.Summary,
 			EditablePaths: []string{draftStep.EditablePath},
+			PlannedFiles:  append([]string(nil), draftStep.PlannedFiles...),
 			CheckIDs:      append([]string(nil), checks...),
 		}
 		contract.AcceptanceTests[i] = AcceptanceTest{

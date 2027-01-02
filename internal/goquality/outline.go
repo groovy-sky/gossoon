@@ -4,14 +4,17 @@
 package goquality
 
 import (
+	"bytes"
 	"fmt"
 	"go/ast"
+	"go/format"
 	"go/parser"
 	"go/token"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -221,6 +224,165 @@ func FormatOutline(files []FileOutline) string {
 		}
 	}
 	return b.String()
+}
+
+// LocalImports parses only the package and import header of a Go file (so it
+// still works when function bodies have syntax errors) and returns sorted
+// relative local package paths under importPrefix (for example "tictactoe/core").
+func LocalImports(filename, content, importPrefix string) []string {
+	fset := token.NewFileSet()
+	parsed, err := parser.ParseFile(fset, filename, content, parser.ImportsOnly)
+	if err != nil {
+		return nil
+	}
+	prefix := strings.TrimSuffix(importPrefix, "/") + "/"
+	seen := map[string]bool{}
+	var deps []string
+	for _, imp := range parsed.Imports {
+		importPath, err := strconv.Unquote(imp.Path.Value)
+		if err != nil || !strings.HasPrefix(importPath, prefix) {
+			continue
+		}
+		rel := strings.TrimPrefix(importPath, prefix)
+		if rel != "" && !seen[rel] {
+			seen[rel] = true
+			deps = append(deps, rel)
+		}
+	}
+	sort.Strings(deps)
+	return deps
+}
+
+// ExportedAPI returns a compact Go declaration view of filename containing only
+// its package clause and exported types, struct fields, constants, variables,
+// and function/method signatures (without function bodies). Returns "" when the
+// file has no exported declarations.
+func ExportedAPI(filename, content string) (string, error) {
+	fset := token.NewFileSet()
+	parsed, err := parser.ParseFile(fset, filename, content, 0)
+	if err != nil {
+		return "", fmt.Errorf("parse %s: %w", filename, err)
+	}
+	var decls []ast.Decl
+	for _, d := range parsed.Decls {
+		switch decl := d.(type) {
+		case *ast.FuncDecl:
+			if !ast.IsExported(decl.Name.Name) {
+				continue
+			}
+			if decl.Recv != nil && len(decl.Recv.List) > 0 {
+				if recv := receiverTypeName(decl.Recv.List[0].Type); recv != "" && !ast.IsExported(recv) {
+					continue
+				}
+			}
+			sig := *decl
+			sig.Doc = nil
+			sig.Body = nil
+			decls = append(decls, &sig)
+		case *ast.GenDecl:
+			if decl.Tok != token.TYPE && decl.Tok != token.CONST && decl.Tok != token.VAR {
+				continue
+			}
+			// Preserve const blocks with implicit values (iota enums) intact when
+			// at least one constant is exported, so dropping `_ Type = iota` does
+			// not break subsequent constants.
+			if decl.Tok == token.CONST {
+				hasExported, hasImplicit := false, false
+				for _, s := range decl.Specs {
+					if vs, ok := s.(*ast.ValueSpec); ok {
+						if len(vs.Values) == 0 {
+							hasImplicit = true
+						}
+						for _, n := range vs.Names {
+							if ast.IsExported(n.Name) {
+								hasExported = true
+							}
+						}
+					}
+				}
+				if hasExported && hasImplicit {
+					gd := *decl
+					gd.Doc = nil
+					decls = append(decls, &gd)
+					continue
+				}
+			}
+			var specs []ast.Spec
+			for _, s := range decl.Specs {
+				switch spec := s.(type) {
+				case *ast.TypeSpec:
+					if !ast.IsExported(spec.Name.Name) {
+						continue
+					}
+					cp := *spec
+					cp.Doc = nil
+					cp.Comment = nil
+					if st, ok := spec.Type.(*ast.StructType); ok && st.Fields != nil {
+						var fields []*ast.Field
+						for _, f := range st.Fields.List {
+							if len(f.Names) == 0 {
+								if ast.IsExported(receiverTypeName(f.Type)) {
+									fields = append(fields, f)
+								}
+								continue
+							}
+							var exportedNames []*ast.Ident
+							for _, n := range f.Names {
+								if ast.IsExported(n.Name) {
+									exportedNames = append(exportedNames, n)
+								}
+							}
+							if len(exportedNames) > 0 {
+								fc := *f
+								fc.Names = exportedNames
+								fc.Doc = nil
+								fc.Comment = nil
+								fields = append(fields, &fc)
+							}
+						}
+						stCopy := *st
+						stCopy.Fields = &ast.FieldList{List: fields}
+						cp.Type = &stCopy
+					}
+					specs = append(specs, &cp)
+				case *ast.ValueSpec:
+					hasExported := false
+					for _, n := range spec.Names {
+						if ast.IsExported(n.Name) {
+							hasExported = true
+							break
+						}
+					}
+					if !hasExported {
+						continue
+					}
+					cp := *spec
+					cp.Doc = nil
+					cp.Comment = nil
+					specs = append(specs, &cp)
+				}
+			}
+			if len(specs) > 0 {
+				gd := *decl
+				gd.Doc = nil
+				gd.Specs = specs
+				decls = append(decls, &gd)
+			}
+		}
+	}
+	if len(decls) == 0 {
+		return "", nil
+	}
+	var b bytes.Buffer
+	fmt.Fprintf(&b, "package %s\n", parsed.Name.Name)
+	for _, d := range decls {
+		b.WriteByte('\n')
+		if err := format.Node(&b, fset, d); err != nil {
+			return "", err
+		}
+		b.WriteByte('\n')
+	}
+	return strings.TrimSpace(b.String()), nil
 }
 
 func typeKind(expr ast.Expr) string {

@@ -460,9 +460,26 @@ func runWork(args []string) error {
 		if err != nil {
 			return fmt.Errorf("read step %d existing files: %w", stepNumber, err)
 		}
+		// The first step is normally only folders and docs, which needs no model.
+		layoutDone := false
+		if stepNumber == 1 {
+			layoutDone, err = materializeLayout(*candidateRoot, stepNumber, step.Summary, contract.TestFiles)
+			if err != nil {
+				return fmt.Errorf("materialize step %d layout: %w", stepNumber, err)
+			}
+		}
 		materializedStubs, err := materializeStepScaffold(*candidateRoot, contract.ScaffoldFiles, step, contract.Steps, frozen)
 		if err != nil {
 			return fmt.Errorf("materialize step %d scaffold: %w", stepNumber, err)
+		}
+		var plannedImplStubs, plannedTestFiles []string
+		if !layoutDone {
+			plannedImplStubs, plannedTestFiles, err = materializePlannedFiles(*candidateRoot, step, frozen)
+			if err != nil {
+				return fmt.Errorf("materialize step %d planned files: %w", stepNumber, err)
+			}
+			materializedStubs = append(materializedStubs, plannedImplStubs...)
+			sort.Strings(materializedStubs)
 		}
 		stepScope.stubFiles = make(map[string]string, len(materializedStubs))
 		for _, stub := range materializedStubs {
@@ -476,14 +493,8 @@ func runWork(args []string) error {
 		if err != nil {
 			return fmt.Errorf("materialize step %d starter unit test: %w", stepNumber, err)
 		}
-		// The first step is normally only folders and docs, which needs no model.
-		layoutDone := false
-		if stepNumber == 1 {
-			layoutDone, err = materializeLayout(*candidateRoot, stepNumber, step.Summary, contract.TestFiles)
-			if err != nil {
-				return fmt.Errorf("materialize step %d layout: %w", stepNumber, err)
-			}
-		}
+		starterTestFiles = append(starterTestFiles, plannedTestFiles...)
+		sort.Strings(starterTestFiles)
 		stepWorkspaceBefore, err := snapshotWorkspace(filepath.Join(*candidateRoot, "workspace"))
 		if err != nil {
 			return err
@@ -512,10 +523,10 @@ func runWork(args []string) error {
 					toolTests[idx] = stripWorkspacePrefix(p)
 				}
 				text += "\n\n## Starter Unit Test File For This Step\nPut your unit tests in this file (never in a frozen `step_*_test.go` file): " + strings.Join(toolTests, ", ")
-				text += "\nEach Test* function must contain real assertions (t.Error, t.Errorf, t.Fatal, t.Fatalf, t.Fail, t.FailNow, or t.Run); never leave comment-only test stubs."
+				text += fmt.Sprintf("\nEach Test* function must call real package functions and contain real assertions (t.Error, t.Errorf, t.Fatal, t.Fatalf, t.Fail, t.FailNow, or t.Run), achieving at least %.0f%% statement coverage; never leave comment-only or tautological test stubs.", minStepCoveragePercent)
 				for _, dir := range allowedWriteDirs {
 					if strings.Contains(dir, "/cmd/") || strings.HasPrefix(dir, "cmd/") {
-						text += " Keep CLI flag parsing and I/O logic in a testable helper function called from main()."
+						text += " Keep CLI flag parsing and I/O logic in a testable run(args, in, out, errOut) helper called from main()."
 						break
 					}
 				}
@@ -663,7 +674,7 @@ func runWork(args []string) error {
 		if !stepPassed {
 			return fmt.Errorf("step %d did not pass feedback checks", stepNumber)
 		}
-		if err := removeUntouchedStarterFiles(*candidateRoot, stepWorkspaceBefore, starterTestFiles); err != nil {
+		if err := removeUntouchedStarterFiles(*candidateRoot, stepWorkspaceBefore, append(append([]string(nil), starterTestFiles...), plannedImplStubs...)); err != nil {
 			return err
 		}
 	}
@@ -871,6 +882,109 @@ func stepRequiresUnitTests(stepNumber int, tests []contracts.TestFile) bool {
 		}
 	}
 	return false
+}
+
+func isCmdPackageDir(repoDir string) bool {
+	clean := filepath.ToSlash(filepath.Clean(repoDir))
+	return filepath.Base(filepath.Dir(clean)) == "cmd"
+}
+
+const cmdMainStarterStub = `package main
+
+import (
+	"fmt"
+	"io"
+	"os"
+)
+
+func main() {
+	if err := run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func run(args []string, in io.Reader, out, errOut io.Writer) error {
+	return nil
+}
+`
+
+// materializePlannedFiles pre-creates files declared in step.PlannedFiles (and
+// a testable main.go skeleton for any empty cmd/<app> editable directory) so
+// the worker edits known files in place instead of inventing colliding paths.
+func materializePlannedFiles(candidateRoot string, step contracts.Step, frozen map[string]string) ([]string, []string, error) {
+	candidates := make([]string, 0, len(step.PlannedFiles)+len(step.EditablePaths))
+	seen := make(map[string]bool, len(step.PlannedFiles)+len(step.EditablePaths))
+	addCandidate := func(p string) {
+		clean := filepath.ToSlash(filepath.Clean(p))
+		if !seen[clean] {
+			seen[clean] = true
+			candidates = append(candidates, clean)
+		}
+	}
+	for _, pf := range step.PlannedFiles {
+		addCandidate(pf)
+	}
+	for _, editable := range step.EditablePaths {
+		if !isCmdPackageDir(editable) {
+			continue
+		}
+		absDir := filepath.Join(candidateRoot, filepath.FromSlash(editable))
+		entries, err := os.ReadDir(absDir)
+		hasImplGo := false
+		if err == nil {
+			for _, entry := range entries {
+				name := entry.Name()
+				if !entry.IsDir() && strings.HasSuffix(name, ".go") && !strings.HasSuffix(name, "_test.go") {
+					hasImplGo = true
+					break
+				}
+			}
+		}
+		if !hasImplGo {
+			addCandidate(editable + "/main.go")
+		}
+	}
+	var implStubs, testFiles []string
+	for _, repoPath := range candidates {
+		if _, isFrozen := frozen[repoPath]; isFrozen {
+			continue
+		}
+		if !pathWithinEditablePaths(repoPath, step.EditablePaths) {
+			continue
+		}
+		abs := filepath.Join(candidateRoot, filepath.FromSlash(repoPath))
+		if _, err := os.Stat(abs); err == nil {
+			continue
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, nil, fmt.Errorf("stat planned file %s: %w", repoPath, err)
+		}
+		if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+			return nil, nil, fmt.Errorf("create dir for planned file %s: %w", repoPath, err)
+		}
+		var content string
+		dir := filepath.ToSlash(filepath.Dir(repoPath))
+		base := path.Base(repoPath)
+		switch {
+		case base == "main.go" && isCmdPackageDir(dir):
+			content = cmdMainStarterStub
+		case strings.HasSuffix(base, ".go"):
+			content = fmt.Sprintf("package %s\n", inferGoPackageName(dir))
+		default:
+			content = ""
+		}
+		if err := os.WriteFile(abs, []byte(content), 0o600); err != nil {
+			return nil, nil, fmt.Errorf("write planned file %s: %w", repoPath, err)
+		}
+		if strings.HasSuffix(base, "_test.go") {
+			testFiles = append(testFiles, repoPath)
+		} else {
+			implStubs = append(implStubs, repoPath)
+		}
+	}
+	sort.Strings(implStubs)
+	sort.Strings(testFiles)
+	return implStubs, testFiles, nil
 }
 
 func materializeStarterUnitTestFiles(candidateRoot string, step contracts.Step, stepNumber int,

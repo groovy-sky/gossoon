@@ -212,3 +212,63 @@ func TestSaveFilesCapsThinkingBudgetAndAllowsPartialHeadroom(t *testing.T) {
 	}
 }
 
+func TestFileContextDependencyMapAndExportedAPIs(t *testing.T) {
+	root := t.TempDir()
+	write := func(rel, content string) {
+		t.Helper()
+		full := filepath.Join(root, "workspace", filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("demo/model/model.go", "package model\n\ntype Cell string\n\nfunc secretModel() { _ = \"MODEL_BODY\" }\n")
+	write("demo/core/core.go", "package core\n\nimport \"github.com/groovy-sky/gossoon/workspace/demo/model\"\n\nfunc Next(c model.Cell) model.Cell {\n\t// CORE_BODY\n\treturn c\n}\n")
+	write("demo/core/core_test.go", "package core\n\nimport \"testing\"\n\nfunc TestCore(t *testing.T) { _ = \"CORE_TEST_BODY\" }\n")
+	write("demo/unused/unused.go", "package unused\n\nfunc NeverUsed() { _ = \"UNUSED_BODY\" }\n")
+	write("demo/cmd/demo/main.go", "package main\n\nimport \"github.com/groovy-sky/gossoon/workspace/demo/core\"\n\nfunc main() { _ = core.Next(\"X\") }\n")
+
+	got, err := fileContext(root, []string{"demo/cmd/demo"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Direct and transitive dependencies appear as read-only exported APIs without bodies or tests.
+	for _, want := range []string{
+		"### demo/core/core.go (read-only exported API)",
+		"func Next(c model.Cell) model.Cell",
+		"### demo/model/model.go (read-only exported API)",
+		"type Cell string",
+		"### demo/cmd/demo/main.go",
+		`core.Next("X")`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("fileContext missing %q:\n%s", want, got)
+		}
+	}
+	// Unrelated package, sibling *_test.go, and read-only function bodies are excluded.
+	for _, unwanted := range []string{"CORE_BODY", "CORE_TEST_BODY", "MODEL_BODY", "NeverUsed", "demo/unused"} {
+		if strings.Contains(got, unwanted) {
+			t.Fatalf("fileContext leaked %q:\n%s", unwanted, got)
+		}
+	}
+	// Read-only APIs come before editable files for KV-cache reuse across retries.
+	if strings.Index(got, "demo/core/core.go") > strings.Index(got, "demo/cmd/demo/main.go") {
+		t.Fatalf("expected read-only dependency APIs before editable files:\n%s", got)
+	}
+
+	// Attempt 1 fallback: when editable cmd/ package has no local imports yet, non-cmd siblings are exposed as APIs.
+	write("demo/cmd/demo/main.go", "package main\n\nfunc main() {}\n")
+	fallback, err := fileContext(root, []string{"demo/cmd/demo"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(fallback, "### demo/core/core.go (read-only exported API)") ||
+		strings.Contains(fallback, "CORE_BODY") ||
+		strings.Contains(fallback, "CORE_TEST_BODY") {
+		t.Fatalf("unexpected fallback fileContext:\n%s", fallback)
+	}
+}
+
+

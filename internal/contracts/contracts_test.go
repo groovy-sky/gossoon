@@ -263,6 +263,48 @@ func TestBuildContractReadsTestFilesFromDisk(t *testing.T) {
 	}
 }
 
+func TestPlannedFilesNormalizeAndValidate(t *testing.T) {
+	task := Task{TaskID: "demo", Requirements: []string{"cli"}, SourceRevision: "abc"}
+	draft := Draft{
+		SchemaVersion: 1,
+		Steps: []DraftStep{{
+			Summary:        "CLI wiring",
+			EditablePath:   "workspace/demo/cmd/demo",
+			PlannedFiles:   []string{"main.go", "workspace/demo/cmd/demo/main_test.go", "./main.go"},
+			RequirementIDs: []string{"R1"},
+		}},
+	}
+	draft.Normalize()
+	if len(draft.Steps[0].PlannedFiles) != 2 ||
+		draft.Steps[0].PlannedFiles[0] != "workspace/demo/cmd/demo/main.go" ||
+		draft.Steps[0].PlannedFiles[1] != "workspace/demo/cmd/demo/main_test.go" {
+		t.Fatalf("unexpected normalized planned_files: %v", draft.Steps[0].PlannedFiles)
+	}
+	if err := draft.Validate(task, 8); err != nil {
+		t.Fatalf("expected valid planned_files, got: %v", err)
+	}
+
+	for _, bad := range []string{
+		"workspace/demo/cmd/demo/go.mod",
+		"workspace/demo/cmd/demo/step_01_test.go",
+		"workspace/demo/core/other.go",
+		"workspace/demo/cmd/demo/notes.txt",
+	} {
+		badDraft := Draft{
+			SchemaVersion: 1,
+			Steps: []DraftStep{{
+				Summary:        "CLI wiring",
+				EditablePath:   "workspace/demo/cmd/demo",
+				PlannedFiles:   []string{bad},
+				RequirementIDs: []string{"R1"},
+			}},
+		}
+		if err := badDraft.Validate(task, 8); err == nil {
+			t.Fatalf("expected planned_file %q to be rejected", bad)
+		}
+	}
+}
+
 func TestContractNormalizeCanonicalizesMetadataOnly(t *testing.T) {
 	task := Task{
 		TaskID: "golang-cli-tetris", Requirements: []string{"First requirement.", "Second requirement."},

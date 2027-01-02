@@ -79,7 +79,37 @@ type Step struct {
 	ID            int      `json:"id"`
 	Summary       string   `json:"summary"`
 	EditablePaths []string `json:"editable_paths"`
+	PlannedFiles  []string `json:"planned_files,omitempty"`
 	CheckIDs      []string `json:"check_ids"`
+}
+
+func validatePlannedFilePath(p string, editablePaths []string) error {
+	clean := path.Clean(strings.TrimSpace(p))
+	if clean != p || p == "." || strings.HasPrefix(p, "/") || !strings.HasPrefix(clean, "workspace/") {
+		return fmt.Errorf("must be a clean workspace/ file path")
+	}
+	base := path.Base(clean)
+	if base == "go.mod" || base == "go.sum" {
+		return fmt.Errorf("must not create nested module file %q", base)
+	}
+	if strings.HasPrefix(base, "step_") && strings.HasSuffix(base, "_test.go") {
+		return fmt.Errorf("must not reference frozen acceptance test %q", base)
+	}
+	if !strings.HasSuffix(base, ".go") && !strings.HasSuffix(base, ".md") {
+		return fmt.Errorf("only .go and .md planned files are supported")
+	}
+	within := false
+	for _, editable := range editablePaths {
+		trimmed := strings.TrimSuffix(editable, "/")
+		if trimmed == "workspace" || strings.HasPrefix(clean, trimmed+"/") {
+			within = true
+			break
+		}
+	}
+	if !within {
+		return fmt.Errorf("must be inside step editable_paths (%s)", strings.Join(editablePaths, ", "))
+	}
+	return nil
 }
 
 func (c Contract) Validate(task Task, knownChecks map[string]struct{}) error {
@@ -127,6 +157,11 @@ func (c Contract) Validate(task Task, knownChecks map[string]struct{}) error {
 			if clean != p || p == "." || strings.HasPrefix(p, "/") ||
 				(clean != "workspace" && !strings.HasPrefix(clean, "workspace/")) {
 				return fmt.Errorf("step %d contains non-workspace path %q", step.ID, p)
+			}
+		}
+		for _, pf := range step.PlannedFiles {
+			if err := validatePlannedFilePath(pf, step.EditablePaths); err != nil {
+				return fmt.Errorf("step %d planned file %q: %w", step.ID, pf, err)
 			}
 		}
 		for _, checkID := range step.CheckIDs {

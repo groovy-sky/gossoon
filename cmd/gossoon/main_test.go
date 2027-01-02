@@ -1456,6 +1456,54 @@ func TestCheckStepCoverage(t *testing.T) {
 	}
 }
 
+func TestMaterializePlannedFilesAndCmdMainStub(t *testing.T) {
+	root := t.TempDir()
+	// 1. Explicit planned_files creates both impl and test stubs, skipping frozen paths.
+	step := contracts.Step{
+		ID:            1,
+		EditablePaths: []string{"workspace/demo/core"},
+		PlannedFiles: []string{
+			"workspace/demo/core/engine.go",
+			"workspace/demo/core/engine_test.go",
+			"workspace/demo/core/frozen_test.go",
+		},
+	}
+	frozen := map[string]string{"workspace/demo/core/frozen_test.go": "pkg"}
+	impls, tests, err := materializePlannedFiles(root, step, frozen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(impls) != 1 || impls[0] != "workspace/demo/core/engine.go" {
+		t.Fatalf("impls = %v, want [workspace/demo/core/engine.go]", impls)
+	}
+	if len(tests) != 1 || tests[0] != "workspace/demo/core/engine_test.go" {
+		t.Fatalf("tests = %v, want [workspace/demo/core/engine_test.go]", tests)
+	}
+	if data, err := os.ReadFile(filepath.Join(root, "workspace/demo/core/engine.go")); err != nil || string(data) != "package core\n" {
+		t.Fatalf("engine.go = %q err=%v", data, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "workspace/demo/core/frozen_test.go")); !os.IsNotExist(err) {
+		t.Fatalf("expected frozen file to be skipped")
+	}
+
+	// 2. Empty cmd/<app> step automatically gets a testable main.go with run(args, in, out, errOut).
+	cmdStep := contracts.Step{
+		ID:            2,
+		EditablePaths: []string{"workspace/demo/cmd/demo"},
+	}
+	cmdImpls, cmdTests, err := materializePlannedFiles(root, cmdStep, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cmdImpls) != 1 || cmdImpls[0] != "workspace/demo/cmd/demo/main.go" || len(cmdTests) != 0 {
+		t.Fatalf("cmd impls=%v tests=%v", cmdImpls, cmdTests)
+	}
+	mainData, err := os.ReadFile(filepath.Join(root, "workspace/demo/cmd/demo/main.go"))
+	if err != nil || !strings.Contains(string(mainData), "func run(args []string, in io.Reader, out, errOut io.Writer) error") {
+		t.Fatalf("expected testable run() stub in main.go, got:\n%s (err=%v)", mainData, err)
+	}
+}
+
 
 func TestResolveMiddleArtifactDirAndSnapshotsEqual(t *testing.T) {
 	base := t.TempDir()

@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"github.com/groovy-sky/gossoon/internal/config"
+	"github.com/groovy-sky/gossoon/internal/contracts"
 	"github.com/groovy-sky/gossoon/internal/goquality"
 	"github.com/groovy-sky/gossoon/internal/inference"
 	"github.com/groovy-sky/gossoon/internal/mcpserver"
@@ -124,17 +125,30 @@ func languageFits(name, language, content string) bool {
 	return strings.HasPrefix(content, "package ") || strings.Contains(content, "\npackage ")
 }
 
-// fileContext shows the model the current Go and documentation files of the
-// step's project, so it does not need tools to read them. Files that can be
-// edited come first; files that do not fit are reduced to their declarations.
+// fileContext shows the model the current Go and documentation files for the
+// step. Read-only sibling packages are filtered via a go/parser import
+// dependency map and reduced to their exported API signatures (skipping
+// sibling *_test.go files) so late-step prompts stay compact and KV-cacheable.
 func fileContext(candidateRoot string, editableDirs []string, frozen map[string]bool) (string, error) {
 	workspace := filepath.Join(candidateRoot, "workspace")
 	projects := map[string]bool{}
+	editableSet := map[string]bool{}
 	for _, dir := range editableDirs {
-		project, _, _ := strings.Cut(dir, "/")
+		clean := strings.TrimSuffix(filepath.ToSlash(dir), "/")
+		editableSet[clean] = true
+		project, _, _ := strings.Cut(clean, "/")
 		projects[project] = true
 	}
-	var editable, other []string
+	var editable, otherGo, otherMD []string
+	pkgDeps := map[string][]string{}
+	isEditableFile := func(relative string) bool {
+		for _, dir := range editableDirs {
+			if dir == "workspace" || strings.HasPrefix(relative, strings.TrimSuffix(dir, "/")+"/") {
+				return true
+			}
+		}
+		return false
+	}
 	err := filepath.WalkDir(workspace, func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil || d.IsDir() || !d.Type().IsRegular() {
 			return walkErr
@@ -145,36 +159,125 @@ func fileContext(candidateRoot string, editableDirs []string, frozen map[string]
 		}
 		relative = filepath.ToSlash(relative)
 		project, _, _ := strings.Cut(relative, "/")
-		if frozen[relative] || !projects[project] && !projects["workspace"] ||
-			!strings.HasSuffix(relative, ".go") && !strings.HasSuffix(relative, ".md") {
+		if !projects[project] && !projects["workspace"] {
 			return nil
 		}
-		for _, dir := range editableDirs {
-			if dir == "workspace" || strings.HasPrefix(relative, dir+"/") {
-				editable = append(editable, relative)
-				return nil
+		isGo := strings.HasSuffix(relative, ".go")
+		isMD := strings.HasSuffix(relative, ".md")
+		if !isGo && !isMD {
+			return nil
+		}
+		// Parse imports from all project .go files (including frozen tests in
+		// editable dirs) so the dependency map sees sibling imports even on attempt 1.
+		if isGo && (isEditableFile(relative) || !strings.HasSuffix(relative, "_test.go")) {
+			dir := path.Dir(relative)
+			if isEditableFile(relative) {
+				editableSet[dir] = true
+			}
+			if data, readErr := os.ReadFile(p); readErr == nil {
+				if deps := goquality.LocalImports(relative, string(data), contracts.WorkspaceImportPrefix); len(deps) > 0 {
+					pkgDeps[dir] = append(pkgDeps[dir], deps...)
+				}
 			}
 		}
-		other = append(other, relative)
+		if frozen[relative] {
+			return nil
+		}
+		if isEditableFile(relative) {
+			editable = append(editable, relative)
+			return nil
+		}
+		if isGo {
+			if !strings.HasSuffix(relative, "_test.go") {
+				otherGo = append(otherGo, relative)
+			}
+			return nil
+		}
+		otherMD = append(otherMD, relative)
 		return nil
 	})
 	if err != nil {
 		return "", err
 	}
 	sort.Strings(editable)
-	sort.Strings(other)
+	sort.Strings(otherGo)
+	sort.Strings(otherMD)
+
+	// Transitive closure of local packages imported by editable directories.
+	relatedDirs := map[string]bool{}
+	queue := make([]string, 0, len(editableDirs))
+	for dir := range editableSet {
+		queue = append(queue, dir)
+	}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for _, dep := range pkgDeps[cur] {
+			if editableSet[dep] || relatedDirs[dep] {
+				continue
+			}
+			relatedDirs[dep] = true
+			queue = append(queue, dep)
+		}
+	}
+	// If the editable package has no local imports yet (for example attempt 1 of
+	// a new cmd/ step), expose non-cmd sibling packages in the same project.
+	if len(relatedDirs) == 0 {
+		for _, rel := range otherGo {
+			dir := path.Dir(rel)
+			if path.Base(path.Dir(dir)) != "cmd" {
+				relatedDirs[dir] = true
+			}
+		}
+	}
 
 	var b strings.Builder
-	for _, relative := range append(editable, other...) {
+	// Put read-only related package APIs first: they do not change across retries,
+	// so keeping them ahead of editable files preserves llama-server's KV cache.
+	for _, relative := range otherGo {
+		if !relatedDirs[path.Dir(relative)] {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(workspace, filepath.FromSlash(relative)))
+		if err != nil {
+			return "", err
+		}
+		api, apiErr := goquality.ExportedAPI(relative, string(data))
+		if apiErr == nil && api != "" {
+			if b.Len()+len(api) <= maxFileContextBytes {
+				fmt.Fprintf(&b, "\n### %s (read-only exported API)\n~~~~\n%s\n~~~~\n", relative, api)
+			}
+			continue
+		}
+		if outline, outErr := goquality.OutlineFile(relative, string(data)); outErr == nil {
+			fmt.Fprintf(&b, "\n### %s (read-only declarations)\n%s\n", relative,
+				strings.TrimSpace(goquality.FormatOutline([]goquality.FileOutline{outline})))
+		}
+	}
+	for _, relative := range editable {
 		data, err := os.ReadFile(filepath.Join(workspace, filepath.FromSlash(relative)))
 		if err != nil {
 			return "", err
 		}
 		if b.Len()+len(data) <= maxFileContextBytes {
 			fmt.Fprintf(&b, "\n### %s\n~~~~\n%s\n~~~~\n", relative, strings.TrimRight(string(data), "\n"))
+		} else if api, apiErr := goquality.ExportedAPI(relative, string(data)); apiErr == nil && api != "" {
+			fmt.Fprintf(&b, "\n### %s (exported API only, too large to show)\n~~~~\n%s\n~~~~\n", relative, api)
 		} else if outline, err := goquality.OutlineFile(relative, string(data)); err == nil {
 			fmt.Fprintf(&b, "\n### %s (declarations only, too large to show)\n%s\n", relative,
 				strings.TrimSpace(goquality.FormatOutline([]goquality.FileOutline{outline})))
+		}
+	}
+	for _, relative := range otherMD {
+		if len(relatedDirs) > 0 && !relatedDirs[path.Dir(relative)] {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(workspace, filepath.FromSlash(relative)))
+		if err != nil {
+			return "", err
+		}
+		if b.Len()+len(data) <= maxFileContextBytes {
+			fmt.Fprintf(&b, "\n### %s\n~~~~\n%s\n~~~~\n", relative, strings.TrimRight(string(data), "\n"))
 		}
 	}
 	if b.Len() == 0 {
